@@ -8,10 +8,12 @@ use App\Modules\Appointments\Enums\RefundEligibility;
 interface CancellationRefunds
 {
     /**
-     * Inside the cancel transaction, with the appointment locked. At most one request per booking; none for NONE, for PARTIAL (no amount
-     * rule yet) or when nothing was captured.
+     * Inside the cancel transaction, with the appointment locked. At most one request per booking; none for NONE or when nothing was
+     * captured. FULL asks for the captured amount; PARTIAL for $providerPercent of it, rounded down to the minor unit.
+     *
+     * @param  int|null  $providerPercent  doctor_cancel_refund_percent of the booking's own policy snapshot; null when it carries none
      */
-    public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, bool $system = false): void;
+    public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, ?int $providerPercent, bool $system = false): void;
 
     /** Opens the requests of cancellations recorded before requests existed. Safe to repeat. Returns how many it opened. */
     public function openMissing(): int;

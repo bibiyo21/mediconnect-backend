@@ -14,12 +14,15 @@ use App\Modules\Payments\Models\Refund;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
-/** Turns a recorded refund entitlement into one REQUESTED refund of the captured money. Staff decide it (RefundDecisions). */
+/**
+ * Turns a recorded refund entitlement into one REQUESTED refund. Staff decide it (RefundDecisions). A partial amount is the snapshot
+ * percentage of the captured money rounded down to the minor unit; the remainder stays with the doctor (docs/financial-ledger.md).
+ */
 final class CancellationRefundRequests implements CancellationRefunds
 {
     public function __construct(private readonly RecordsAudit $audit) {}
 
-    public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, bool $system = false): void
+    public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, ?int $providerPercent, bool $system = false): void
     {
         if ($eligibility === RefundEligibility::None) {
             return;
@@ -32,16 +35,25 @@ final class CancellationRefundRequests implements CancellationRefunds
         if ($payment === null) {
             return;
         }
+        $amount = $payment->amount;
         if ($eligibility === RefundEligibility::Partial) {
-            // No document says how a partial amount is calculated, so none is invented: a person handles it.
-            $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => 'PARTIAL_AMOUNT_UNDEFINED'], system: $system);
-            Log::warning('A partial refund entitlement needs manual handling', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+            // Only a provider cancellation has a percentage. Without a usable one in the snapshot, none is invented: a person handles it.
+            if ($patientSide || $providerPercent === null || $providerPercent < 1 || $providerPercent > 99) {
+                $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => 'PARTIAL_PERCENT_UNKNOWN'], system: $system);
+                Log::warning('A partial refund entitlement needs manual handling', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
 
-            return;
+                return;
+            }
+            $amount = intdiv($payment->amount * $providerPercent, 100);
+            if ($amount === 0) {
+                $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => 'ROUNDS_TO_ZERO'], system: $system);
+
+                return;
+            }
         }
         $reason = $patientSide ? 'PATIENT_CANCELLATION' : 'DOCTOR_CANCELLATION';
         $refund = new Refund;
-        $refund->forceFill(['payment_id' => $payment->id, 'amount' => $payment->amount, 'currency' => $payment->currency,
+        $refund->forceFill(['payment_id' => $payment->id, 'amount' => $amount, 'currency' => $payment->currency,
             'reason_code' => $reason, 'status' => 'REQUESTED', 'requested_by' => $requestedBy])->save();
         $this->audit->record('refunds.requested', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $reason, 'amount' => $refund->amount], system: $system);
     }
@@ -52,14 +64,15 @@ final class CancellationRefundRequests implements CancellationRefunds
         $before = $count();
         $rows = DB::table('appointments')->where('status', AppointmentStatus::Cancelled->value)
             ->whereIn('refund_eligibility', [RefundEligibility::Full->value, RefundEligibility::Partial->value])
-            ->orderBy('id')->get(['id', 'refund_eligibility', 'cancelled_by_party', 'cancellation_reason']);
+            ->orderBy('id')->get(['id', 'refund_eligibility', 'cancelled_by_party', 'cancellation_reason', 'policy_snapshot']);
         foreach ($rows as $row) {
             DB::transaction(function () use ($row) {
                 $actor = DB::table('appointment_status_history')->where('appointment_id', $row->id)
                     ->where('to_status', AppointmentStatus::Cancelled->value)->value('actor_id');
+                $percent = json_decode((string) $row->policy_snapshot, true)['doctor_cancel_refund_percent'] ?? null;
                 $this->request((string) $row->id, RefundEligibility::from((string) $row->refund_eligibility),
                     $row->cancelled_by_party === CancellationParty::Patient->value || $row->cancellation_reason === CancellationReason::PatientRequest->value,
-                    is_string($actor) ? $actor : null, system: true);
+                    is_string($actor) ? $actor : null, is_int($percent) ? $percent : null, system: true);
             });
         }
 

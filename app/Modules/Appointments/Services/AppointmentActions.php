@@ -55,7 +55,8 @@ final class AppointmentActions
             ]);
             // Same transaction: a recorded entitlement and its request for staff to decide exist together or not at all.
             if ($eligibility !== null) {
-                $this->refunds->request($appointment->id, $eligibility, $party === CancellationParty::Patient || $reason === CancellationReason::PatientRequest, $actor->id);
+                $this->refunds->request($appointment->id, $eligibility, $party === CancellationParty::Patient || $reason === CancellationReason::PatientRequest, $actor->id,
+                    $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null);
             }
             $this->releaseTime($appointment);
             $this->notices->cancelled($appointment);

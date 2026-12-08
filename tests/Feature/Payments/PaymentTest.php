@@ -754,14 +754,9 @@ it('records a clinic cancel as a doctor cancellation', function () {
     expect(DB::table('refunds')->value('reason_code'))->toBe('DOCTOR_CANCELLATION');
 });
 
-it('asks for nothing when the policy gives nothing, gives a partial amount no rule defines, or nothing was paid', function () {
+it('asks for nothing when the policy gives nothing or nothing was paid', function () {
     $unpaid = pay_booking($this->headers, $this->slots[0]);
     cancel_it($this->headers, $unpaid['appointment'])->assertOk();
-
-    $partial = pay_booking($this->headers, $this->slots[1]);
-    gateway_says(pay($this->headers, $partial['appointment'])->json('data.id'), PaymentStatus::Paid, 'evt_p')->assertOk();
-    DB::table('appointments')->where('id', $partial['appointment'])->update(['policy_snapshot' => DB::raw("jsonb_set(policy_snapshot, '{doctor_cancel_refund_percent}', '50')")]);
-    cancel_it($this->managerHeaders, $partial['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
 
     $late = pay_booking($this->headers, $this->slots[2]);
     gateway_says(pay($this->headers, $late['appointment'])->json('data.id'), PaymentStatus::Paid, 'evt_l')->assertOk();
@@ -769,7 +764,85 @@ it('asks for nothing when the policy gives nothing, gives a partial amount no ru
     $this->headers = session_for($this->patient);
     cancel_it($this->headers, $late['appointment'])->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
 
-    expect(DB::table('refunds')->count())->toBe(0)->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->count())->toBe(1);
+    expect(DB::table('refunds')->count())->toBe(0)->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->count())->toBe(0);
+});
+
+/** @return array{appointment: string, payment: string} a paid booking whose snapshot holds this provider-cancel percentage */
+function paid_with_percent(array $headers, string $slotId, ?int $percent): array
+{
+    $booking = pay_booking($headers, $slotId);
+    $payment = pay($headers, $booking['appointment'])->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid, 'evt_'.$payment)->assertOk();
+    $snapshot = $percent === null ? "policy_snapshot - 'doctor_cancel_refund_percent'" : "jsonb_set(policy_snapshot, '{doctor_cancel_refund_percent}', '{$percent}')";
+    DB::table('appointments')->where('id', $booking['appointment'])->update(['policy_snapshot' => DB::raw($snapshot)]);
+
+    return ['appointment' => $booking['appointment'], 'payment' => $payment];
+}
+
+it('opens a request for the snapshot percentage rounded down, and returns only that after approval', function () {
+    $case = paid_with_percent($this->headers, $this->slots[0], 33);
+    // 33% of 65001 centavos is 21450.33.
+    DB::table('payments')->where('id', $case['payment'])->update(['amount' => 65001]);
+    $key = (string) Str::uuid7();
+
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE', $key)->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE', $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+    app(CancellationRefunds::class)->openMissing();
+
+    $refund = DB::table('refunds')->sole();
+    expect($refund)->status->toBe('REQUESTED')->reason_code->toBe('DOCTOR_CANCELLATION')->amount->toBe(21450)
+        ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([])
+        ->and(ledger_lines())->toHaveCount(2);
+
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    $approval = (string) Str::uuid7();
+    decide($staff, $refund->id, key: $approval)->assertOk();
+    decide($staff, $refund->id, key: $approval)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+    app(SystemRefunds::class)->send($refund->id);
+    app(ReconcilePayments::class)->handle();
+
+    expect(refund_row($refund->id)->status)->toBe('SUCCEEDED')
+        ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([21450])
+        ->and(DB::table('payments')->where('id', $case['payment'])->first(['status', 'refunded_amount']))->status->toBe('PARTIALLY_REFUNDED')->refunded_amount->toBe(21450)
+        // The capture posting keeps the booked 65000 (only the stored payment amount was changed above).
+        ->and(array_slice(ledger_lines(), 2))->toBe([
+            'ADJUSTMENT DOCTOR_PAYABLE D 21450', 'ADJUSTMENT REFUND_PAYABLE C 21450',
+            'REFUND REFUND_PAYABLE D 21450', 'REFUND GATEWAY_CLEARING C 21450',
+        ]);
+});
+
+it('opens nothing for a partial amount that rounds down to zero', function () {
+    $case = paid_with_percent($this->headers, $this->slots[0], 1);
+    DB::table('payments')->where('id', $case['payment'])->update(['amount' => 99]);
+
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
+
+    expect(app(CancellationRefunds::class)->openMissing())->toBe(0)
+        ->and(DB::table('refunds')->count())->toBe(0)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->value('changes'))->toContain('ROUNDS_TO_ZERO');
+});
+
+it('leaves a partial entitlement manual when the snapshot carries no percentage', function () {
+    config(['appointments.policy_defaults.doctor_cancel_refund_percent' => 50]); // the eligibility falls back to it; the amount must not
+    $case = paid_with_percent($this->headers, $this->slots[0], null);
+
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
+
+    expect(app(CancellationRefunds::class)->openMissing())->toBe(0)
+        ->and(DB::table('refunds')->count())->toBe(0)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->value('changes'))->toContain('PARTIAL_PERCENT_UNKNOWN');
+});
+
+it('never approves more than was captured and not yet returned', function () {
+    $case = paid_with_percent($this->headers, $this->slots[0], 50);
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk();
+    $refund = (string) DB::table('refunds')->value('id');
+    DB::table('payments')->where('id', $case['payment'])->update(['refunded_amount' => 40000]); // 32500 asked, 25000 left
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    decide($staff, $refund)->assertStatus(409)->assertJsonPath('reason_code', 'payment_not_refundable');
+
+    expect(refund_row($refund)->status)->toBe('REQUESTED')->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
 });
 
 it('sends an approved refund once, with the doctor share released and the books balanced', function () {
@@ -930,6 +1003,21 @@ it('opens requests for entitlements recorded earlier, once', function () {
     expect(app(CancellationRefunds::class)->openMissing())->toBe(1)
         ->and(app(CancellationRefunds::class)->openMissing())->toBe(0)
         ->and(DB::table('refunds')->sole())->payment_id->toBe($case['payment'])->status->toBe('REQUESTED')->requested_by->toBe($this->patient->id);
+});
+
+it('opens the partial request of a cancellation recorded before partial amounts, once', function () {
+    $case = paid_with_percent($this->headers, $this->slots[0], 50);
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk();
+    $actor = DB::table('refunds')->value('requested_by');
+    DB::table('refunds')->delete();
+    $migration = require database_path('migrations/2026_12_11_003700_open_partial_cancellation_refund_requests.php');
+
+    $migration->up();
+    $migration->up();
+
+    expect(DB::table('refunds')->sole())->payment_id->toBe($case['payment'])->status->toBe('REQUESTED')->amount->toBe(32500)
+        ->reason_code->toBe('DOCTOR_CANCELLATION')->requested_by->toBe($actor)
+        ->and(ledger_lines())->toHaveCount(2);
 });
 
 it('does not replay a stored response once the caller has lost the access it was given under (L-2)', function () {
