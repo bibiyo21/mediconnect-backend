@@ -45,6 +45,8 @@ final class DocumentsErrorEnvelope
         'not_appointment_day', 'within_grace',
         // A patient's cancel after the start or after check-in (6.1).
         'patient_cancel_closed',
+        // Rescheduling an appointment (6.3).
+        'reschedule_patient_only', 'reschedule_not_confirmed', 'reschedule_started', 'reschedule_window_closed', 'reschedule_other_patient', 'reschedule_other_service', 'reschedule_price_differs',
         // Starting a payment (6.2).
         'not_awaiting_payment', 'hold_expired', 'payment_in_progress',
     ];
@@ -95,6 +97,7 @@ final class DocumentsErrorEnvelope
     private const APPOINTMENT_409 = [
         'POST appointments' => 'SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released).',
         'POST appointments/{id}/cancel' => 'INVALID_STATE_TRANSITION: the appointment can no longer be cancelled (reason_code patient_cancel_closed: a patient after the start or after check-in), or CONCURRENT_MODIFICATION (retry).',
+        'POST appointments/{id}/reschedule' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, reschedule_not_confirmed, reschedule_started, reschedule_window_closed, reschedule_other_patient, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the new hold ended or was used, or the time was taken or changed), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/check-in' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED; reason_code not_appointment_day on another day), or CONCURRENT_MODIFICATION (retry).',
         'POST appointments/{id}/no-show' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED or CHECKED_IN; reason_code within_grace before the late grace ends), or CONCURRENT_MODIFICATION (retry).',
     ];

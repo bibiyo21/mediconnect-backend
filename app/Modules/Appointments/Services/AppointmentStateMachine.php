@@ -6,6 +6,7 @@ use App\Modules\Appointments\Enums\AppointmentStatus as S;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -75,6 +76,25 @@ final class AppointmentStateMachine
         $this->audit->record('appointments.status_changed', 'appointment', $appointment->id, $changes, system: $actorType === 'SYSTEM');
     }
 
+    /** A reschedule keeps the status: the new time, the closed rescheduling task, and a history row with both starts (§8.5). */
+    public function moved(Appointment $appointment, BookableSlot $slot, User $actor): void
+    {
+        $now = CarbonImmutable::now();
+        $from = $appointment->starts_at;
+        DB::table('rescheduling_tasks')->where('appointment_id', $appointment->id)->where('status', '<>', 'RESOLVED')
+            ->update(['status' => 'RESOLVED', 'resolution' => 'APPOINTMENT_RESCHEDULED', 'resolved_at' => $now, 'updated_at' => $now]);
+        $appointment->forceFill([
+            'doctor_availability_slot_id' => $slot->id, 'doctor_service_mode_id' => $slot->serviceModeId,
+            'starts_at' => $slot->startsAt, 'ends_at' => $slot->endsAt, 'timezone' => $slot->timezone,
+            'needs_rescheduling' => false, 'rescheduled_from_starts_at' => $from,
+            'reschedule_count' => (int) $appointment->getAttribute('reschedule_count') + 1,
+            'version' => $appointment->version + 1, 'updated_at' => $now,
+        ])->save();
+        $this->history($appointment->id, $appointment->status, $appointment->status, $actor, 'PATIENT', 'RESCHEDULED', $now, $from, $slot->startsAt);
+        $this->audit->record('appointments.rescheduled', 'appointment', $appointment->id,
+            ['from_starts_at' => $from->utc()->toIso8601ZuluString(), 'to_starts_at' => $slot->startsAt->utc()->toIso8601ZuluString()]);
+    }
+
     /**
      * D-10 only: an unpaid booking that expired is confirmed because its payment succeeded and the time is still free. Not part of
      * targets(): nothing else may bring an expired appointment back.
@@ -91,11 +111,12 @@ final class AppointmentStateMachine
             ['from' => S::Expired->value, 'to' => S::Confirmed->value, 'reason' => 'LATE_PAYMENT'], system: true);
     }
 
-    private function history(string $appointmentId, ?string $from, string $to, ?User $actor, string $actorType, ?string $reason, CarbonImmutable $at): void
+    private function history(string $appointmentId, ?string $from, string $to, ?User $actor, string $actorType, ?string $reason, CarbonImmutable $at,
+        ?CarbonImmutable $oldStartsAt = null, ?CarbonImmutable $newStartsAt = null): void
     {
         DB::table('appointment_status_history')->insert([
             'appointment_id' => $appointmentId, 'from_status' => $from, 'to_status' => $to, 'actor_id' => $actor?->id,
-            'actor_type' => $actorType, 'reason' => $reason, 'occurred_at' => $at,
+            'actor_type' => $actorType, 'reason' => $reason, 'occurred_at' => $at, 'old_starts_at' => $oldStartsAt, 'new_starts_at' => $newStartsAt,
         ]);
     }
 }

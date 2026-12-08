@@ -103,6 +103,9 @@ final class AppointmentReader
             && ($party !== CancellationParty::Patient || AppointmentStateMachine::patientMayCancel($appointment))) {
             $actions[] = 'cancel';
         }
+        if ($this->access->party($user, $appointment, 'appointments.reschedule') === CancellationParty::Patient && AppointmentRescheduling::refusal($appointment) === null) {
+            $actions[] = 'reschedule';
+        }
         $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
         if ($desk === CancellationParty::Clinic || ($desk === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment))) {
             foreach (['check_in' => AppointmentStatus::CheckedIn, 'no_show' => AppointmentStatus::NoShow] as $name => $to) {

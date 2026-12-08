@@ -1,10 +1,12 @@
 <?php
 
+use App\Modules\Appointments\Contracts\CheckOutAppointments;
 use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Exceptions\AppointmentBusy;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
+use App\Modules\Appointments\Services\AppointmentRescheduling;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
@@ -157,4 +159,95 @@ it('answers a cancel with a retryable 409 while another session holds the bookin
     expect(fn () => app(AppointmentActions::class)->cancel($id, $this->userA, CancellationReason::Other))->toThrow(AppointmentBusy::class)
         ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('PENDING_PAYMENT');
     $second->rollBack();
+});
+
+/** A confirmed booking on the first slot and the same patient's hold on the third (increment 6.3). */
+function confirmed_with_new_hold(object $t): array
+{
+    $id = app(AppointmentBooking::class)->book($t->hold, $t->userA)->id;
+    DB::table('appointment_slot_reservations')->where('id', $t->hold)->update(['status' => 'CONVERTED']);
+    DB::table('appointments')->where('id', $id)->update(['status' => 'CONFIRMED']);
+    $target = DB::table('doctor_availability_slots')->where('local_date', $t->slot->local_date)->orderBy('starts_at')->skip(2)->first();
+
+    return [$id, app(SlotHolds::class)->hold($target->id, $t->patientA, $t->userA)['id'], $target];
+}
+
+it('moves an appointment once when the same reschedule arrives twice', function () {
+    [$id, $hold, $target] = confirmed_with_new_hold($this);
+    $move = fn () => app(AppointmentRescheduling::class)->reschedule($id, $hold, User::findOrFail($this->userA->id))->id;
+
+    $results = wi_race([$move, $move]);
+
+    expect(collect(wi_outcomes($results))->sort()->values()->all())->toBe([SlotUnavailable::class, 'ok'])
+        ->and(DB::table('appointments')->where('id', $id)->value('reschedule_count'))->toBe(1)
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->where('reason', 'RESCHEDULED')->count())->toBe(1)
+        ->and(DB::table('doctor_availability_slots')->whereIn('id', [$this->slot->id, $target->id])->orderBy('starts_at')->pluck('status')->all())->toBe(['OPEN', 'BOOKED']);
+});
+
+it('leaves no time booked when a cancel races a reschedule', function () {
+    [$id, $hold, $target] = confirmed_with_new_hold($this);
+
+    $results = wi_race([
+        fn () => app(AppointmentActions::class)->cancel($id, User::findOrFail($this->userA->id), CancellationReason::Other)->status,
+        fn () => app(AppointmentRescheduling::class)->reschedule($id, $hold, User::findOrFail($this->userA->id))->id,
+    ]);
+
+    $moved = DB::table('appointments')->where('id', $id)->value('reschedule_count') === 1;
+    expect($results[0])->toHaveKey('ok')
+        ->and($results[1]['error'] ?? 'ok')->toBe($moved ? 'ok' : InvalidAppointmentTransition::class)
+        ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CANCELLED')
+        ->and(DB::table('doctor_availability_slots')->where('id', $this->slot->id)->value('status'))->toBe('OPEN')
+        // A refused move leaves the patient's new hold, which expires by itself.
+        ->and(DB::table('doctor_availability_slots')->where('id', $target->id)->value('status'))->toBe($moved ? 'OPEN' : 'HELD');
+});
+
+it('keeps the old time when another session takes the new one first, and answers a lock wait as retryable', function () {
+    [$id, $hold, $target] = confirmed_with_new_hold($this);
+    $other = patient_account();
+    $row = (array) DB::table('appointments')->where('id', $id)->first();
+    $second = DB::connection('pgsql_second');
+    $second->beginTransaction();
+    $second->table('appointments')->insert([...$row, 'id' => (string) Str::uuid7(), 'reference_code' => 'MCRACE3333', 'booked_by_user_id' => $other->id,
+        'patient_profile_id' => PatientProfile::query()->where('user_id', $other->id)->value('id'), 'doctor_availability_slot_id' => null,
+        'starts_at' => $target->starts_at, 'ends_at' => $target->ends_at]);
+    $move = fn () => app(AppointmentRescheduling::class)->reschedule($id, $hold, $this->userA);
+
+    expect($move)->toThrow(AppointmentBusy::class);
+    $second->commit();
+    expect($move)->toThrow(SlotUnavailable::class)
+        ->and(DB::table('appointments')->where('id', $id)->first(['starts_at', 'reschedule_count']))->toEqual((object) ['starts_at' => $row['starts_at'], 'reschedule_count' => 0])
+        ->and(DB::table('appointment_slot_reservations')->where('id', $hold)->value('status'))->toBe('ACTIVE')
+        ->and(DB::table('doctor_availability_slots')->where('id', $this->slot->id)->value('status'))->toBe('BOOKED');
+});
+
+it('never moves onto an expired hold while the expiry job runs', function () {
+    [$id, $hold, $target] = confirmed_with_new_hold($this);
+    DB::table('appointment_slot_reservations')->where('id', $hold)->update(['expires_at' => now()->subSecond()]);
+
+    $results = wi_race([
+        fn () => app(SlotHolds::class)->expireDue(),
+        fn () => app(AppointmentRescheduling::class)->reschedule($id, $hold, User::findOrFail($this->userA->id))->id,
+    ]);
+
+    expect($results[0])->toHaveKey('ok')
+        ->and($results[1]['error'] ?? 'ok')->toBe(SlotUnavailable::class)
+        ->and(DB::table('appointments')->where('id', $id)->value('reschedule_count'))->toBe(0)
+        ->and(DB::table('appointment_slot_reservations')->where('id', $hold)->value('status'))->toBe('EXPIRED')
+        ->and(DB::table('doctor_availability_slots')->whereIn('id', [$this->slot->id, $target->id])->orderBy('starts_at')->pluck('status')->all())->toBe(['BOOKED', 'OPEN']);
+});
+
+it('keeps the flag and its task consistent when a doctor check-out races a reschedule', function () {
+    [$id, $hold] = confirmed_with_new_hold($this);
+    $day = CarbonImmutable::parse($this->slot->local_date, 'Asia/Manila');
+
+    $results = wi_race([
+        fn () => DB::transaction(fn () => app(CheckOutAppointments::class)->flagForCheckOut($this->doctor->id, $this->location->id, $day->utc(), $day->endOfDay()->utc()))['flagged'],
+        fn () => app(AppointmentRescheduling::class)->reschedule($id, $hold, User::findOrFail($this->userA->id))->id,
+    ]);
+
+    // Either order is fine: flagged after the move (one open task), or moved after the flag (task resolved, flag cleared).
+    expect($results[0])->toHaveKey('ok')->and($results[1])->toHaveKey('ok')
+        ->and(DB::table('appointments')->where('id', $id)->value('reschedule_count'))->toBe(1)
+        ->and(DB::table('rescheduling_tasks')->where('appointment_id', $id)->where('status', '<>', 'RESOLVED')->count())
+        ->toBe((int) DB::table('appointments')->where('id', $id)->value('needs_rescheduling'));
 });

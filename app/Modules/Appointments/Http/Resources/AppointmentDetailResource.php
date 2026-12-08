@@ -26,14 +26,16 @@ final class AppointmentDetailResource extends AppointmentResource
 
         return [
             ...parent::toArray($request),
-            /** @var list<array{from_status: string|null, to_status: string, actor_type: string, occurred_at: string}> */
+            /** @var list<array{from_status: string|null, to_status: string, actor_type: string, reason: string|null, occurred_at: string}> */
             'history' => array_map(fn (AppointmentStatusHistory $h) => [
                 'from_status' => $h->from_status,
                 'to_status' => $h->to_status,
                 'actor_type' => $h->actor_type,
+                // A code (a cancellation reason, RESCHEDULED, ...), never free text.
+                'reason' => $h->getAttribute('reason'),
                 'occurred_at' => $h->getAttribute('occurred_at')->utc()->toIso8601ZuluString(),
             ], $history),
-            /** @var list<'cancel'|'check_in'|'no_show'> */
+            /** @var list<'cancel'|'reschedule'|'check_in'|'no_show'> */
             'allowed_actions' => $actions,
         ];
     }

@@ -7,12 +7,14 @@ use App\Modules\Appointments\Http\Requests\BookAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\CancelAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\HandleAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\ListAppointmentsRequest;
+use App\Modules\Appointments\Http\Requests\RescheduleAppointmentRequest;
 use App\Modules\Appointments\Http\Resources\AppointmentDetailResource;
 use App\Modules\Appointments\Http\Resources\AppointmentResource;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Appointments\Services\AppointmentReader;
+use App\Modules\Appointments\Services\AppointmentRescheduling;
 use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Http\JsonResponse;
@@ -28,6 +30,7 @@ final class AppointmentsController
         private readonly AppointmentBooking $booking,
         private readonly AppointmentActions $actions,
         private readonly AppointmentReader $reader,
+        private readonly AppointmentRescheduling $rescheduling,
     ) {}
 
     /**
@@ -79,6 +82,18 @@ final class AppointmentsController
     public function cancel(CancelAppointmentRequest $request, string $id): JsonResponse
     {
         return $this->respond($this->actions->cancel($id, $this->user($request), CancellationReason::from((string) $request->validated('reason'))));
+    }
+
+    /**
+     * Move an appointment to another time.
+     *
+     * Needs an `Idempotency-Key` and your new hold from POST /availability/holds. The patient or guardian only; a CONFIRMED appointment
+     * before its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still
+     * be cancelled for free, also when it is flagged `needs_rescheduling`. Any refusal leaves the appointment as it was.
+     */
+    public function reschedule(RescheduleAppointmentRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($this->rescheduling->reschedule($id, (string) $request->validated('reservation_id'), $this->user($request)));
     }
 
     /** Record that the patient has arrived (clinic or doctor, on the day). Needs an `Idempotency-Key`. */

@@ -26,6 +26,11 @@ final class AppointmentNotices
         $this->send($appointment, 'appointments.confirmed', 'Appointment confirmed', 'Your payment was received and your appointment is confirmed.', 'An appointment in your calendar was confirmed.');
     }
 
+    public function rescheduled(Appointment $appointment): void
+    {
+        $this->send($appointment, 'appointments.rescheduled', 'Appointment moved', 'Your appointment was moved to a new time. Open the app for details.', 'An appointment in your calendar was moved.');
+    }
+
     public function cancelled(Appointment $appointment): void
     {
         // The patient must be able to dispute a cancel that someone recorded as theirs.
