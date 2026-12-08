@@ -75,6 +75,22 @@ final class AppointmentStateMachine
         $this->audit->record('appointments.status_changed', 'appointment', $appointment->id, $changes, system: $actorType === 'SYSTEM');
     }
 
+    /**
+     * D-10 only: an unpaid booking that expired is confirmed because its payment succeeded and the time is still free. Not part of
+     * targets(): nothing else may bring an expired appointment back.
+     */
+    public function reviveAfterLatePayment(Appointment $appointment, string $slotId): void
+    {
+        if ($appointment->status !== S::Expired->value) {
+            throw new InvalidAppointmentTransition('Only an expired booking can be restored after payment.');
+        }
+        $now = CarbonImmutable::now();
+        $appointment->forceFill(['status' => S::Confirmed->value, 'doctor_availability_slot_id' => $slotId, 'version' => $appointment->version + 1, 'updated_at' => $now])->save();
+        $this->history($appointment->id, S::Expired->value, S::Confirmed->value, null, 'SYSTEM', 'LATE_PAYMENT', $now);
+        $this->audit->record('appointments.status_changed', 'appointment', $appointment->id,
+            ['from' => S::Expired->value, 'to' => S::Confirmed->value, 'reason' => 'LATE_PAYMENT'], system: true);
+    }
+
     private function history(string $appointmentId, ?string $from, string $to, ?User $actor, string $actorType, ?string $reason, CarbonImmutable $at): void
     {
         DB::table('appointment_status_history')->insert([

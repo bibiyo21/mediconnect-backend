@@ -1,0 +1,34 @@
+<?php
+
+namespace App\Modules\Appointments\Contracts;
+
+use App\Modules\Appointments\DTOs\PayableAppointment;
+use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Enums\PaidOutcome;
+use App\Modules\Users\Models\User;
+use Carbon\CarbonImmutable;
+
+/**
+ * What Payments needs from Appointments (increment 6.2). Appointment state stays owned here. lock(), extendHoldForPayment() and
+ * confirmPaid() must run inside the caller's transaction; the lock order is hold, appointment, then the caller's payment row, then slot.
+ */
+interface PayableAppointments
+{
+    /** Locks the appointment's holds, then the appointment. */
+    public function lock(string $appointmentId): ?PayableAppointment;
+
+    /** The one extension of D-10 for a payment that is going to the gateway. Returns the hold's expiry, or null when it has ended. */
+    public function extendHoldForPayment(string $appointmentId): ?CarbonImmutable;
+
+    /** Applies a payment the gateway confirmed: confirm the booking, or say why the money cannot be used. */
+    public function confirmPaid(string $appointmentId): PaidOutcome;
+
+    /** The current status, without locking. */
+    public function status(string $appointmentId): ?AppointmentStatus;
+
+    /** @return 'PAYER'|'OTHER'|null PAYER: the patient or an authorized guardian; OTHER: may see the appointment; null: no standing */
+    public function standing(User $user, string $appointmentId, string $permission): ?string;
+
+    /** @return list<string> accounts to tell about the patient's payment */
+    public function patientUserIds(string $appointmentId): array;
+}

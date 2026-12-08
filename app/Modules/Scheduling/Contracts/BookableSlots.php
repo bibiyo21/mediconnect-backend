@@ -4,6 +4,7 @@ namespace App\Modules\Scheduling\Contracts;
 
 use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
+use Carbon\CarbonImmutable;
 
 /**
  * What booking needs from Scheduling (increment 6.1). Scheduling owns the slot projection; Appointments changes it only through here.
@@ -20,6 +21,15 @@ interface BookableSlots
     public function lockForBooking(string $slotId): BookableSlot;
 
     public function markBooked(string $slotId): void;
+
+    /**
+     * For a payment that arrived after its hold was lost (D-10): locks the slot of this doctor, mode and time when it is still offered
+     * and no live hold overlaps it. Null when the time can no longer be given back.
+     */
+    public function reclaim(string $doctorProfileId, string $serviceModeId, CarbonImmutable $startsAt, CarbonImmutable $endsAt): ?string;
+
+    /** How long a hold may be extended, once, while its payment is at the gateway (D-10). */
+    public function holdExtensionMinutes(string $doctorProfileId, ?string $clinicLocationId, string $serviceModeId): int;
 
     /**
      * Slots return to OPEN when no live appointment and no active hold uses them any more; the availability cache of those doctors is

@@ -45,6 +45,8 @@ final class DocumentsErrorEnvelope
         'not_appointment_day', 'within_grace',
         // A patient's cancel after the start or after check-in (6.1).
         'patient_cancel_closed',
+        // Starting a payment (6.2).
+        'not_awaiting_payment', 'hold_expired', 'payment_in_progress',
     ];
 
     /** Business refusals of the walk-in routes, by operation (path suffix and method). */
@@ -118,6 +120,7 @@ final class DocumentsErrorEnvelope
                 }
                 $this->documentWalkInOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentAppointmentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
+                $this->documentPaymentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
             }
             if (! str_contains($path->path, 'presence/')) {
                 continue;
@@ -195,7 +198,7 @@ final class DocumentsErrorEnvelope
 
     private function documentAppointmentOperation(Operation $operation, string $key, Reference $ref): void
     {
-        if (! str_starts_with(explode(' ', $key, 2)[1], 'appointments')) {
+        if (! str_starts_with(explode(' ', $key, 2)[1], 'appointments') || str_ends_with($key, '/payment')) {
             return;
         }
         $add = function (int $code, string $description) use ($operation, $ref): void {
@@ -221,6 +224,37 @@ final class DocumentsErrorEnvelope
         }
         if ($key !== 'POST appointments') {
             $add(403, 'FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.');
+        }
+    }
+
+    private function documentPaymentOperation(Operation $operation, string $key, Reference $ref): void
+    {
+        $add = function (int $code, string $description) use ($operation, $ref): void {
+            $operation->responses = array_values(array_filter($operation->responses ?? [], fn ($r) => ! ($r instanceof Response && (int) $r->code === $code)));
+            $operation->addResponse(Response::make($code)->setContent('application/json', $ref)->setDescription($description));
+        };
+        if ($key === 'POST availability/holds') {
+            $add(409, 'SLOT_UNAVAILABLE: the time is taken, held or no longer offered. CONCURRENT_MODIFICATION: someone is working on this time (retry with the same key: it is released).');
+        }
+        if ($key === 'POST payments') {
+            $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
+            $add(403, 'FORBIDDEN: only the patient or an authorized guardian can pay.');
+            $add(404, 'NOT_FOUND: no such appointment, or the caller has no standing at it.');
+            $add(409, 'INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired or payment_in_progress), or CONCURRENT_MODIFICATION (retry with the same key: it is released).');
+            $add(503, 'DEPENDENCY_UNAVAILABLE: online payment is not available. Retry with the same key.');
+            $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+            $parameter->required = true;
+            $operation->addParameters([$parameter]);
+        }
+        if (in_array($key, ['GET payments/{id}', 'GET appointments/{id}/payment'], true)) {
+            $add(403, $key === 'GET payments/{id}'
+                ? 'FORBIDDEN: the caller lacks payments.view. Anyone but the payer gets 404.'
+                : 'FORBIDDEN: the caller lacks payments.view, or may see the appointment but is not its payer.');
+            $add(404, 'NOT_FOUND: no such payment or appointment for this caller, or no payment was started.');
+        }
+        if ($key === 'POST payments/webhooks/{provider}') {
+            $add(401, 'UNAUTHENTICATED: the signature is missing, wrong or too old.');
+            $add(404, 'NOT_FOUND: unknown or disabled provider.');
         }
     }
 

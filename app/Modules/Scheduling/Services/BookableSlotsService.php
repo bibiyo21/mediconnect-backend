@@ -42,6 +42,30 @@ final class BookableSlotsService implements BookableSlots
         $this->setStatus([$slotId], ['OPEN', 'HELD'], 'BOOKED');
     }
 
+    public function reclaim(string $doctorProfileId, string $serviceModeId, CarbonImmutable $startsAt, CarbonImmutable $endsAt): ?string
+    {
+        $slot = DB::table('doctor_availability_slots')->where('doctor_profile_id', $doctorProfileId)->where('doctor_service_mode_id', $serviceModeId)
+            ->where('starts_at', $startsAt)->where('ends_at', $endsAt)->where('slot_kind', 'APPOINTMENT')->lockForUpdate()->first();
+        if ($slot === null) {
+            return null;
+        }
+        try {
+            // Nobody is being turned away from a booking here, so it does not count as a double-booking rejection.
+            $this->holds->assertStillOffered($slot, CarbonImmutable::now(), countRejection: false);
+        } catch (SlotUnavailable) {
+            return null;
+        }
+        $held = DB::table('appointment_slot_reservations')->where('doctor_profile_id', $doctorProfileId)->where('status', 'ACTIVE')->where('expires_at', '>', CarbonImmutable::now())
+            ->where('starts_at', '<', $endsAt)->where('ends_at', '>', $startsAt)->exists();
+
+        return $held ? null : (string) $slot->id;
+    }
+
+    public function holdExtensionMinutes(string $doctorProfileId, ?string $clinicLocationId, string $serviceModeId): int
+    {
+        return (int) $this->policies->resolve($doctorProfileId, $clinicLocationId, $serviceModeId)['reservation_max_extension_minutes'];
+    }
+
     public function release(array $slotIds): void
     {
         if ($slotIds === []) {

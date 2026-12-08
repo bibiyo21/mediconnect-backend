@@ -21,6 +21,11 @@ final class AppointmentNotices
         $this->send($appointment, 'appointments.booking_created', 'Appointment booked', $body, 'A new appointment was added to your calendar.');
     }
 
+    public function confirmed(Appointment $appointment): void
+    {
+        $this->send($appointment, 'appointments.confirmed', 'Appointment confirmed', 'Your payment was received and your appointment is confirmed.', 'An appointment in your calendar was confirmed.');
+    }
+
     public function cancelled(Appointment $appointment): void
     {
         // The patient must be able to dispute a cancel that someone recorded as theirs.

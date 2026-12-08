@@ -1,0 +1,52 @@
+<?php
+
+namespace App\Modules\Payments\Jobs;
+
+use App\Modules\Payments\Enums\ConfirmedVia;
+use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Models\Refund;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The safety net (§14.4): re-checks unfinished payments and restarts webhook and refund work whose job was lost. It only dispatches
+ * idempotent jobs, so one bad payment cannot stop the others.
+ */
+final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
+{
+    use Queueable;
+
+    private const BATCH = 200;
+
+    public int $uniqueFor = 300;
+
+    public function __construct()
+    {
+        $this->onQueue('payments');
+    }
+
+    public function handle(): void
+    {
+        $before = now()->subMinutes((int) config('payments.reconcile_after_minutes'));
+
+        DB::table('payments')->whereIn('status', PaymentStatus::open())->where('created_at', '<=', $before)
+            ->where(fn ($q) => $q->whereNull('last_verified_at')->orWhere('last_verified_at', '<=', $before))
+            ->orderByRaw('last_verified_at NULLS FIRST, created_at')->limit(self::BATCH)->pluck('id')
+            ->each(function ($id) {
+                VerifyPayment::dispatch((string) $id, ConfirmedVia::Reconciliation);
+            });
+        DB::table('payment_webhooks')->where('signature_valid', true)->whereIn('processing_status', ['RECEIVED', 'FAILED'])->where('received_at', '<=', $before)
+            ->orderBy('received_at')->limit(self::BATCH)->pluck('id')
+            ->each(function ($id) {
+                ProcessPaymentWebhook::dispatch((string) $id);
+            });
+        DB::table('refunds')->whereIn('reason_code', Refund::SYSTEM_REASONS)->whereIn('status', ['APPROVED', 'PROCESSING'])
+            ->whereNull('needs_review_at')->where('updated_at', '<=', $before)
+            ->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
+            ->each(function ($id) {
+                ProcessRefund::dispatch((string) $id);
+            });
+    }
+}

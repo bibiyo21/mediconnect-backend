@@ -5,6 +5,7 @@ namespace App\Modules\Scheduling\Services;
 use App\Modules\Appointments\Contracts\UnpaidAppointments;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Scheduling\Exceptions\SlotBusy;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Slots\AvailabilityInputs;
 use App\Modules\Scheduling\Slots\GeneratedSlot;
@@ -29,7 +30,7 @@ use Illuminate\Validation\ValidationException;
  *   4. the partial unique index allows one ACTIVE hold per slot;
  *   5. the exclusion constraint stops overlapping ACTIVE holds of one doctor
  *      across different slots (concurrency scenario 11).
- * A violation of 4 or 5 answers 409 SLOT_UNAVAILABLE.
+ * A violation of 4 or 5 answers 409 SLOT_UNAVAILABLE; lock contention answers a retryable 409 CONCURRENT_MODIFICATION.
  */
 final class SlotHolds
 {
@@ -50,7 +51,7 @@ final class SlotHolds
         $lock = Cache::lock("appointment:lock:{$slot->doctor_profile_id}:{$slotId}", 10);
         if (! $lock->get()) {
             $this->rejected('busy');
-            throw new SlotUnavailable('Someone is reserving this time right now. Please choose another or try again.');
+            throw new SlotBusy;
         }
 
         try {
@@ -95,8 +96,13 @@ final class SlotHolds
                 return ['id' => $id, 'slot_id' => $slotId, 'doctor_id' => (string) $slot->doctor_profile_id, 'starts_at' => CarbonImmutable::parse((string) $slot->starts_at), 'ends_at' => CarbonImmutable::parse((string) $slot->ends_at), 'expires_at' => $expires];
             });
         } catch (QueryException $e) {
-            // 23505: unique (one active hold per slot); 23P01: exclusion (overlapping hold); 55P03: lock timeout; 40P01: deadlock with an expiry.
-            if (in_array($e->getCode(), ['23505', '23P01', '55P03', '40P01'], true)) {
+            // 55P03 / 40P01: a lock wait or deadlock. The time may still be free, so the same request can be retried.
+            if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
+                $this->rejected((string) $e->getCode());
+                throw new SlotBusy;
+            }
+            // 23505: unique (one active hold per slot); 23P01: exclusion (overlapping hold).
+            if (in_array($e->getCode(), ['23505', '23P01'], true)) {
                 $this->rejected((string) $e->getCode());
                 throw new SlotUnavailable;
             }
@@ -117,11 +123,12 @@ final class SlotHolds
         $doctor = DB::transaction(function () use ($reservationId, $actor) {
             $hold = DB::table('appointment_slot_reservations')->where('id', $reservationId)->where('booked_by_user_id', $actor->id)->lockForUpdate()->first();
             abort_if($hold === null, 404, 'Hold not found.');
+            // Whatever the hold's status: "released" must never be the answer while a booking was made from it.
+            if ($hold->appointment_id !== null) {
+                throw ValidationException::withMessages(['reservation_id' => ['This time was used for a booking. Check your appointments and cancel it there if you need to.']]);
+            }
             if ($hold->status !== 'ACTIVE') {
                 return null;
-            }
-            if ($hold->appointment_id !== null) {
-                throw ValidationException::withMessages(['reservation_id' => ['This time is already booked. Cancel the appointment instead.']]);
             }
             DB::table('appointment_slot_reservations')->where('id', $reservationId)->update(['status' => 'RELEASED', 'updated_at' => now()]);
             $this->slotsFree([(string) $hold->doctor_availability_slot_id]);
@@ -196,11 +203,13 @@ final class SlotHolds
      * The slot is not started yet and the current schedule still generates it. Booking on a live hold uses this alone: the booking notice
      * was checked when the hold was taken.
      */
-    public function assertStillOffered(\stdClass $slot, CarbonImmutable $now): void
+    public function assertStillOffered(\stdClass $slot, CarbonImmutable $now, bool $countRejection = true): void
     {
         $starts = CarbonImmutable::parse((string) $slot->starts_at);
         if ($slot->slot_kind !== 'APPOINTMENT' || ! in_array($slot->status, ['OPEN', 'HELD'], true) || $starts->lte($now)) {
-            $this->rejected('status');
+            if ($countRejection) {
+                $this->rejected('status');
+            }
             throw new SlotUnavailable;
         }
         $date = (string) $slot->local_date;
@@ -208,7 +217,9 @@ final class SlotHolds
         $current = array_filter($this->generator->generate($date, $date, $in['shifts'], $in['hours'], $in['holidays'], $in['exceptions']),
             fn (GeneratedSlot $g) => $g->kind === 'APPOINTMENT' && $g->modeId === $slot->doctor_service_mode_id && $g->startsAt === $starts->getTimestamp());
         if ($current === []) {
-            $this->rejected('stale');
+            if ($countRejection) {
+                $this->rejected('stale');
+            }
             throw new SlotUnavailable('This time was just changed by the clinic. Please choose another.');
         }
     }

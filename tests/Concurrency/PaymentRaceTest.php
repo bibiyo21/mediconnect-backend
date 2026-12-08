@@ -1,0 +1,224 @@
+<?php
+
+use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Services\AppointmentActions;
+use App\Modules\Appointments\Services\AppointmentBooking;
+use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Payments\Enums\ConfirmedVia;
+use App\Modules\Payments\Enums\PaymentMethod;
+use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
+use App\Modules\Payments\Services\PaymentCheckout;
+use App\Modules\Payments\Services\PaymentSettlement;
+use App\Modules\Scheduling\Exceptions\SlotBusy;
+use App\Modules\Scheduling\Exceptions\SlotUnavailable;
+use App\Modules\Scheduling\Services\AvailabilityProjector;
+use App\Modules\Scheduling\Services\SlotHolds;
+use App\Modules\Users\Models\User;
+use Carbon\CarbonImmutable;
+use Database\Seeders\RbacSeeder;
+use Database\Seeders\SchedulingPolicySeeder;
+use Database\Seeders\SpecialtySeeder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
+
+/*
+ * Payment races on real parallel database sessions with committed data (CLAUDE.md §28.4: scenarios 5 and 9, and payment against hold
+ * expiry). Forked children inherit the fake gateway's state, which lives in the array cache.
+ */
+
+beforeEach(function () {
+    config(['database.connections.pgsql_second' => config('database.connections.pgsql'), 'appointments.lock_timeout_ms' => 3000]);
+    fresh_test_database();
+    Queue::fake();
+    $this->seed(RbacSeeder::class);
+    $this->seed(SchedulingPolicySeeder::class);
+    $this->seed(SpecialtySeeder::class);
+
+    $location = directory_clinic();
+    $doctor = directory_doctor('ACTIVE', 'Dr. Ana Santos', $location);
+    $service = DB::table('doctor_services')->where('doctor_profile_id', $doctor->id)->where('consultation_type', 'IN_PERSON')->value('id');
+    $mode = (string) Str::uuid7();
+    DB::table('doctor_service_modes')->insert(['id' => $mode, 'doctor_profile_id' => $doctor->id, 'clinic_location_id' => $location->id, 'doctor_service_id' => $service, 'consultation_type' => 'IN_PERSON', 'service_mode' => 'APPOINTMENT', 'effective_from' => '2026-01-01']);
+    $schedule = (string) Str::uuid7();
+    DB::table('doctor_schedules')->insert(['id' => $schedule, 'doctor_profile_id' => $doctor->id, 'name' => 'Mondays', 'effective_from' => '2026-01-01', 'status' => 'ACTIVE', 'created_by' => $doctor->user_id]);
+    DB::table('doctor_schedule_shifts')->insert(['id' => (string) Str::uuid7(), 'doctor_schedule_id' => $schedule, 'day_of_week' => 1, 'clinic_location_id' => $location->id, 'doctor_service_mode_id' => $mode, 'starts_at_local' => '09:00', 'ends_at_local' => '12:00', 'timezone' => 'Asia/Manila', 'slot_duration_minutes' => 20, 'buffer_minutes' => 5]);
+    $monday = CarbonImmutable::now('Asia/Manila')->addDays(2)->next(CarbonImmutable::MONDAY)->toDateString();
+    app(AvailabilityProjector::class)->refresh($doctor->id);
+
+    $this->slot = DB::table('doctor_availability_slots')->where('local_date', $monday)->orderBy('starts_at')->first();
+    $this->user = patient_account();
+    $patient = (string) PatientProfile::query()->where('user_id', $this->user->id)->value('id');
+    $this->hold = app(SlotHolds::class)->hold($this->slot->id, $patient, $this->user)['id'];
+    $this->appointment = app(AppointmentBooking::class)->book($this->hold, $this->user)->id;
+    expect(DB::table('appointments')->value('fee_amount'))->toBeGreaterThan(0);
+    $this->payment = app(PaymentCheckout::class)->start($this->appointment, PaymentMethod::Gcash, $this->user, null);
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Paid);
+});
+
+afterEach(fn () => fresh_test_database());
+
+function captured_once(): void
+{
+    expect(DB::table('payment_transactions')->where('transaction_type', 'PAYMENT_CAPTURE')->count())->toBe(1)
+        ->and(DB::table('financial_ledger')->count())->toBe(2)
+        ->and(DB::table('payments')->value('status'))->toBe('PAID')
+        ->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+}
+
+it('captures once when the same webhook is processed twice at once (scenario 5)', function () {
+    $id = $this->payment->id;
+    $job = function () use ($id) {
+        app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+        return true;
+    };
+
+    $results = wi_race([$job, $job]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok']);
+    captured_once();
+    expect(DB::table('appointment_status_history')->count())->toBe(2)
+        ->and(DB::table('notifications')->where('type', 'appointments.confirmed')->count())->toBe(2);
+});
+
+it('captures once when two identical deliveries arrive together', function () {
+    [$body, $signature] = fake_gateway()->webhook((string) $this->payment->provider_payment_id, 'payment.paid', 'evt_same');
+    $deliver = fn () => post_webhook($body, $signature)->getStatusCode();
+
+    $results = wi_race([$deliver, $deliver]);
+
+    expect(array_column($results, 'ok'))->toBe([200, 200])
+        ->and(DB::table('payment_webhooks')->count())->toBe(1);
+});
+
+it('leaves nothing half done when the worker dies mid-way, and the retry finishes (scenario 9)', function () {
+    [$body, $signature] = fake_gateway()->webhook((string) $this->payment->provider_payment_id, 'payment.paid', 'evt_1');
+    post_webhook($body, $signature)->assertOk(); // stored; the job is queued but not run
+    $webhook = (string) DB::table('payment_webhooks')->value('id');
+    $crash = true;
+    DB::listen(function ($query) use (&$crash) {
+        if ($crash && str_starts_with($query->sql, 'insert into "financial_ledger"')) {
+            throw new RuntimeException('worker killed');
+        }
+    });
+    $run = fn () => app()->call([new ProcessPaymentWebhook($webhook), 'handle']);
+
+    expect($run)->toThrow(RuntimeException::class)
+        ->and(DB::table('payments')->value('status'))->toBe('PENDING')
+        ->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT')
+        ->and(DB::table('payment_transactions')->count())->toBe(0);
+
+    $crash = false;
+    $run();
+    $run(); // delivered again after it finished
+    captured_once();
+});
+
+it('confirms the paid booking whichever of payment and hold expiry runs first', function () {
+    DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['expires_at' => now()->subSecond()]);
+    $id = $this->payment->id;
+
+    $results = wi_race([
+        function () use ($id) {
+            app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+            return true;
+        },
+        fn () => app(SlotHolds::class)->expireDue(),
+    ]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok']);
+    captured_once();
+    expect(DB::table('doctor_availability_slots')->where('id', $this->slot->id)->value('status'))->toBe('BOOKED')
+        ->and(DB::table('appointment_slot_reservations')->where('id', $this->hold)->value('status'))->toBeIn(['CONVERTED', 'EXPIRED'])
+        ->and(DB::table('refunds')->count())->toBe(0);
+});
+
+it('gives the time to exactly one of a late payment and another patient', function () {
+    DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['expires_at' => now()->subSecond()]);
+    app(SlotHolds::class)->expireDue();
+    $other = patient_account();
+    $patientB = (string) PatientProfile::query()->where('user_id', $other->id)->value('id');
+    $slot = $this->slot->id;
+    $id = $this->payment->id;
+
+    $results = wi_race([
+        function () use ($id) {
+            app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+            return true;
+        },
+        fn () => app(SlotHolds::class)->hold($slot, $patientB, User::findOrFail($other->id))['id'],
+    ]);
+
+    expect($results[0])->toHaveKey('ok');
+    $confirmed = DB::table('appointments')->value('status') === 'CONFIRMED';
+    $held = DB::table('appointment_slot_reservations')->where('patient_profile_id', $patientB)->where('status', 'ACTIVE')->exists();
+    expect($confirmed xor $held)->toBeTrue()
+        ->and(DB::table('payments')->value('status'))->toBeIn(['PAID', 'REFUNDED'])
+        ->and(DB::table('refunds')->count())->toBe($confirmed ? 0 : 1);
+    if ($confirmed) {
+        expect($results[1]['error'] ?? 'ok')->toBeIn([SlotUnavailable::class, SlotBusy::class]);
+    }
+});
+
+it('refunds exactly when the cancel wins against the capture (two sessions)', function () {
+    $id = $this->payment->id;
+    $appointment = $this->appointment;
+    $userId = $this->user->id;
+
+    $results = wi_race([
+        function () use ($id) {
+            app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+            return true;
+        },
+        fn () => app(AppointmentActions::class)->cancel($appointment, User::findOrFail($userId), CancellationReason::Other)->status,
+    ]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(DB::table('appointments')->value('status'))->toBe('CANCELLED')
+        ->and(DB::table('payments')->value('status'))->toBe('PAID');
+    // Either order is legal; the history says which happened, and the money follows it.
+    $confirmedFirst = DB::table('appointment_status_history')->where('to_status', 'CONFIRMED')->exists();
+    expect(DB::table('refunds')->pluck('reason_code')->all())->toBe($confirmedFirst ? [] : ['CAPTURE_ON_CANCELLED_BOOKING'])
+        ->and(DB::table('financial_ledger')->where('direction', 'C')->value('account_type'))->toBe($confirmedFirst ? 'DOCTOR_PAYABLE' : 'REFUND_PAYABLE');
+});
+
+it('waits on the lock of an uncommitted cancel and then refunds', function () {
+    $id = $this->payment->id;
+    $second = DB::connection('pgsql_second');
+    $second->beginTransaction();
+    $second->table('appointment_slot_reservations')->where('appointment_id', $this->appointment)->lockForUpdate()->get();
+    $second->table('appointments')->where('id', $this->appointment)->update(['status' => 'CANCELLED']);
+
+    $results = wi_race_with_parent([function () use ($id) {
+        app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+        return true;
+    }], function () use ($second) {
+        usleep(700_000); // the capture is now blocked on the cancel
+        $second->commit();
+    });
+
+    expect(wi_outcomes($results))->toBe(['ok'])
+        ->and($results[0]['elapsed'])->toBeGreaterThan(0.4)
+        ->and(DB::table('appointments')->value('status'))->toBe('CANCELLED')
+        ->and(DB::table('refunds')->get(['reason_code', 'status', 'amount'])->all())->toEqual([(object) ['reason_code' => 'CAPTURE_ON_CANCELLED_BOOKING', 'status' => 'APPROVED', 'amount' => $this->payment->amount]]);
+});
+
+it('opens one refund when two workers process the capture of a cancelled booking at once', function () {
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+    $id = $this->payment->id;
+    $job = function () use ($id) {
+        app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+        return true;
+    };
+
+    expect(wi_outcomes(wi_race([$job, $job])))->toBe(['ok', 'ok'])
+        ->and(DB::table('refunds')->count())->toBe(1)
+        ->and(DB::table('payment_transactions')->count())->toBe(1);
+});

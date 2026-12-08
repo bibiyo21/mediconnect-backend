@@ -1,0 +1,18 @@
+<?php
+
+use App\Modules\Payments\Http\Controllers\PaymentsController;
+use App\Modules\Payments\Http\Controllers\PaymentWebhooksController;
+use Illuminate\Support\Facades\Route;
+use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
+
+/* Payments module routes, under /api/v1 (api-specification.md §2.11, §4). */
+
+// No user, session or CSRF: the provider's signature is the authentication.
+Route::post('payments/webhooks/{provider}', [PaymentWebhooksController::class, 'store'])->where('provider', '[a-z0-9_]{1,20}')
+    ->middleware('throttle:payment-webhooks')->withoutMiddleware(EnsureFrontendRequestsAreStateful::class);
+
+Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(function () {
+    Route::post('payments', [PaymentsController::class, 'store'])->middleware(['throttle:payment-write', 'idempotent']);
+    Route::get('payments/{id}', [PaymentsController::class, 'show'])->whereUuid('id')->middleware('throttle:payment-read');
+    Route::get('appointments/{id}/payment', [PaymentsController::class, 'forAppointment'])->whereUuid('id')->middleware('throttle:payment-read');
+});

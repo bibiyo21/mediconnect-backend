@@ -1,0 +1,46 @@
+<?php
+
+namespace App\Modules\Payments\Http\Resources;
+
+use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\Refund;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+/**
+ * A payment as its payer sees it. No provider ids and nothing about cards.
+ *
+ * @property array{payment: Payment, appointment_status: string, next_action: \stdClass|null, refund: Refund|null} $resource
+ */
+final class PaymentResource extends JsonResource
+{
+    /** @return array<string, mixed> */
+    public function toArray(Request $request): array
+    {
+        $payment = $this->resource['payment'];
+        $next = $this->resource['next_action'];
+        $refund = $this->resource['refund'];
+
+        return [
+            'id' => $payment->id,
+            /** @var 'APPOINTMENT' */
+            'payable_type' => $payment->payable_type,
+            'payable_id' => $payment->payable_id,
+            /** @var 'GCASH'|'MAYA'|'CARD_VISA'|'CARD_MASTERCARD' */
+            'method' => $payment->method,
+            'amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
+            /** @var 'INITIATED'|'PENDING'|'AUTHORIZED'|'PAID'|'FAILED'|'EXPIRED'|'CANCELLED'|'PARTIALLY_REFUNDED'|'REFUNDED' */
+            'status' => $payment->status->value,
+            /** @var 'PENDING_PAYMENT'|'PENDING_CONFIRMATION'|'CONFIRMED'|'CHECKED_IN'|'IN_PROGRESS'|'COMPLETED'|'CANCELLED'|'EXPIRED'|'NO_SHOW'|'INTERRUPTED' */
+            'appointment_status' => $this->resource['appointment_status'],
+            /** @var string */
+            'expires_at' => $payment->expires_at->utc()->toIso8601ZuluString(),
+            /** @var string|null */
+            'paid_at' => $payment->paid_at?->utc()->toIso8601ZuluString(),
+            /** @var array{type: 'REDIRECT'|'DEEP_LINK'|'NONE', url: string|null}|null Where to send the payer while the payment is open. Coming back from it proves nothing: poll the payment. */
+            'next_action' => $next === null ? null : ['type' => (string) $next->next_action_type, 'url' => $next->next_action_url],
+            /** @var array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED', reason_code: string, amount: array{amount: int, currency: string}}|null */
+            'refund' => $refund === null ? null : ['status' => $refund->status, 'reason_code' => $refund->reason_code, 'amount' => ['amount' => $refund->amount, 'currency' => $refund->currency]],
+        ];
+    }
+}

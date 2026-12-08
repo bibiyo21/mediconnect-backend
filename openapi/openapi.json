@@ -7567,6 +7567,16 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "409": {
+                        "description": "SLOT_UNAVAILABLE: the time is taken, held or no longer offered. CONCURRENT_MODIFICATION: someone is working on this time (retry with the same key: it is released).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -9700,6 +9710,455 @@
                         "$ref": "#/components/responses/ValidationException"
                     }
                 }
+            }
+        },
+        "/payments/webhooks/{provider}": {
+            "post": {
+                "operationId": "paymentWebhooks.store",
+                "description": "Called by the payment provider, not by apps. Authenticated by the provider's signature over the raw body.",
+                "summary": "Payment provider webhook",
+                "tags": [
+                    "PaymentWebhooks"
+                ],
+                "parameters": [
+                    {
+                        "name": "provider",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "received": {
+                                                    "type": "boolean"
+                                                }
+                                            },
+                                            "required": [
+                                                "received"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "UNAUTHENTICATED: the signature is missing, wrong or too old.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: unknown or disabled provider.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": []
+            }
+        },
+        "/payments": {
+            "post": {
+                "operationId": "payments.store",
+                "description": "Needs an `Idempotency-Key`. For your own or your dependant's PENDING_PAYMENT appointment. The amount is the booked fee. The time is\nheld a little longer, once, while the payment is open. Send the payer to `next_action.url`, then poll the payment. Starting again\nwith the same method returns the open payment.",
+                "summary": "Pay for an appointment",
+                "tags": [
+                    "Payments"
+                ],
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreatePaymentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PaymentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: only the patient or an authorized guardian can pay.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired or payment_in_progress), or CONCURRENT_MODIFICATION (retry with the same key: it is released).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "DEPENDENCY_UNAVAILABLE: online payment is not available. Retry with the same key.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/payments/{id}": {
+            "get": {
+                "operationId": "payments.show",
+                "summary": "One of your payments. An unfinished payment is checked with the gateway first (not more often than every few seconds)",
+                "tags": [
+                    "Payments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PaymentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks payments.view. Anyone but the payer gets 404.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such payment or appointment for this caller, or no payment was started.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/payment": {
+            "get": {
+                "operationId": "payments.forAppointment",
+                "summary": "The current payment of an appointment, for polling after the redirect. 404 when no payment was started",
+                "tags": [
+                    "Payments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PaymentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks payments.view, or may see the appointment but is not its payer.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such payment or appointment for this caller, or no payment was started.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
             }
         },
         "/presence/me": {
@@ -18527,6 +18986,31 @@
                 ],
                 "title": "CreateLocationRequest"
             },
+            "CreatePaymentRequest": {
+                "type": "object",
+                "properties": {
+                    "payable_type": {
+                        "type": "string",
+                        "enum": [
+                            "APPOINTMENT"
+                        ]
+                    },
+                    "payable_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The appointment to pay for. The amount comes from it; any amount sent by a client is ignored."
+                    },
+                    "method": {
+                        "$ref": "#/components/schemas/PaymentMethod"
+                    }
+                },
+                "required": [
+                    "payable_type",
+                    "payable_id",
+                    "method"
+                ],
+                "title": "CreatePaymentRequest"
+            },
             "CreateScheduleExceptionRequest": {
                 "type": "object",
                 "properties": {
@@ -19479,7 +19963,10 @@
                             "doctor_checked_in",
                             "not_appointment_day",
                             "within_grace",
-                            "patient_cancel_closed"
+                            "patient_cancel_closed",
+                            "not_awaiting_payment",
+                            "hold_expired",
+                            "payment_in_progress"
                         ]
                     },
                     "request_id": {
@@ -20160,6 +20647,176 @@
                     "HMO"
                 ],
                 "title": "PayerType"
+            },
+            "PaymentMethod": {
+                "type": "string",
+                "enum": [
+                    "GCASH",
+                    "MAYA",
+                    "CARD_VISA",
+                    "CARD_MASTERCARD"
+                ],
+                "title": "PaymentMethod"
+            },
+            "PaymentResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "payable_type": {
+                        "type": "string",
+                        "const": "APPOINTMENT"
+                    },
+                    "payable_id": {
+                        "type": "string"
+                    },
+                    "method": {
+                        "type": "string",
+                        "enum": [
+                            "GCASH",
+                            "MAYA",
+                            "CARD_VISA",
+                            "CARD_MASTERCARD"
+                        ]
+                    },
+                    "amount": {
+                        "type": "object",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "INITIATED",
+                            "PENDING",
+                            "AUTHORIZED",
+                            "PAID",
+                            "FAILED",
+                            "EXPIRED",
+                            "CANCELLED",
+                            "PARTIALLY_REFUNDED",
+                            "REFUNDED"
+                        ]
+                    },
+                    "appointment_status": {
+                        "type": "string",
+                        "enum": [
+                            "PENDING_PAYMENT",
+                            "PENDING_CONFIRMATION",
+                            "CONFIRMED",
+                            "CHECKED_IN",
+                            "IN_PROGRESS",
+                            "COMPLETED",
+                            "CANCELLED",
+                            "EXPIRED",
+                            "NO_SHOW",
+                            "INTERRUPTED"
+                        ]
+                    },
+                    "expires_at": {
+                        "type": "string"
+                    },
+                    "paid_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "next_action": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Where to send the payer while the payment is open. Coming back from it proves nothing: poll the payment.",
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "enum": [
+                                    "REDIRECT",
+                                    "DEEP_LINK",
+                                    "NONE"
+                                ]
+                            },
+                            "url": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "type",
+                            "url"
+                        ]
+                    },
+                    "refund": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "status": {
+                                "type": "string",
+                                "enum": [
+                                    "REQUESTED",
+                                    "APPROVED",
+                                    "PROCESSING",
+                                    "SUCCEEDED",
+                                    "FAILED",
+                                    "REJECTED"
+                                ]
+                            },
+                            "reason_code": {
+                                "type": "string"
+                            },
+                            "amount": {
+                                "type": "object",
+                                "properties": {
+                                    "amount": {
+                                        "type": "integer"
+                                    },
+                                    "currency": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "amount",
+                                    "currency"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "status",
+                            "reason_code",
+                            "amount"
+                        ]
+                    }
+                },
+                "required": [
+                    "id",
+                    "payable_type",
+                    "payable_id",
+                    "method",
+                    "amount",
+                    "status",
+                    "appointment_status",
+                    "expires_at",
+                    "paid_at",
+                    "next_action",
+                    "refund"
+                ],
+                "title": "PaymentResource"
             },
             "PresenceActionRequest": {
                 "type": "object",

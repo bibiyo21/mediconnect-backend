@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Scheduling\Exceptions\SlotBusy;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
 use App\Modules\Scheduling\Services\SlotHolds;
@@ -73,8 +74,8 @@ function competing_hold(object $slot, string $patient, string $actor): Connectio
 it('scenario 1: two patients holding the same slot, exactly one succeeds', function () {
     $second = competing_hold($this->slot, $this->patientB, $this->actor->id);
 
-    // While session 2's transaction is open, the hold waits on the slot row lock and gives up with 409.
-    expect(fn () => app(SlotHolds::class)->hold($this->slot->id, $this->patientA, $this->actor))->toThrow(SlotUnavailable::class);
+    // While session 2's transaction is open, the hold waits on the slot row lock and gives up with a retryable 409.
+    expect(fn () => app(SlotHolds::class)->hold($this->slot->id, $this->patientA, $this->actor))->toThrow(SlotBusy::class);
 
     // After session 2 commits, a retry sees the active hold: still 409, never a second hold.
     $second->commit();
@@ -87,8 +88,8 @@ it('scenario 11: two different slots whose times overlap, exactly one succeeds (
         ->and($this->online->starts_at < $this->slot->ends_at && $this->slot->starts_at < $this->online->ends_at)->toBeTrue();
     $second = competing_hold($this->slot, $this->patientB, $this->actor->id);
 
-    // A different slot row: no row lock to wait on, so the exclusion constraint is what refuses it.
-    expect(fn () => app(SlotHolds::class)->hold($this->online->id, $this->patientA, $this->actor))->toThrow(SlotUnavailable::class);
+    // A different slot row: no row lock to wait on, so the exclusion constraint is what stops it; while undecided it is retryable.
+    expect(fn () => app(SlotHolds::class)->hold($this->online->id, $this->patientA, $this->actor))->toThrow(SlotBusy::class);
     $second->commit();
     expect(fn () => app(SlotHolds::class)->hold($this->online->id, $this->patientA, $this->actor))->toThrow(SlotUnavailable::class)
         ->and(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(1);

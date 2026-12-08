@@ -19,6 +19,7 @@ enum SecurityEventType: string
     case AccountDeletionCancelled = 'ACCOUNT_DELETION_CANCELLED';
     case AccountAnonymized = 'ACCOUNT_ANONYMIZED';
     case MalwareDetected = 'MALWARE_DETECTED';
+    case PaymentWebhookRejected = 'PAYMENT_WEBHOOK_REJECTED';
     case RealtimeSubscriptionDenied = 'REALTIME_SUBSCRIPTION_DENIED';
     case RealtimeTerminationFailed = 'REALTIME_TERMINATION_FAILED';
     case RealtimeReconcileRevoked = 'REALTIME_RECONCILE_REVOKED';
@@ -30,7 +31,7 @@ enum SecurityEventType: string
     {
         return match ($this) {
             self::RefreshTokenReuse, self::MalwareDetected, self::RealtimeTerminationFailed, self::RealtimeReconcileFailed, self::RealtimeChannelAnomaly => Severity::High,
-            self::LoginFailed, self::MfaFailed, self::OtpLocked, self::SuspendedAccountLogin, self::RecoveryCodeUsed, self::RealtimeSubscriptionDenied, self::RealtimeReconcileRevoked, self::RealtimeManualTerminate => Severity::Warning,
+            self::PaymentWebhookRejected, self::LoginFailed, self::MfaFailed, self::OtpLocked, self::SuspendedAccountLogin, self::RecoveryCodeUsed, self::RealtimeSubscriptionDenied, self::RealtimeReconcileRevoked, self::RealtimeManualTerminate => Severity::Warning,
             default => Severity::Info,
         };
     }

@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Payments\Jobs\ReconcilePayments;
 use App\Modules\Scheduling\Jobs\ExpireSlotReservations;
 use App\Modules\WalkIns\Jobs\PruneFailedHints;
 use App\Modules\WalkIns\Jobs\PurgeGuestWalkInPii;
@@ -22,6 +23,8 @@ Schedule::command('search:rebuild clinics')->dailyAt('03:10')->withoutOverlappin
 Schedule::command('availability:generate')->dailyAt('02:30')->withoutOverlapping();
 // Expired holds back to open slots (Phase 4, §24 ExpireSlotReservations).
 Schedule::job(new ExpireSlotReservations)->everyMinute();
+// Unfinished payments, and webhook or refund work whose job was lost (6.2, §14.4).
+Schedule::job(new ReconcilePayments)->everyFiveMinutes();
 // Guest walk-in data (A5, plan Q6): names, phones, typed HMO names and priority notes are cleared after the retention period.
 Schedule::job(new PurgeGuestWalkInPii)->dailyAt('03:30');
 // Failed walk-in realtime hints older than a day (M-1): allowlisted classes only, never a global prune.

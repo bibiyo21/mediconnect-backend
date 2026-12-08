@@ -10,6 +10,7 @@ use App\Modules\Discovery\Providers\DiscoveryServiceProvider;
 use App\Modules\Doctors\Providers\DoctorsServiceProvider;
 use App\Modules\Notifications\Providers\NotificationsServiceProvider;
 use App\Modules\Patients\Providers\PatientsServiceProvider;
+use App\Modules\Payments\Providers\PaymentsServiceProvider;
 use App\Modules\Presence\Providers\PresenceServiceProvider;
 use App\Modules\Rbac\Providers\RbacServiceProvider;
 use App\Modules\Scheduling\Providers\SchedulingServiceProvider;
@@ -38,4 +39,5 @@ return [
     ConsultationsServiceProvider::class,
     WalkInsServiceProvider::class,
     AppointmentsServiceProvider::class,
+    PaymentsServiceProvider::class,
 ];

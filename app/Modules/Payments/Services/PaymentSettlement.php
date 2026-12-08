@@ -1,0 +1,162 @@
+<?php
+
+namespace App\Modules\Payments\Services;
+
+use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Appointments\DTOs\PayableAppointment;
+use App\Modules\Appointments\Enums\PaidOutcome;
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Payments\Contracts\PaymentGatewayInterface;
+use App\Modules\Payments\DTOs\GatewayPayment;
+use App\Modules\Payments\Enums\ConfirmedVia;
+use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Exceptions\PaymentBusy;
+use App\Modules\Payments\Jobs\ProcessRefund;
+use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\Refund;
+use App\Shared\Database\LockTimeoutTransaction;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * The only place a payment learns it was paid or failed: the webhook job, the status poll and reconciliation all come here. The gateway
+ * is asked outside any transaction; its answer is applied under locks (hold, appointment, payment, slot), so running it twice, at once
+ * or after a crash changes nothing the second time. Everything it writes is attributed to the system, never to a signed-in user.
+ */
+final class PaymentSettlement
+{
+    public function __construct(
+        private readonly PaymentGatewayInterface $gateway,
+        private readonly PayableAppointments $appointments,
+        private readonly PaymentLedger $ledger,
+        private readonly PaymentNotices $notices,
+        private readonly RecordsAudit $audit,
+    ) {}
+
+    /** @throws PaymentBusy on a lock wait or deadlock: try again */
+    public function sync(string $paymentId, ConfirmedVia $via): void
+    {
+        $payment = Payment::query()->find($paymentId);
+        if ($payment === null || $payment->status->isCaptured() || $payment->provider !== $this->gateway->key()) {
+            return;
+        }
+        $answer = $payment->provider_payment_id !== null
+            ? $this->gateway->verifyPayment($payment->provider_payment_id)
+            : $this->gateway->getPaymentStatus($payment->id);
+
+        try {
+            LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->apply($payment->id, $payment->payable_id, $answer, $via));
+        } catch (QueryException $e) {
+            if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
+                throw new PaymentBusy;
+            }
+            throw $e;
+        }
+    }
+
+    private function apply(string $paymentId, string $appointmentId, ?GatewayPayment $answer, ConfirmedVia $via): void
+    {
+        $appointment = $this->appointments->lock($appointmentId);
+        $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
+        if ($appointment === null || $payment->status->isCaptured()) {
+            return;
+        }
+        $payment->forceFill(['last_verified_at' => CarbonImmutable::now()]);
+        if ($answer !== null && $payment->provider_payment_id === null) {
+            $payment->forceFill(['provider_payment_id' => $answer->providerPaymentId]);
+        }
+        $open = in_array($payment->status->value, PaymentStatus::open(), true);
+
+        if ($answer === null) {
+            // The gateway never heard of it: after its expiry nobody can pay it any more. One it once accepted gets a day longer.
+            $deadline = $payment->status === PaymentStatus::Initiated ? CarbonImmutable::now() : CarbonImmutable::now()->subDay();
+            if ($open && $payment->expires_at->lte($deadline)) {
+                $this->move($payment, PaymentStatus::Expired, $via);
+            } else {
+                $payment->save();
+            }
+        } elseif ($answer->status === PaymentStatus::Paid) {
+            $this->capture($payment, $appointment, $answer, $via);
+        } elseif ($open && $answer->status !== $payment->status) {
+            $this->move($payment, $answer->status, $via);
+        } else {
+            $payment->save();
+        }
+    }
+
+    private function move(Payment $payment, PaymentStatus $to, ConfirmedVia $via): void
+    {
+        $from = $payment->status;
+        $payment->forceFill(['status' => $to, 'version' => $payment->version + 1])->save();
+        $this->audit->record('payments.status_changed', 'payment', $payment->id, ['from' => $from->value, 'to' => $to->value, 'via' => $via->value], system: true);
+        if ($to === PaymentStatus::Failed) {
+            Log::info('Payment failed', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+            $this->notices->failed($payment);
+        }
+    }
+
+    private function capture(Payment $payment, PayableAppointment $appointment, GatewayPayment $answer, ConfirmedVia $via): void
+    {
+        if ($answer->amount !== $payment->amount || $answer->currency !== $payment->currency) {
+            // Never confirm on a different amount. Someone must look at it (recorded and alerted once).
+            if ($payment->getAttribute('failure_code') === 'AMOUNT_MISMATCH') {
+                $payment->save();
+
+                return;
+            }
+            $payment->forceFill(['failure_code' => 'AMOUNT_MISMATCH'])->save();
+            $this->audit->record('payments.amount_mismatch', 'payment', $payment->id, ['via' => $via->value], system: true);
+            Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+
+            return;
+        }
+        // Another payment of this booking already holds usable money (captured, and nothing set aside to return it).
+        $duplicate = Payment::query()->where('payable_type', $payment->payable_type)->where('payable_id', $payment->payable_id)
+            ->whereKeyNot($payment->id)->where('status', PaymentStatus::Paid->value)
+            ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id'))->exists();
+        $outcome = $duplicate ? PaidOutcome::AlreadyConfirmed : $this->appointments->confirmPaid($payment->payable_id);
+
+        $from = $payment->status;
+        $payment->forceFill(['status' => PaymentStatus::Paid, 'paid_at' => CarbonImmutable::now(), 'confirmed_via' => $via->value, 'failure_code' => null, 'version' => $payment->version + 1])->save();
+        $this->ledger->capture($payment, $outcome === PaidOutcome::Confirmed ? $appointment->doctorProfileId : null);
+        $this->audit->record('payments.captured', 'payment', $payment->id,
+            ['from' => $from->value, 'via' => $via->value, 'amount' => $payment->amount, 'currency' => $payment->currency, 'outcome' => $outcome->value], system: true);
+
+        if ($outcome === PaidOutcome::SlotLost) {
+            $this->returnInFull($payment, 'LATE_PAYMENT_SLOT_LOST');
+        } elseif ($outcome === PaidOutcome::BookingCancelled) {
+            $this->returnInFull($payment, 'CAPTURE_ON_CANCELLED_BOOKING');
+        } elseif ($outcome === PaidOutcome::AlreadyConfirmed) {
+            $this->setAsideExtraPayment($payment);
+        }
+    }
+
+    /** D-10 and D-10a: no approval needed. The captured amount, system actor, sent after commit (and again by reconciliation). */
+    private function returnInFull(Payment $payment, string $reason): void
+    {
+        $refund = $this->openRefund($payment, $reason, 'APPROVED');
+        $this->notices->returning($payment);
+        DB::afterCommit(function () use ($refund) {
+            ProcessRefund::dispatch($refund->id);
+        });
+    }
+
+    /** A second payment for a booking that is already paid: not covered by the D-10 or D-10a exemptions, so it waits for finance approval. */
+    private function setAsideExtraPayment(Payment $payment): void
+    {
+        $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', 'DUPLICATE_PAYMENT');
+        Log::critical('A booking was paid twice; a refund is waiting for approval', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+    }
+
+    private function openRefund(Payment $payment, string $reason, string $status, ?string $note = null): Refund
+    {
+        $refund = new Refund;
+        $refund->forceFill(['payment_id' => $payment->id, 'amount' => $payment->amount, 'currency' => $payment->currency,
+            'reason_code' => $reason, 'reason_note' => $note, 'status' => $status])->save();
+        $this->audit->record('refunds.created', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $reason, 'status' => $status, 'amount' => $refund->amount], system: true);
+
+        return $refund;
+    }
+}

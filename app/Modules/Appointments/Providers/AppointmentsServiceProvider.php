@@ -3,8 +3,10 @@
 namespace App\Modules\Appointments\Providers;
 
 use App\Modules\Appointments\Contracts\CheckOutAppointments;
+use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\Contracts\UnpaidAppointments;
 use App\Modules\Appointments\Services\CheckOutAppointmentsService;
+use App\Modules\Appointments\Services\PayableAppointmentsService;
 use App\Modules\Appointments\Services\UnpaidAppointmentsService;
 use App\Shared\Services\Fingerprint;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -20,6 +22,7 @@ final class AppointmentsServiceProvider extends ServiceProvider
     {
         $this->app->bind(CheckOutAppointments::class, CheckOutAppointmentsService::class);
         $this->app->bind(UnpaidAppointments::class, UnpaidAppointmentsService::class);
+        $this->app->bind(PayableAppointments::class, PayableAppointmentsService::class);
     }
 
     public function boot(): void

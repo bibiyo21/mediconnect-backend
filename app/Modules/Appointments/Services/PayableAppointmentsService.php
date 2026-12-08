@@ -1,0 +1,145 @@
+<?php
+
+namespace App\Modules\Appointments\Services;
+
+use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Appointments\DTOs\PayableAppointment;
+use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Enums\PaidOutcome;
+use App\Modules\Appointments\Models\Appointment;
+use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Scheduling\Contracts\BookableSlots;
+use App\Modules\Users\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+
+final class PayableAppointmentsService implements PayableAppointments
+{
+    public function __construct(
+        private readonly AppointmentStateMachine $states,
+        private readonly AppointmentAccess $access,
+        private readonly AppointmentNotices $notices,
+        private readonly BookableSlots $slots,
+    ) {}
+
+    public function lock(string $appointmentId): ?PayableAppointment
+    {
+        $hold = $this->lockHold($appointmentId);
+        $appointment = Appointment::query()->whereKey($appointmentId)->lockForUpdate()->first();
+        if ($appointment === null) {
+            return null;
+        }
+
+        return new PayableAppointment($appointment->id, $appointment->doctor_profile_id, AppointmentStatus::from($appointment->status),
+            $appointment->fee_amount, $appointment->currency, $hold?->getAttribute('expires_at'));
+    }
+
+    public function extendHoldForPayment(string $appointmentId): ?CarbonImmutable
+    {
+        $hold = $this->lockHold($appointmentId);
+        $appointment = Appointment::query()->find($appointmentId);
+        if ($hold === null || $appointment === null) {
+            return null;
+        }
+        /** @var CarbonImmutable $expires */
+        $expires = $hold->getAttribute('expires_at');
+        if ($expires->lte(CarbonImmutable::now())) {
+            return null;
+        }
+        if ((int) $hold->getAttribute('extended_count') === 0) {
+            $expires = $expires->addMinutes($this->slots->holdExtensionMinutes(
+                $appointment->doctor_profile_id, $appointment->clinic_location_id, (string) $appointment->getAttribute('doctor_service_mode_id')));
+            $hold->forceFill(['expires_at' => $expires, 'extended_count' => 1])->save();
+        }
+
+        return $expires;
+    }
+
+    public function confirmPaid(string $appointmentId): PaidOutcome
+    {
+        $this->lockHold($appointmentId);
+        $appointment = Appointment::query()->whereKey($appointmentId)->lockForUpdate()->firstOrFail();
+
+        return match (AppointmentStatus::from($appointment->status)) {
+            AppointmentStatus::PendingPayment => $this->confirmPending($appointment),
+            AppointmentStatus::Expired => $this->reclaim($appointment),
+            // A booking the patient or clinic cancelled is never brought back.
+            AppointmentStatus::Cancelled => PaidOutcome::BookingCancelled,
+            default => PaidOutcome::AlreadyConfirmed,
+        };
+    }
+
+    public function status(string $appointmentId): ?AppointmentStatus
+    {
+        $status = Appointment::query()->whereKey($appointmentId)->value('status');
+
+        return is_string($status) ? AppointmentStatus::from($status) : null;
+    }
+
+    public function standing(User $user, string $appointmentId, string $permission): ?string
+    {
+        $appointment = Appointment::query()->find($appointmentId);
+        if ($appointment === null) {
+            return null;
+        }
+        if ($user->can($permission) && $this->access->mayActForPatient($user, $appointment->patient_profile_id)) {
+            return 'PAYER';
+        }
+
+        return $this->access->party($user, $appointment, 'appointments.view') !== null ? 'OTHER' : null;
+    }
+
+    public function patientUserIds(string $appointmentId): array
+    {
+        $profile = Appointment::query()->whereKey($appointmentId)->value('patient_profile_id');
+
+        return is_string($profile) ? $this->access->patientUserIds($profile) : [];
+    }
+
+    private function lockHold(string $appointmentId): ?AppointmentSlotReservation
+    {
+        return AppointmentSlotReservation::query()->where('appointment_id', $appointmentId)->orderBy('id')->lockForUpdate()->get()
+            ->firstWhere('status', 'ACTIVE');
+    }
+
+    /** The booking still has its time (a hold past expiry that nobody swept is still ours: taking the time would have expired it). */
+    private function confirmPending(Appointment $appointment): PaidOutcome
+    {
+        if ($appointment->starts_at->lte(CarbonImmutable::now())) {
+            return PaidOutcome::SlotLost;
+        }
+        $this->states->apply($appointment, AppointmentStatus::Confirmed, null, 'SYSTEM', 'PAYMENT_CONFIRMED');
+        AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE')->update(['status' => 'CONVERTED', 'updated_at' => now()]);
+        $slotId = $appointment->getAttribute('doctor_availability_slot_id');
+        if (is_string($slotId)) {
+            $this->slots->markBooked($slotId);
+        }
+        $this->notices->confirmed($appointment);
+
+        return PaidOutcome::Confirmed;
+    }
+
+    /** D-10: the hold was lost. Confirm only if the same time is still offered and free. */
+    private function reclaim(Appointment $appointment): PaidOutcome
+    {
+        $slotId = $this->slots->reclaim($appointment->doctor_profile_id, (string) $appointment->getAttribute('doctor_service_mode_id'), $appointment->starts_at, $appointment->ends_at);
+        if ($slotId === null) {
+            return PaidOutcome::SlotLost;
+        }
+        try {
+            // Savepoint: appointments_doctor_no_overlap has the last word.
+            DB::transaction(fn () => $this->states->reviveAfterLatePayment($appointment, $slotId));
+        } catch (QueryException $e) {
+            if ($e->getCode() !== '23P01') {
+                throw $e;
+            }
+
+            return PaidOutcome::SlotLost;
+        }
+        $this->slots->markBooked($slotId);
+        $this->notices->confirmed($appointment);
+
+        return PaidOutcome::Confirmed;
+    }
+}

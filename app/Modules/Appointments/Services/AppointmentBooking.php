@@ -21,7 +21,7 @@ use Illuminate\Validation\ValidationException;
  * Turns the caller's ACTIVE hold into an in-person, self-pay appointment (architecture.md §8.3). Lock order: hold, then slot.
  * PostgreSQL decides: appointments_doctor_no_overlap refuses a double booking even if every check above it is wrong.
  *
- * A priced booking is PENDING_PAYMENT and keeps its hold ACTIVE until the hold expires (payment arrives in 6.2); a free one is
+ * A priced booking is PENDING_PAYMENT and keeps its hold ACTIVE until it is paid (Payments) or the hold expires; a free one is
  * CONFIRMED at once and its hold is CONVERTED.
  */
 final class AppointmentBooking
