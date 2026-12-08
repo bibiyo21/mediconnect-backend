@@ -79,7 +79,8 @@ final class AvailabilityProjector
         if ($slotIds === []) {
             return;
         }
-        $ids = DB::table('appointments')->whereIn('doctor_availability_slot_id', $slotIds)->whereIn('status', self::LIVE_APPOINTMENT)->pluck('id');
+        // Locked, so a booking moved off the slot meanwhile is not flagged: the flag carries a refund right (D-22a).
+        $ids = DB::table('appointments')->whereIn('doctor_availability_slot_id', $slotIds)->whereIn('status', self::LIVE_APPOINTMENT)->orderBy('id')->lockForUpdate()->pluck('id');
         DB::table('appointments')->whereIn('id', $ids)->update(['needs_rescheduling' => true, 'updated_at' => now()]);
         foreach ($ids as $id) {
             DB::table('rescheduling_tasks')->insertOrIgnore(['id' => (string) Str::uuid7(), 'appointment_id' => $id, 'reason' => 'SCHEDULE_CHANGE', 'status' => 'OPEN', 'created_at' => now(), 'updated_at' => now()]);

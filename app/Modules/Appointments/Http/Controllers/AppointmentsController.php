@@ -75,7 +75,8 @@ final class AppointmentsController
     /**
      * Cancel an appointment.
      *
-     * Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking. `409 INVALID_STATE_TRANSITION` for an
+     * Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an
+     * appointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an
      * appointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code
      * `patient_cancel_closed`).
      */
@@ -89,7 +90,8 @@ final class AppointmentsController
      *
      * Needs an `Idempotency-Key` and your new hold from POST /availability/holds. The patient or guardian only; a CONFIRMED appointment
      * before its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still
-     * be cancelled for free, also when it is flagged `needs_rescheduling`. Any refusal leaves the appointment as it was.
+     * be cancelled for free, or while it is flagged `needs_rescheduling`; the move clears the flag, and the new time follows the normal
+     * rules. Any refusal leaves the appointment as it was.
      */
     public function reschedule(RescheduleAppointmentRequest $request, string $id): JsonResponse
     {

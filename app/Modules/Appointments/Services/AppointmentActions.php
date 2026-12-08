@@ -91,7 +91,8 @@ final class AppointmentActions
 
     /**
      * D-22 against the rules snapshotted at booking. Free and unpaid appointments have nothing to refund (null). A provider cancellation uses the
-     * doctor-cancel percentage; a patient's (also when staff record it for them) is free up to the notice period and nothing after.
+     * doctor-cancel percentage; a patient's (also when staff record it for them) is free up to the notice period and nothing after, except
+     * that before the start of an appointment flagged `needs_rescheduling` it is free (D-22a).
      */
     private function refundEligibility(Appointment $appointment, CancellationParty $party, CancellationReason $reason): ?RefundEligibility
     {
@@ -106,7 +107,11 @@ final class AppointmentActions
             return RefundEligibility::fromPercent($rule('doctor_cancel_refund_percent'));
         }
 
-        return CarbonImmutable::now()->lte($appointment->starts_at->subHours($rule('free_cancellation_hours'))) ? RefundEligibility::Full : RefundEligibility::None;
+        $now = CarbonImmutable::now();
+        $free = $now->lte($appointment->starts_at->subHours($rule('free_cancellation_hours')))
+            || ($appointment->getAttribute('needs_rescheduling') && $now->lt($appointment->starts_at));
+
+        return $free ? RefundEligibility::Full : RefundEligibility::None;
     }
 
     private function releaseTime(Appointment $appointment): void

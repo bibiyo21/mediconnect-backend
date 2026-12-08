@@ -23,7 +23,8 @@ use Illuminate\Support\Facades\Log;
  * Lock order: hold, appointment, slot. appointments_doctor_no_overlap has the last word.
  *
  * Deliberately narrow, because the rules for the rest are not decided: the patient or guardian only, the same doctor and service, the same
- * price, and a paid booking only while it could still be cancelled for free, also when the clinic's own change flagged it (D-22a, open).
+ * price, and a paid booking only while it could still be cancelled for free, or while the clinic's or doctor's own change has it flagged
+ * `needs_rescheduling` (D-22a). A move clears the flag, so the new time follows the normal rules.
  */
 final class AppointmentRescheduling
 {
@@ -48,10 +49,10 @@ final class AppointmentRescheduling
         if ($appointment->starts_at->lte($now)) {
             return ['reschedule_started', 'This appointment has started. Please speak to the clinic.'];
         }
-        // Without this, a paid booking could be moved far ahead and then cancelled for a full refund (D-22). No exception for
-        // needs_rescheduling until D-22a is decided.
+        // Without this, a paid booking could be moved far ahead and then cancelled for a full refund (D-22). A flagged one already earns
+        // that refund (D-22a); only provider and platform changes set the flag.
         $hours = (int) ($appointment->policy_snapshot['free_cancellation_hours'] ?? config('appointments.policy_defaults.free_cancellation_hours'));
-        if ($appointment->fee_amount > 0 && $now->gt($appointment->starts_at->subHours($hours))) {
+        if ($appointment->fee_amount > 0 && ! $appointment->getAttribute('needs_rescheduling') && $now->gt($appointment->starts_at->subHours($hours))) {
             return ['reschedule_window_closed', "A paid appointment can be moved up to {$hours} hours before it starts. Please speak to the clinic."];
         }
 

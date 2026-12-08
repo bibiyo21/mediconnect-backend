@@ -3125,7 +3125,7 @@
         "/appointments/{id}/cancel": {
             "post": {
                 "operationId": "appointments.cancel",
-                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`).",
+                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an\nappointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`).",
                 "summary": "Cancel an appointment",
                 "tags": [
                     "Appointments"
@@ -3270,7 +3270,7 @@
         "/appointments/{id}/reschedule": {
             "post": {
                 "operationId": "appointments.reschedule",
-                "description": "Needs an `Idempotency-Key` and your new hold from POST /availability/holds. The patient or guardian only; a CONFIRMED appointment\nbefore its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still\nbe cancelled for free, also when it is flagged `needs_rescheduling`. Any refusal leaves the appointment as it was.",
+                "description": "Needs an `Idempotency-Key` and your new hold from POST /availability/holds. The patient or guardian only; a CONFIRMED appointment\nbefore its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still\nbe cancelled for free, or while it is flagged `needs_rescheduling`; the move clears the flag, and the new time follows the normal\nrules. Any refusal leaves the appointment as it was.",
                 "summary": "Move an appointment to another time",
                 "tags": [
                     "Appointments"

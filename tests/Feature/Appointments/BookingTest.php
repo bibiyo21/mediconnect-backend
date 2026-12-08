@@ -437,7 +437,7 @@ it('moves a free appointment even close to its start', function () {
     expect(slot_status($this->freeSlots[0]))->toBe('OPEN');
 });
 
-it('closes a paid reschedule with the free cancellation window, flagged or not, and everything at the start', function () {
+it('closes a paid reschedule with the free cancellation window unless the provider flagged it, and always at the start', function () {
     $id = paid_booking($this->headers, $this->slots[0]);
     $this->travelTo(CarbonImmutable::parse('2027-03-07 09:00:01', 'Asia/Manila'));
     $patient = session_for($this->patient);
@@ -449,30 +449,59 @@ it('closes a paid reschedule with the free cancellation window, flagged or not, 
         ->and(DB::table('appointment_slot_reservations')->where('id', $hold)->value('status'))->toBe('ACTIVE');
 
     DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
-    move_to($patient, $id, $hold)->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_window_closed');
+    expect(read($patient, "/{$id}")->json('data.allowed_actions'))->toBe(['cancel', 'reschedule']);
     $this->travelTo(CarbonImmutable::parse($this->monday.' 09:00', 'Asia/Manila'));
     $patient = session_for($this->patient);
     move_to($patient, $id, take_hold($patient, $next))->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_started');
 });
 
 // Starts Monday 2027-03-08 09:00 Manila with 24 free hours: the window closes at Sunday 09:00:00 inclusive.
-it('never lets a move improve the refund a patient cancel earns', function (string $at, bool $flagged, bool $movable, string $refund) {
+it('judges a move and a patient cancel by the window, and by the provider flag after it (D-22a)', function (string $at, bool $flagged, bool $movable, string $refund) {
     $id = paid_booking($this->headers, $this->slots[0]);
     DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => $flagged]);
     $this->travelTo(CarbonImmutable::parse($at, 'Asia/Manila'));
     $patient = session_for($this->patient);
-    $next = DB::table('doctor_availability_slots')->where('local_date', '2027-03-15')->where('doctor_service_mode_id', $this->paidMode)->orderBy('starts_at')->value('id');
 
-    $move = move_to($patient, $id, take_hold($patient, $next));
-    $movable ? $move->assertOk() : $move->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_window_closed');
-
-    act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', $refund);
+    expect(read($patient, "/{$id}")->json('data.allowed_actions'))->toBe($movable ? ['cancel', 'reschedule'] : ['cancel']);
+    act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', $refund)->assertJsonPath('data.needs_rescheduling', false);
 })->with([
     'exactly 24 h before' => ['2027-03-07 09:00:00', false, true, 'FULL'],
     'exactly 24 h before, flagged' => ['2027-03-07 09:00:00', true, true, 'FULL'],
-    '1 s inside the window' => ['2027-03-07 09:00:01', false, false, 'NONE'],
-    '1 s inside the window, flagged' => ['2027-03-07 09:00:01', true, false, 'NONE'],
+    '1 s after the window closed' => ['2027-03-07 09:00:01', false, false, 'NONE'],
+    '1 s after the window closed, flagged' => ['2027-03-07 09:00:01', true, true, 'FULL'],
+    '1 s before the start, flagged' => ['2027-03-08 08:59:59', true, true, 'FULL'],
 ]);
+
+it('gives a moved flagged appointment the normal rules at its new time', function (string $at, string $refund) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    $this->travelTo(CarbonImmutable::parse('2027-03-07 09:00:01', 'Asia/Manila'));
+    $patient = session_for($this->patient);
+    $next = DB::table('doctor_availability_slots')->where('local_date', '2027-03-15')->where('doctor_service_mode_id', $this->paidMode)->orderBy('starts_at')->value('id');
+
+    move_to($patient, $id, take_hold($patient, $next))->assertOk()->assertJsonPath('data.needs_rescheduling', false);
+    $this->travelTo(CarbonImmutable::parse($at, 'Asia/Manila'));
+    $patient = session_for($this->patient);
+
+    act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', $refund);
+    expect(DB::table('refunds')->count())->toBe(0);
+})->with([
+    'cancelled in time' => ['2027-03-07 10:00:00', 'FULL'],
+    'cancelled too late' => ['2027-03-15 08:00:00', 'NONE'],
+]);
+
+it('gives the flagged refund right to a guardian and to a cancel staff record for the patient, but not after the start', function () {
+    $recorded = paid_booking($this->headers, $this->slots[0]);
+    $late = paid_booking($this->headers, $this->slots[2]);
+    DB::table('appointments')->whereIn('id', [$recorded, $late])->update(['needs_rescheduling' => true]);
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 08:00', 'Asia/Manila'));
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[0];
+    act(session_for($staff), $recorded, 'cancel', ['reason' => 'PATIENT_REQUEST'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 11:00', 'Asia/Manila'));
+    act(session_for($this->patient), $late, 'cancel', ['reason' => 'OTHER'])->assertStatus(409)->assertJsonPath('reason_code', 'patient_cancel_closed');
+    act(session_for($staff), $late, 'cancel', ['reason' => 'PATIENT_REQUEST'])->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+});
 
 it('keeps a booking movable after the doctor edits the service, unless the fee changed', function () {
     $id = paid_booking($this->headers, $this->slots[0]);

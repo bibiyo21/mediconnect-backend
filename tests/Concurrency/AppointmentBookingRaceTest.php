@@ -251,3 +251,41 @@ it('keeps the flag and its task consistent when a doctor check-out races a resch
         ->and(DB::table('rescheduling_tasks')->where('appointment_id', $id)->where('status', '<>', 'RESOLVED')->count())
         ->toBe((int) DB::table('appointments')->where('id', $id)->value('needs_rescheduling'));
 });
+
+it('earns one refund outcome when a late cancel of a flagged appointment races its move', function () {
+    [$id, $hold] = confirmed_with_new_hold($this);
+    // A paid booking inside the no-refund window, flagged by the provider; the new time is inside it too.
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true, 'policy_snapshot' => json_encode(['free_cancellation_hours' => 1000])]);
+
+    $results = wi_race([
+        fn () => app(AppointmentActions::class)->cancel($id, User::findOrFail($this->userA->id), CancellationReason::Other)->status,
+        fn () => app(AppointmentRescheduling::class)->reschedule($id, $hold, User::findOrFail($this->userA->id))->id,
+    ]);
+
+    // Cancel first: the flag earns FULL and the move is refused. Move first: the flag is gone and the new time is judged normally.
+    $moved = DB::table('appointments')->where('id', $id)->value('reschedule_count') === 1;
+    expect($results[0])->toHaveKey('ok')
+        ->and($results[1]['error'] ?? 'ok')->toBe($moved ? 'ok' : InvalidAppointmentTransition::class)
+        ->and(DB::table('appointments')->where('id', $id)->value('refund_eligibility'))->toBe($moved ? 'NONE' : 'FULL')
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'CANCELLED')->count())->toBe(1);
+});
+
+it('does not flag an appointment that left a removed time while availability was being rebuilt', function () {
+    [$id] = confirmed_with_new_hold($this);
+    DB::table('doctor_schedule_shifts')->update(['starts_at_local' => '10:00']);
+    $second = DB::connection('pgsql_second');
+    $second->beginTransaction();
+    $second->table('appointments')->where('id', $id)->update(['doctor_availability_slot_id' => null]);
+
+    $results = wi_race_with_parent(
+        [fn () => app(AvailabilityProjector::class)->refresh($this->doctor->id)['flagged']],
+        function () use ($second) {
+            usleep(1_500_000);
+            $second->commit();
+        },
+    );
+
+    expect($results[0])->toHaveKey('ok')
+        ->and((bool) DB::table('appointments')->where('id', $id)->value('needs_rescheduling'))->toBeFalse()
+        ->and(DB::table('rescheduling_tasks')->where('appointment_id', $id)->count())->toBe(0);
+});
