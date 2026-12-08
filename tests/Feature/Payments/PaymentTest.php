@@ -795,8 +795,12 @@ it('opens a request for the snapshot percentage rounded down, and returns only t
         ->and(ledger_lines())->toHaveCount(2);
 
     [, $staff] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+    // The approver sees the captured amount and the snapshot percentage to check the partial amount against (no extra query per row).
+    $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('data.0.captured_amount', ['amount' => 65001, 'currency' => 'PHP'])
+        ->assertJsonPath('data.0.refund_percent', 33)->assertJsonPath('data.0.amount.amount', 21450);
     $approval = (string) Str::uuid7();
-    decide($staff, $refund->id, key: $approval)->assertOk();
+    decide($staff, $refund->id, key: $approval)->assertOk()->assertJsonPath('data.captured_amount.amount', 65001)->assertJsonPath('data.refund_percent', 33);
     decide($staff, $refund->id, key: $approval)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
     app(SystemRefunds::class)->send($refund->id);
     app(ReconcilePayments::class)->handle();
@@ -851,7 +855,8 @@ it('sends an approved refund once, with the doctor share released and the books 
     app('auth')->forgetGuards();
     $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('meta.total', 1)
         ->assertJsonPath('data.0.id', $case['refund'])->assertJsonPath('data.0.appointment_id', $case['appointment'])->assertJsonPath('data.0.can_decide', true)
-        ->assertJsonPath('data.0.amount.amount', 65000)->assertJsonPath('data.0.cancellation', ['cancelled_by' => 'PATIENT', 'reason' => 'OTHER',
+        ->assertJsonPath('data.0.amount.amount', 65000)->assertJsonPath('data.0.captured_amount', ['amount' => 65000, 'currency' => 'PHP'])
+        ->assertJsonPath('data.0.refund_percent', null)->assertJsonPath('data.0.cancellation', ['cancelled_by' => 'PATIENT', 'reason' => 'OTHER',
             'cancelled_at' => CarbonImmutable::parse(DB::table('appointment_status_history')->where('appointment_id', $case['appointment'])->where('to_status', 'CANCELLED')->value('occurred_at'))->utc()->toIso8601ZuluString(),
             'starts_at' => '2027-03-08T01:00:00Z', 'timezone' => 'Asia/Manila', 'refund_eligibility' => 'FULL']);
     $key = (string) Str::uuid7();

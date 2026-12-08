@@ -22901,6 +22901,29 @@
                             "currency"
                         ]
                     },
+                    "captured_amount": {
+                        "type": "object",
+                        "description": "The amount the payment captured, in minor units, so the approver can check a partial refund against it.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "refund_percent": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "The booking's doctor-cancel percentage the refund applies (a doctor cancellation only); null otherwise."
+                    },
                     "reason_code": {
                         "type": "string",
                         "enum": [
@@ -23051,6 +23074,8 @@
                     "payment_id",
                     "appointment_id",
                     "amount",
+                    "captured_amount",
+                    "refund_percent",
                     "reason_code",
                     "status",
                     "requested_by",

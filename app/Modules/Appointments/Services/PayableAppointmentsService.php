@@ -137,6 +137,8 @@ final class PayableAppointmentsService implements PayableAppointments
                 $appointment->starts_at,
                 (string) $appointment->getAttribute('timezone'),
                 RefundEligibility::tryFrom((string) $appointment->getAttribute('refund_eligibility')),
+                // The same rule RefundEligibility used at cancel time: snapshot first, config default second.
+                (int) (($appointment->policy_snapshot ?? [])['doctor_cancel_refund_percent'] ?? config('appointments.policy_defaults.doctor_cancel_refund_percent')),
             );
         }
 

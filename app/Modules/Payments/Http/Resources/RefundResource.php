@@ -3,6 +3,7 @@
 namespace App\Modules\Payments\Http\Resources;
 
 use App\Modules\Appointments\DTOs\CancellationFacts;
+use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -10,7 +11,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A refund as Finance sees it: identifiers, amounts, codes and times. No names, contacts, provider ids or clinical content.
  *
- * @property array{refund: Refund, appointment_id: string, cancellation: CancellationFacts|null, can_decide: bool} $resource
+ * @property array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool} $resource
  */
 final class RefundResource extends JsonResource
 {
@@ -18,6 +19,7 @@ final class RefundResource extends JsonResource
     public function toArray(Request $request): array
     {
         $refund = $this->resource['refund'];
+        $payment = $this->resource['payment'];
         $facts = $this->resource['cancellation'];
 
         return [
@@ -25,6 +27,10 @@ final class RefundResource extends JsonResource
             'payment_id' => $refund->payment_id,
             'appointment_id' => $this->resource['appointment_id'],
             'amount' => ['amount' => (int) $refund->amount, 'currency' => (string) $refund->currency],
+            /** The amount the payment captured, in minor units, so the approver can check a partial refund against it. */
+            'captured_amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
+            /** @var int|null The booking's doctor-cancel percentage the refund applies (a doctor cancellation only); null otherwise. */
+            'refund_percent' => $this->resource['refund_percent'],
             /** @var 'PATIENT_CANCELLATION'|'DOCTOR_CANCELLATION'|'LATE_PAYMENT_SLOT_LOST'|'CAPTURE_ON_CANCELLED_BOOKING'|'SERVICE_ISSUE'|'ADMIN' */
             'reason_code' => $refund->reason_code,
             /** @var 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED' */

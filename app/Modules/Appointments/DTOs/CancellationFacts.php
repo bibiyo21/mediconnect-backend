@@ -17,5 +17,7 @@ final readonly class CancellationFacts
         public CarbonImmutable $startsAt,
         public string $timezone,
         public ?RefundEligibility $eligibility,
+        /** doctor_cancel_refund_percent of the booking's policy snapshot (config default when the snapshot lacks it). */
+        public int $doctorCancelRefundPercent,
     ) {}
 }

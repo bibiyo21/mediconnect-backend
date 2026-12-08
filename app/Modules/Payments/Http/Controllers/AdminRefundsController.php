@@ -63,14 +63,19 @@ final class AdminRefundsController
 
     /**
      * @param  array<string, CancellationFacts>  $facts
-     * @return array{refund: Refund, appointment_id: string, cancellation: CancellationFacts|null, can_decide: bool}
+     * @return array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool}
      */
     private function view(Refund $refund, Payment $payment, User $user, array $facts): array
     {
+        $cancellation = $facts[$payment->payable_id] ?? null;
+
         return [
             'refund' => $refund,
+            'payment' => $payment,
             'appointment_id' => $payment->payable_id,
-            'cancellation' => $facts[$payment->payable_id] ?? null,
+            'cancellation' => $cancellation,
+            // Only a doctor cancellation is refunded by a percentage of the captured money; a patient's is full or nothing.
+            'refund_percent' => $refund->reason_code === 'DOCTOR_CANCELLATION' ? $cancellation?->doctorCancelRefundPercent : null,
             'can_decide' => $refund->status === 'REQUESTED' && in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)
                 && ! $this->decisions->conflicted($refund, $payment, $user),
         ];
