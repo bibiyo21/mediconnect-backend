@@ -43,19 +43,19 @@ jobs:
       REDIS_HOST: 127.0.0.1
       HAS_DOCS_TOKEN: ${{ secrets.DOCS_READ_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: backend
 
       # The same role and database setup as local development (single source of truth).
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: bibiyo21/mediconnect-infrastructure
           path: infrastructure
 
       # Private docs repo: lets RbacMatrixMatchesDocsTest compare config/rbac.php with
       # docs/rbac-permissions.md. Without the secret that one test is skipped, not passed.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         if: env.HAS_DOCS_TOKEN == 'true'
         with:
           repository: bibiyo21/mediconnect-docs
@@ -81,7 +81,7 @@ jobs:
           tools: composer:v2
 
       - name: Cache Composer packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.composer/cache/files
           key: composer-${{ hashFiles('backend/composer.lock') }}
