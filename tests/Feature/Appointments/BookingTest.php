@@ -420,7 +420,8 @@ it('moves a paid appointment to a new time on the same row, closes its reschedul
         ->and(DB::table('audit_logs')->where('action', 'appointments.rescheduled')->where('subject_id', $id)->count())->toBe(1)
         ->and(DB::table('notifications')->where('type', 'appointments.rescheduled')->count())->toBe(2)
         ->and(DB::table('payments')->count() + DB::table('refunds')->count())->toBe(0)
-        ->and(read($this->headers, "/{$id}")->json('data.history.*.reason'))->toBe([null, 'RESCHEDULED']);
+        ->and(read($this->headers, "/{$id}")->json('data.history.*.reason'))->toBe([null, 'RESCHEDULED'])
+        ->and(read($this->headers, "/{$id}")->json('data.doctor_service_mode_id'))->toBe(DB::table('appointments')->where('id', $id)->value('doctor_service_mode_id'));
 
     move_to($this->headers, $id, $hold, $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
     move_to($this->headers, $id, $hold)->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');

@@ -11,7 +11,7 @@ use Illuminate\Validation\ValidationException;
  * never generates slots; applies the booking policy (notice, same day,
  * advance limit) per service mode. Advisory: holds revalidate (§11.6).
  *
- * @phpstan-type AvailabilitySlot array{slot_id: string, starts_at: string, ends_at: string, local_date: string, timezone: string, clinic_location_id: string|null, doctor_service_id: string, service_name: string, consultation_type: string}
+ * @phpstan-type AvailabilitySlot array{slot_id: string, starts_at: string, ends_at: string, local_date: string, timezone: string, clinic_location_id: string|null, doctor_service_id: string, service_name: string, consultation_type: string, doctor_service_mode_id: string}
  */
 final class AvailabilityReader
 {
@@ -32,7 +32,8 @@ final class AvailabilityReader
             throw ValidationException::withMessages(['to' => ['Ask for at most '.self::MAX_DAYS.' days at a time.']]);
         }
 
-        return AvailabilityCache::remember($doctorId, ['from' => $from, 'to' => $to, 'filters' => $filters], fn () => $this->load($doctorId, $from, $to, $filters));
+        // 'shape' keys the cache to this payload, so entries cached before doctor_service_mode_id existed are never read.
+        return AvailabilityCache::remember($doctorId, ['from' => $from, 'to' => $to, 'filters' => $filters, 'shape' => 2], fn () => $this->load($doctorId, $from, $to, $filters));
     }
 
     /**
@@ -80,6 +81,7 @@ final class AvailabilityReader
                 'doctor_service_id' => (string) $r->doctor_service_id,
                 'service_name' => (string) $r->service_name,
                 'consultation_type' => (string) $r->consultation_type,
+                'doctor_service_mode_id' => (string) $r->doctor_service_mode_id,
             ];
         }
 

@@ -38,6 +38,8 @@ final class AvailabilitySlotResource extends JsonResource
             'service_name' => $slot['service_name'],
             /** ONLINE or IN_PERSON. */
             'consultation_type' => $slot['consultation_type'],
+            /** The service mode the time belongs to; a move must match it exactly. */
+            'doctor_service_mode_id' => $slot['doctor_service_mode_id'],
         ];
     }
 }

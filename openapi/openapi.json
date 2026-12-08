@@ -17177,6 +17177,10 @@
                                 "no_show"
                             ]
                         }
+                    },
+                    "doctor_service_mode_id": {
+                        "type": "string",
+                        "description": "The service mode this booking is for; a move must offer a time of the same mode."
                     }
                 },
                 "required": [
@@ -17200,7 +17204,8 @@
                     "needs_rescheduling",
                     "checked_in_at",
                     "history",
-                    "allowed_actions"
+                    "allowed_actions",
+                    "doctor_service_mode_id"
                 ],
                 "title": "AppointmentDetailResource"
             },
@@ -17490,6 +17495,10 @@
                     "consultation_type": {
                         "type": "string",
                         "description": "ONLINE or IN_PERSON."
+                    },
+                    "doctor_service_mode_id": {
+                        "type": "string",
+                        "description": "The service mode the time belongs to; a move must match it exactly."
                     }
                 },
                 "required": [
@@ -17501,7 +17510,8 @@
                     "clinic_location_id",
                     "doctor_service_id",
                     "service_name",
-                    "consultation_type"
+                    "consultation_type",
+                    "doctor_service_mode_id"
                 ],
                 "title": "AvailabilitySlotResource"
             },

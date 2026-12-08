@@ -42,9 +42,9 @@ it('projects a new schedule into public, advisory availability', function () {
         ->assertJsonPath('meta.advisory', true)->json('data');
 
     expect($slots)->toHaveCount(7)
-        ->and($slots[0])->toMatchArray(['local_date' => $this->monday, 'timezone' => 'Asia/Manila', 'clinic_location_id' => $this->locationId, 'doctor_service_id' => $this->service, 'consultation_type' => 'IN_PERSON', 'service_name' => 'Consultation'])
+        ->and($slots[0])->toMatchArray(['local_date' => $this->monday, 'timezone' => 'Asia/Manila', 'clinic_location_id' => $this->locationId, 'doctor_service_id' => $this->service, 'consultation_type' => 'IN_PERSON', 'service_name' => 'Consultation', 'doctor_service_mode_id' => $this->mode])
         ->and(CarbonImmutable::parse($slots[0]['starts_at'])->setTimezone('Asia/Manila')->format('H:i'))->toBe('09:00')
-        ->and(array_keys($slots[0]))->toBe(['slot_id', 'starts_at', 'ends_at', 'local_date', 'timezone', 'clinic_location_id', 'doctor_service_id', 'service_name', 'consultation_type']);
+        ->and(array_keys($slots[0]))->toBe(['slot_id', 'starts_at', 'ends_at', 'local_date', 'timezone', 'clinic_location_id', 'doctor_service_id', 'service_name', 'consultation_type', 'doctor_service_mode_id']);
     // Sixty days ahead (the platform horizon) were generated.
     expect(DB::table('doctor_availability_slots')->max('local_date') >= CarbonImmutable::now('Asia/Manila')->addDays(52)->toDateString())->toBeTrue();
 });

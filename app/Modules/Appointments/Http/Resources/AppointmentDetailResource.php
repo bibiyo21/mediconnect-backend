@@ -37,6 +37,8 @@ final class AppointmentDetailResource extends AppointmentResource
             ], $history),
             /** @var list<'cancel'|'reschedule'|'check_in'|'no_show'> */
             'allowed_actions' => $actions,
+            /** The service mode this booking is for; a move must offer a time of the same mode. */
+            'doctor_service_mode_id' => (string) $this->resource['appointment']->getAttribute('doctor_service_mode_id'),
         ];
     }
 }
