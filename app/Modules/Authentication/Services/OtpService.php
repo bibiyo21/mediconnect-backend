@@ -22,9 +22,17 @@ use Illuminate\Support\Str;
  * keyed hash in Redis (`otp:{challenge}`) and expires after a few minutes.
  * A correct code yields a short-lived, single-use verification token that the
  * follow-up action (register, reset password, verify contact) consumes.
+ *
+ * Wrong codes are capped per destination as well as per code. Issue and verify
+ * take the same advisory lock per destination, so parallel requests cannot
+ * overrun the cap or leave two live codes. Nothing here depends on whether an
+ * account exists.
  */
 final class OtpService
 {
+    /** Advisory lock namespace, next to WalkIns LockWait 5501 to 5504. */
+    public const DESTINATION_LOCK = 5505;
+
     public function __construct(
         private readonly SendsOneTimeMessages $messages,
         private readonly RecordsSecurityEvents $securityEvents,
@@ -40,16 +48,27 @@ final class OtpService
         $this->throttleDestination($destination);
 
         $config = config('authentication.otp');
-        $challenge = OtpChallenge::create([
-            'public_id' => (string) Str::uuid7(),
-            'user_id' => $userId,
-            'channel' => $destination->channel,
-            'purpose' => $purpose,
-            'destination_hash' => $destination->hash(),
-            'destination_masked' => $destination->masked(),
-            'status' => OtpStatus::Pending,
-            'expires_at' => now()->addMinutes($config['ttl_minutes']),
-        ]);
+        $challenge = DB::transaction(function () use ($purpose, $destination, $userId, $config) {
+            $this->lockDestination($destination->hash());
+
+            // Only the newest code stays usable. Scoped to the same user so one account cannot cancel another's.
+            OtpChallenge::where('destination_hash', $destination->hash())
+                ->where('purpose', $purpose)
+                ->where('user_id', $userId)
+                ->where('status', OtpStatus::Pending)
+                ->update(['status' => OtpStatus::Failed]);
+
+            return OtpChallenge::create([
+                'public_id' => (string) Str::uuid7(),
+                'user_id' => $userId,
+                'channel' => $destination->channel,
+                'purpose' => $purpose,
+                'destination_hash' => $destination->hash(),
+                'destination_masked' => $destination->masked(),
+                'status' => OtpStatus::Pending,
+                'expires_at' => now()->addMinutes($config['ttl_minutes']),
+            ]);
+        });
 
         if ($deliverCode) {
             $code = $this->generateCode((int) $config['length']);
@@ -70,9 +89,18 @@ final class OtpService
         $config = config('authentication.otp');
 
         $result = DB::transaction(function () use ($challengeId, $code, $config) {
+            // Destination lock before the row lock: issue() takes them in this order too.
+            $destinationHash = OtpChallenge::where('public_id', $challengeId)->value('destination_hash');
+
+            if (! is_string($destinationHash)) {
+                return null;
+            }
+
+            $this->lockDestination($destinationHash);
             $challenge = OtpChallenge::where('public_id', $challengeId)->lockForUpdate()->first();
 
-            if ($challenge === null || $challenge->status !== OtpStatus::Pending || $challenge->expires_at->isPast()) {
+            if ($challenge === null || $challenge->status !== OtpStatus::Pending || $challenge->expires_at->isPast()
+                || $this->tooManyFailures($destinationHash)) {
                 return null;
             }
 
@@ -88,6 +116,11 @@ final class OtpService
                 }
 
                 $challenge->save();
+
+                // Reached once: further guesses are refused above without being counted.
+                if ($this->tooManyFailures($destinationHash)) {
+                    $this->securityEvents->record(SecurityEventType::OtpLocked, $challenge->user_id, ['purpose' => $challenge->purpose->value, 'scope' => 'destination']);
+                }
 
                 return null;
             }
@@ -136,7 +169,8 @@ final class OtpService
         $config = config('authentication.otp');
         $key = 'otp-destination:'.$destination->hash();
 
-        if (RateLimiter::tooManyAttempts($key, (int) $config['per_destination_limit'])) {
+        if ($this->tooManyFailures($destination->hash())
+            || RateLimiter::tooManyAttempts($key, (int) $config['per_destination_limit'])) {
             throw new class extends DomainException
             {
                 public function errorCode(): ErrorCode
@@ -147,6 +181,26 @@ final class OtpService
         }
 
         RateLimiter::hit($key, (int) $config['per_destination_window_minutes'] * 60);
+    }
+
+    /**
+     * Counted from PostgreSQL, so the cap survives a Redis flush.
+     *
+     * @phpstan-impure
+     */
+    private function tooManyFailures(string $destinationHash): bool
+    {
+        $config = config('authentication.otp');
+
+        return (int) OtpChallenge::where('destination_hash', $destinationHash)
+            ->where('created_at', '>', now()->subHours((int) $config['per_destination_failure_window_hours']))
+            ->sum('attempts') >= (int) $config['per_destination_max_failures'];
+    }
+
+    /** Held until the surrounding transaction ends. */
+    private function lockDestination(string $destinationHash): void
+    {
+        DB::select('SELECT pg_advisory_xact_lock(?, hashtext(?))', [self::DESTINATION_LOCK, $destinationHash]);
     }
 
     private function generateCode(int $length): string

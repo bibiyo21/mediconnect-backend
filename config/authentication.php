@@ -16,6 +16,11 @@ return [
         // Codes sent per destination within the window before refusing (429).
         'per_destination_limit' => 5,
         'per_destination_window_minutes' => 15,
+        // Wrong codes per destination, summed over every code and IP, before no code
+        // for it is accepted or sent until older failures leave the window. Applies
+        // whether or not an account uses the address.
+        'per_destination_max_failures' => 15,
+        'per_destination_failure_window_hours' => 24,
     ],
 
     'mfa' => [
