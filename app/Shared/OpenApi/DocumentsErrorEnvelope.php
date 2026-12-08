@@ -41,6 +41,10 @@ final class DocumentsErrorEnvelope
         'on_break', 'unavailable', 'checked_out', 'not_today', 'appointment', 'hold', 'no_doctor', 'other_queue', 'previous_day',
         // Queue close and transfer (Phase 5, 5.8-2): the doctor is checked in at the location; the cutoff of a target queue is `cutoff_passed` (listed above).
         'doctor_checked_in',
+        // Appointment check-in and no-show (Phase 6, 6.1).
+        'not_appointment_day', 'within_grace',
+        // A patient's cancel after the start or after check-in (6.1).
+        'patient_cancel_closed',
     ];
 
     /** Business refusals of the walk-in routes, by operation (path suffix and method). */
@@ -85,6 +89,14 @@ final class DocumentsErrorEnvelope
         'POST consultations/{id}/resume' => 'DOCTOR_NOT_AVAILABLE (reason_code: checked_out, on_break, unavailable or not_checked_in: the doctor is not stored IN at this location; no_assignment, doctor_not_active or location_not_active: the doctor is no longer assigned, or the doctor or location is no longer active), QUEUE_CLOSED (reason_code: not_today: the walk-in queue is not today\'s), ACTIVE_CONSULTATION (another consultation of the doctor is in progress), INVALID_STATE_TRANSITION (errors.status), or CONCURRENT_MODIFICATION (retry with a NEW key). A repeat is a 200.',
     ];
 
+    /** Appointment refusals (Phase 6, 6.1), by operation. */
+    private const APPOINTMENT_409 = [
+        'POST appointments' => 'SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released).',
+        'POST appointments/{id}/cancel' => 'INVALID_STATE_TRANSITION: the appointment can no longer be cancelled (reason_code patient_cancel_closed: a patient after the start or after check-in), or CONCURRENT_MODIFICATION (retry).',
+        'POST appointments/{id}/check-in' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED; reason_code not_appointment_day on another day), or CONCURRENT_MODIFICATION (retry).',
+        'POST appointments/{id}/no-show' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED or CHECKED_IN; reason_code within_grace before the late grace ends), or CONCURRENT_MODIFICATION (retry).',
+    ];
+
     /** Operations with no request body or query to validate: Scramble would add a 422 that can never happen. */
     private const WALK_IN_NO_422 = ['POST walk-ins/{id}/arrive', 'POST walk-ins/queues/{id}/pause', 'POST walk-ins/queues/{id}/open', 'GET walk-ins/{id}',
         'POST walk-ins/{id}/recall', 'POST walk-ins/{id}/skip', 'POST walk-ins/{id}/no-show', 'POST walk-ins/{id}/return'];
@@ -105,6 +117,7 @@ final class DocumentsErrorEnvelope
                     $operation->addResponse(Response::make(409)->setContent('application/json', $ref)->setDescription($description));
                 }
                 $this->documentWalkInOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
+                $this->documentAppointmentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
             }
             if (! str_contains($path->path, 'presence/')) {
                 continue;
@@ -177,6 +190,37 @@ final class DocumentsErrorEnvelope
         }
         if (in_array($key, self::WALK_IN_NO_422, true) || in_array($key, self::CONSULTATION_WRITES, true)) {
             $operation->responses = array_values(array_filter($operation->responses ?? [], fn ($r) => ! ($r instanceof Reference && str_contains((string) $r->fullName, 'ValidationException')) && ! ($r instanceof Response && (int) $r->code === 422)));
+        }
+    }
+
+    private function documentAppointmentOperation(Operation $operation, string $key, Reference $ref): void
+    {
+        if (! str_starts_with(explode(' ', $key, 2)[1], 'appointments')) {
+            return;
+        }
+        $add = function (int $code, string $description) use ($operation, $ref): void {
+            if (! collect($operation->responses ?? [])->contains(fn ($r) => $r instanceof Response && (int) $r->code === $code)) {
+                $operation->addResponse(Response::make($code)->setContent('application/json', $ref)->setDescription($description));
+            }
+        };
+        if (isset(self::APPOINTMENT_409[$key])) {
+            $add(409, self::APPOINTMENT_409[$key]);
+            $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.');
+            $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+            $parameter->required = true;
+            $operation->addParameters([$parameter]);
+        }
+        if ($key === 'POST appointments') {
+            $add(404, 'NOT_FOUND: no such hold of yours.');
+        } elseif (str_contains($key, '{id}')) {
+            $add(404, 'NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).');
+        }
+        if (str_ends_with($key, '/check-in') || str_ends_with($key, '/no-show')) {
+            // No body to validate: the 422 Scramble adds can never happen.
+            $operation->responses = array_values(array_filter($operation->responses ?? [], fn ($r) => ! ($r instanceof Reference && str_contains((string) $r->fullName, 'ValidationException'))));
+        }
+        if ($key !== 'POST appointments') {
+            $add(403, 'FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.');
         }
     }
 

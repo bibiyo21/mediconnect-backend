@@ -2,6 +2,8 @@
 
 namespace App\Modules\Scheduling\Services;
 
+use App\Modules\Appointments\Contracts\UnpaidAppointments;
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Slots\AvailabilityInputs;
@@ -10,6 +12,7 @@ use App\Modules\Scheduling\Slots\SlotGenerator;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -37,12 +40,13 @@ final class SlotHolds
         private readonly AvailabilityInputs $inputs,
         private readonly SlotGenerator $generator,
         private readonly RecordsAudit $audit,
+        private readonly UnpaidAppointments $unpaid,
     ) {}
 
     /** @return array{id: string, slot_id: string, starts_at: CarbonImmutable, ends_at: CarbonImmutable, expires_at: CarbonImmutable} */
     public function hold(string $slotId, string $patientProfileId, User $actor, ?string $idempotencyKey = null): array
     {
-        $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->first(['doctor_profile_id']) ?? throw new SlotUnavailable;
+        $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->first(['doctor_profile_id', 'starts_at', 'ends_at']) ?? throw new SlotUnavailable;
         $lock = Cache::lock("appointment:lock:{$slot->doctor_profile_id}:{$slotId}", 10);
         if (! $lock->get()) {
             $this->rejected('busy');
@@ -50,18 +54,26 @@ final class SlotHolds
         }
 
         try {
-            $result = DB::transaction(function () use ($slotId, $patientProfileId, $actor, $idempotencyKey) {
+            $result = DB::transaction(function () use ($slot, $slotId, $patientProfileId, $actor, $idempotencyKey) {
                 DB::statement("SET LOCAL lock_timeout = '".(int) config('scheduling.hold_lock_timeout_ms', 3000)."ms'");
-                $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->lockForUpdate()->first() ?? throw new SlotUnavailable;
                 $now = CarbonImmutable::now();
 
                 // A hold past its expiry no longer counts, even if the expiry job has not run yet: on this
                 // slot, and on any overlapping slot of the same doctor (the exclusion constraint would see it).
-                DB::table('appointment_slot_reservations')->where('doctor_profile_id', $slot->doctor_profile_id)->where('status', 'ACTIVE')
+                // Locked before the slot row: the order is hold, appointment, slot, as for cancel and the expiry job.
+                $stale = DB::table('appointment_slot_reservations')->where('doctor_profile_id', $slot->doctor_profile_id)->where('status', 'ACTIVE')
                     ->where('expires_at', '<=', $now)->where('starts_at', '<', $slot->ends_at)->where('ends_at', '>', $slot->starts_at)
-                    ->update(['status' => 'EXPIRED', 'updated_at' => $now]);
+                    ->orderBy('id')->lockForUpdate()->get(['id', 'appointment_id', 'doctor_availability_slot_id']);
+                if ($stale->isNotEmpty()) {
+                    $this->expire($stale, $now);
+                }
+                $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->lockForUpdate()->first() ?? throw new SlotUnavailable;
 
                 $this->revalidate($slot, $now);
+                if ($this->unpaid->overlapsLive((string) $slot->doctor_profile_id, (string) $slot->starts_at, (string) $slot->ends_at)) {
+                    $this->rejected('booked');
+                    throw new SlotUnavailable;
+                }
 
                 $live = DB::table('appointment_slot_reservations')->where('patient_profile_id', $patientProfileId)->where('status', 'ACTIVE')->where('expires_at', '>', $now)->count();
                 if ($live >= self::MAX_LIVE_HOLDS_PER_PATIENT) {
@@ -83,8 +95,8 @@ final class SlotHolds
                 return ['id' => $id, 'slot_id' => $slotId, 'doctor_id' => (string) $slot->doctor_profile_id, 'starts_at' => CarbonImmutable::parse((string) $slot->starts_at), 'ends_at' => CarbonImmutable::parse((string) $slot->ends_at), 'expires_at' => $expires];
             });
         } catch (QueryException $e) {
-            // 23505: unique (one active hold per slot); 23P01: exclusion (overlapping hold); 55P03: lock timeout.
-            if (in_array($e->getCode(), ['23505', '23P01', '55P03'], true)) {
+            // 23505: unique (one active hold per slot); 23P01: exclusion (overlapping hold); 55P03: lock timeout; 40P01: deadlock with an expiry.
+            if (in_array($e->getCode(), ['23505', '23P01', '55P03', '40P01'], true)) {
                 $this->rejected((string) $e->getCode());
                 throw new SlotUnavailable;
             }
@@ -108,8 +120,11 @@ final class SlotHolds
             if ($hold->status !== 'ACTIVE') {
                 return null;
             }
+            if ($hold->appointment_id !== null) {
+                throw ValidationException::withMessages(['reservation_id' => ['This time is already booked. Cancel the appointment instead.']]);
+            }
             DB::table('appointment_slot_reservations')->where('id', $reservationId)->update(['status' => 'RELEASED', 'updated_at' => now()]);
-            self::reopen([(string) $hold->doctor_availability_slot_id]);
+            $this->slotsFree([(string) $hold->doctor_availability_slot_id]);
             $this->audit->record('scheduling.hold_released', 'appointment_slot_reservation', $reservationId);
 
             return (string) $hold->doctor_profile_id;
@@ -119,22 +134,16 @@ final class SlotHolds
         }
     }
 
-    /** ExpireSlotReservations: ACTIVE → EXPIRED once past expiry; their slots reopen. Returns how many expired. */
+    /** ExpireSlotReservations: ACTIVE → EXPIRED once past expiry; unpaid bookings expire with them and slots reopen. Returns how many expired. */
     public function expireDue(): int
     {
         return DB::transaction(function () {
-            $due = DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->where('expires_at', '<=', now())->lockForUpdate()->limit(1000)->get(['id', 'doctor_availability_slot_id', 'doctor_profile_id']);
+            $due = DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->where('expires_at', '<=', now())->orderBy('id')->lockForUpdate()->limit(1000)
+                ->get(['id', 'appointment_id', 'doctor_availability_slot_id', 'doctor_profile_id']);
             if ($due->isEmpty()) {
                 return 0;
             }
-            DB::table('appointment_slot_reservations')->whereIn('id', $due->pluck('id'))->update(['status' => 'EXPIRED', 'updated_at' => now()]);
-            $slots = [];
-            foreach ($due as $row) {
-                if ($row->doctor_availability_slot_id !== null) {
-                    $slots[] = (string) $row->doctor_availability_slot_id;
-                }
-            }
-            self::reopen($slots);
+            $this->expire($due, CarbonImmutable::now());
             foreach ($due->pluck('doctor_profile_id')->unique() as $doctor) {
                 DB::afterCommit(fn () => AvailabilityCache::bump((string) $doctor));
             }
@@ -143,11 +152,25 @@ final class SlotHolds
         });
     }
 
-    /** @param list<string> $slotIds slots back to OPEN when nothing holds or books them any more */
-    private static function reopen(array $slotIds): void
+    /**
+     * Holds already locked by the caller (lock order: hold, appointment, slot).
+     *
+     * @param  Collection<int, \stdClass>  $holds
+     */
+    private function expire(Collection $holds, CarbonImmutable $now): void
     {
-        DB::table('doctor_availability_slots')->whereIn('id', $slotIds)->where('status', 'HELD')
+        DB::table('appointment_slot_reservations')->whereIn('id', $holds->pluck('id'))->update(['status' => 'EXPIRED', 'updated_at' => $now]);
+        $this->unpaid->expire(array_values(array_map('strval', $holds->pluck('appointment_id')->filter()->all())));
+        $this->slotsFree(array_values(array_map('strval', $holds->pluck('doctor_availability_slot_id')->filter()->all())));
+    }
+
+    /** @param list<string> $slotIds slots back to OPEN when nothing holds or books them any more */
+    private function slotsFree(array $slotIds): void
+    {
+        DB::table('doctor_availability_slots')->whereIn('id', $slotIds)->whereIn('status', ['HELD', 'BOOKED'])
             ->whereNotExists(fn ($q) => $q->from('appointment_slot_reservations')->whereColumn('doctor_availability_slot_id', 'doctor_availability_slots.id')->where('status', 'ACTIVE'))
+            ->whereNotExists(fn ($q) => $q->from('appointments')->whereColumn('doctor_availability_slot_id', 'doctor_availability_slots.id')
+                ->whereIn('status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live())))
             ->update(['status' => 'OPEN', 'updated_at' => now()]);
     }
 
@@ -165,6 +188,20 @@ final class SlotHolds
             || (! $policy['allow_same_day'] && (string) $slot->local_date === $today)) {
             $this->rejected('policy');
             throw new SlotUnavailable('This time can no longer be reserved. Please choose a later time.');
+        }
+        $this->assertStillOffered($slot, $now);
+    }
+
+    /**
+     * The slot is not started yet and the current schedule still generates it. Booking on a live hold uses this alone: the booking notice
+     * was checked when the hold was taken.
+     */
+    public function assertStillOffered(\stdClass $slot, CarbonImmutable $now): void
+    {
+        $starts = CarbonImmutable::parse((string) $slot->starts_at);
+        if ($slot->slot_kind !== 'APPOINTMENT' || ! in_array($slot->status, ['OPEN', 'HELD'], true) || $starts->lte($now)) {
+            $this->rejected('status');
+            throw new SlotUnavailable;
         }
         $date = (string) $slot->local_date;
         $in = $this->inputs->load((string) $slot->doctor_profile_id, $date, $date);

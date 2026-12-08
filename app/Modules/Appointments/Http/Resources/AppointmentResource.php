@@ -1,0 +1,60 @@
+<?php
+
+namespace App\Modules\Appointments\Http\Resources;
+
+use App\Modules\Appointments\Models\Appointment;
+use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Clinics\Models\ClinicLocation;
+use App\Modules\Doctors\Models\DoctorProfile;
+use App\Modules\Doctors\Models\DoctorService;
+use App\Modules\Patients\Models\PatientProfile;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+/**
+ * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
+ *
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null} $resource
+ */
+class AppointmentResource extends JsonResource
+{
+    /** @return array<string, mixed> */
+    public function toArray(Request $request): array
+    {
+        ['appointment' => $a, 'patient' => $patient, 'doctor' => $doctor, 'location' => $location, 'service' => $service, 'hold' => $hold] = $this->resource;
+
+        return [
+            'id' => $a->id,
+            'reference_code' => $a->reference_code,
+            /** @var 'PENDING_PAYMENT'|'PENDING_CONFIRMATION'|'CONFIRMED'|'CHECKED_IN'|'IN_PROGRESS'|'COMPLETED'|'CANCELLED'|'EXPIRED'|'NO_SHOW'|'INTERRUPTED' */
+            'status' => $a->status,
+            /** @var 'IN_PERSON'|'ONLINE' */
+            'consultation_type' => $a->consultation_type,
+            'starts_at' => $a->starts_at->utc()->toIso8601ZuluString(),
+            'ends_at' => $a->ends_at->utc()->toIso8601ZuluString(),
+            'timezone' => (string) $a->timezone,
+            'patient' => ['id' => $a->patient_profile_id, 'first_name' => (string) $patient?->first_name, 'last_name' => (string) $patient?->last_name],
+            'doctor' => ['id' => $a->doctor_profile_id, 'display_name' => (string) $doctor?->display_name],
+            'location' => $location === null ? null : ['id' => (string) $location->id, 'name' => (string) $location->name, 'clinic_id' => (string) $location->clinic_id, 'clinic_name' => (string) $location->clinic?->name],
+            'service' => ['id' => (string) $a->getAttribute('doctor_service_id'), 'name' => (string) $service?->name],
+            /** @var 'SELF_PAY'|'HMO' */
+            'payer_type' => $a->payer_type,
+            /** Minor units, fixed by the server at booking. */
+            'fee' => [
+                /** @var int */
+                'amount' => $a->fee_amount,
+                'currency' => $a->currency,
+            ],
+            /** For PENDING_PAYMENT: when the time is released if payment is not completed. */
+            'hold_expires_at' => $hold === null ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
+            /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
+            'cancelled_by_party' => $a->getAttribute('cancelled_by_party'),
+            /** A reason code. */
+            'cancellation_reason' => $a->getAttribute('cancellation_reason') === null ? null : (string) $a->getAttribute('cancellation_reason'),
+            /** @var 'FULL'|'PARTIAL'|'NONE'|null */
+            'refund_eligibility' => $a->getAttribute('refund_eligibility'),
+            'needs_rescheduling' => (bool) $a->getAttribute('needs_rescheduling'),
+            'checked_in_at' => $a->getAttribute('checked_in_at')?->utc()->toIso8601ZuluString(),
+        ];
+    }
+}

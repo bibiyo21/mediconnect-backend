@@ -1,0 +1,85 @@
+<?php
+
+namespace App\Modules\Appointments\Services;
+
+use App\Modules\Appointments\Enums\AppointmentStatus as S;
+use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
+use App\Modules\Appointments\Models\Appointment;
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Users\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The only place an appointment's status changes (architecture.md §8.5). Every change writes appointment_status_history and an audit row.
+ * The caller holds the appointment row lock.
+ */
+final class AppointmentStateMachine
+{
+    public function __construct(private readonly RecordsAudit $audit) {}
+
+    /** @return list<S> */
+    public static function targets(S $from): array
+    {
+        return match ($from) {
+            S::PendingPayment, S::PendingConfirmation => [S::Confirmed, S::Expired, S::Cancelled],
+            S::Confirmed => [S::CheckedIn, S::InProgress, S::Cancelled, S::NoShow],
+            S::CheckedIn => [S::InProgress, S::NoShow, S::Cancelled],
+            S::InProgress => [S::Completed, S::Interrupted],
+            S::Interrupted => [S::InProgress, S::Completed, S::Cancelled],
+            S::Completed, S::Cancelled, S::Expired, S::NoShow => [],
+        };
+    }
+
+    public static function allows(S $from, S $to): bool
+    {
+        return in_array($to, self::targets($from), true);
+    }
+
+    /** A patient's own cancel: only before the start and before check-in (§8.4). After that the clinic or doctor decides (no-show). */
+    public static function patientMayCancel(Appointment $appointment): bool
+    {
+        return in_array(S::from($appointment->status), [S::PendingPayment, S::PendingConfirmation, S::Confirmed], true)
+            && CarbonImmutable::now()->lt($appointment->starts_at);
+    }
+
+    /** The first history row of a new appointment. */
+    public function opened(Appointment $appointment, ?User $actor, string $actorType): void
+    {
+        $this->history($appointment->id, null, $appointment->status, $actor, $actorType, null, CarbonImmutable::now());
+        $this->audit->record('appointments.booked', 'appointment', $appointment->id, ['status' => $appointment->status]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $columns  other columns that change with the status
+     */
+    public function apply(Appointment $appointment, S $to, ?User $actor, string $actorType, ?string $reason = null, array $columns = []): void
+    {
+        $from = S::from($appointment->status);
+        if (! self::allows($from, $to)) {
+            throw new InvalidAppointmentTransition("An appointment that is {$from->value} cannot become {$to->value}.");
+        }
+        $now = CarbonImmutable::now();
+        if (in_array($to, [S::Cancelled, S::Expired, S::NoShow], true)) {
+            // Nothing is left to move: close any open rescheduling task of this appointment.
+            $columns['needs_rescheduling'] = false;
+            DB::table('rescheduling_tasks')->where('appointment_id', $appointment->id)->where('status', '<>', 'RESOLVED')
+                ->update(['status' => 'RESOLVED', 'resolution' => 'APPOINTMENT_'.$to->value, 'resolved_at' => $now, 'updated_at' => $now]);
+        }
+        $appointment->forceFill([...$columns, 'status' => $to->value, 'version' => $appointment->version + 1, 'updated_at' => $now])->save();
+        $this->history($appointment->id, $from->value, $to->value, $actor, $actorType, $reason, $now);
+        $changes = ['from' => $from->value, 'to' => $to->value, 'reason' => $reason];
+        if (array_key_exists('refund_eligibility', $columns)) {
+            $changes['refund_eligibility'] = $columns['refund_eligibility'];
+        }
+        $this->audit->record('appointments.status_changed', 'appointment', $appointment->id, $changes, system: $actorType === 'SYSTEM');
+    }
+
+    private function history(string $appointmentId, ?string $from, string $to, ?User $actor, string $actorType, ?string $reason, CarbonImmutable $at): void
+    {
+        DB::table('appointment_status_history')->insert([
+            'appointment_id' => $appointmentId, 'from_status' => $from, 'to_status' => $to, 'actor_id' => $actor?->id,
+            'actor_type' => $actorType, 'reason' => $reason, 'occurred_at' => $at,
+        ]);
+    }
+}

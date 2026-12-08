@@ -2700,6 +2700,835 @@
                 ]
             }
         },
+        "/appointments": {
+            "get": {
+                "operationId": "appointments.index",
+                "description": "Your own and your dependants' by default; `as=doctor` for your own as a doctor; `as=clinic&clinic_id=` for the locations you work at.\nCursor pages of 20.",
+                "summary": "List appointments",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "as",
+                        "in": "query",
+                        "description": "patient (default: yours and your dependants'), doctor (your own as a doctor) or clinic (needs clinic_id).",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "patient",
+                                "doctor",
+                                "clinic"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "clinic_id",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "clinic_location_id",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "schema": {
+                            "$ref": "#/components/schemas/AppointmentStatus"
+                        }
+                    },
+                    {
+                        "name": "from",
+                        "in": "query",
+                        "description": "Start time range (ISO 8601).",
+                        "schema": {
+                            "type": "string",
+                            "format": "date-time"
+                        }
+                    },
+                    {
+                        "name": "to",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "date-time"
+                        }
+                    },
+                    {
+                        "name": "order",
+                        "in": "query",
+                        "description": "asc (default: soonest first) or desc.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "asc",
+                                "desc"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "cursor",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "maxLength": 500
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/AppointmentResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "next_cursor": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "next_cursor"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            },
+            "post": {
+                "operationId": "appointments.store",
+                "description": "Needs an `Idempotency-Key`. A priced appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free one is\nCONFIRMED. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
+                "summary": "Book an appointment from your hold",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/BookAppointmentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "409": {
+                        "description": "SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such hold of yours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}": {
+            "get": {
+                "operationId": "appointments.show",
+                "summary": "One appointment, with its status history and the actions open to you",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentDetailResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "An error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview.",
+                                            "examples": [
+                                                ""
+                                            ]
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/cancel": {
+            "post": {
+                "operationId": "appointments.cancel",
+                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`).",
+                "summary": "Cancel an appointment",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CancelAppointmentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION: the appointment can no longer be cancelled (reason_code patient_cancel_closed: a patient after the start or after check-in), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/check-in": {
+            "post": {
+                "operationId": "appointments.checkIn",
+                "summary": "Record that the patient has arrived (clinic or doctor, on the day). Needs an `Idempotency-Key`",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (the appointment is not CONFIRMED; reason_code not_appointment_day on another day), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/no-show": {
+            "post": {
+                "operationId": "appointments.noShow",
+                "summary": "Record a no-show (clinic or doctor), only after the late grace period. Needs an `Idempotency-Key`",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (the appointment is not CONFIRMED or CHECKED_IN; reason_code within_grace before the late grace ends), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/admin/audit-logs": {
             "get": {
                 "operationId": "audit.auditLog",
@@ -15511,6 +16340,485 @@
                 ],
                 "title": "AdminUserResource"
             },
+            "AppointmentDetailResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "reference_code": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "PENDING_PAYMENT",
+                            "PENDING_CONFIRMATION",
+                            "CONFIRMED",
+                            "CHECKED_IN",
+                            "IN_PROGRESS",
+                            "COMPLETED",
+                            "CANCELLED",
+                            "EXPIRED",
+                            "NO_SHOW",
+                            "INTERRUPTED"
+                        ]
+                    },
+                    "consultation_type": {
+                        "type": "string",
+                        "enum": [
+                            "IN_PERSON",
+                            "ONLINE"
+                        ]
+                    },
+                    "starts_at": {
+                        "type": "string"
+                    },
+                    "ends_at": {
+                        "type": "string"
+                    },
+                    "timezone": {
+                        "type": "string"
+                    },
+                    "patient": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "first_name": {
+                                "type": "string"
+                            },
+                            "last_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "first_name",
+                            "last_name"
+                        ]
+                    },
+                    "doctor": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "display_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "display_name"
+                        ]
+                    },
+                    "location": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "clinic_id": {
+                                "type": "string"
+                            },
+                            "clinic_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name",
+                            "clinic_id",
+                            "clinic_name"
+                        ]
+                    },
+                    "service": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "payer_type": {
+                        "type": "string",
+                        "enum": [
+                            "SELF_PAY",
+                            "HMO"
+                        ]
+                    },
+                    "fee": {
+                        "type": "object",
+                        "description": "Minor units, fixed by the server at booking.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "hold_expires_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "For PENDING_PAYMENT: when the time is released if payment is not completed."
+                    },
+                    "cancelled_by_party": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "PATIENT",
+                            "DOCTOR",
+                            "CLINIC",
+                            "SYSTEM",
+                            null
+                        ]
+                    },
+                    "cancellation_reason": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "A reason code."
+                    },
+                    "refund_eligibility": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "FULL",
+                            "PARTIAL",
+                            "NONE",
+                            null
+                        ]
+                    },
+                    "needs_rescheduling": {
+                        "type": "boolean"
+                    },
+                    "checked_in_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "history": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from_status": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "to_status": {
+                                    "type": "string"
+                                },
+                                "actor_type": {
+                                    "type": "string"
+                                },
+                                "occurred_at": {
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "from_status",
+                                "to_status",
+                                "actor_type",
+                                "occurred_at"
+                            ]
+                        }
+                    },
+                    "allowed_actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "cancel",
+                                "check_in",
+                                "no_show"
+                            ]
+                        }
+                    }
+                },
+                "required": [
+                    "id",
+                    "reference_code",
+                    "status",
+                    "consultation_type",
+                    "starts_at",
+                    "ends_at",
+                    "timezone",
+                    "patient",
+                    "doctor",
+                    "location",
+                    "service",
+                    "payer_type",
+                    "fee",
+                    "hold_expires_at",
+                    "cancelled_by_party",
+                    "cancellation_reason",
+                    "refund_eligibility",
+                    "needs_rescheduling",
+                    "checked_in_at",
+                    "history",
+                    "allowed_actions"
+                ],
+                "title": "AppointmentDetailResource"
+            },
+            "AppointmentResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "reference_code": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "PENDING_PAYMENT",
+                            "PENDING_CONFIRMATION",
+                            "CONFIRMED",
+                            "CHECKED_IN",
+                            "IN_PROGRESS",
+                            "COMPLETED",
+                            "CANCELLED",
+                            "EXPIRED",
+                            "NO_SHOW",
+                            "INTERRUPTED"
+                        ]
+                    },
+                    "consultation_type": {
+                        "type": "string",
+                        "enum": [
+                            "IN_PERSON",
+                            "ONLINE"
+                        ]
+                    },
+                    "starts_at": {
+                        "type": "string"
+                    },
+                    "ends_at": {
+                        "type": "string"
+                    },
+                    "timezone": {
+                        "type": "string"
+                    },
+                    "patient": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "first_name": {
+                                "type": "string"
+                            },
+                            "last_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "first_name",
+                            "last_name"
+                        ]
+                    },
+                    "doctor": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "display_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "display_name"
+                        ]
+                    },
+                    "location": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "clinic_id": {
+                                "type": "string"
+                            },
+                            "clinic_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name",
+                            "clinic_id",
+                            "clinic_name"
+                        ]
+                    },
+                    "service": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "payer_type": {
+                        "type": "string",
+                        "enum": [
+                            "SELF_PAY",
+                            "HMO"
+                        ]
+                    },
+                    "fee": {
+                        "type": "object",
+                        "description": "Minor units, fixed by the server at booking.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "hold_expires_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "For PENDING_PAYMENT: when the time is released if payment is not completed."
+                    },
+                    "cancelled_by_party": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "PATIENT",
+                            "DOCTOR",
+                            "CLINIC",
+                            "SYSTEM",
+                            null
+                        ]
+                    },
+                    "cancellation_reason": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "A reason code."
+                    },
+                    "refund_eligibility": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "FULL",
+                            "PARTIAL",
+                            "NONE",
+                            null
+                        ]
+                    },
+                    "needs_rescheduling": {
+                        "type": "boolean"
+                    },
+                    "checked_in_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "id",
+                    "reference_code",
+                    "status",
+                    "consultation_type",
+                    "starts_at",
+                    "ends_at",
+                    "timezone",
+                    "patient",
+                    "doctor",
+                    "location",
+                    "service",
+                    "payer_type",
+                    "fee",
+                    "hold_expires_at",
+                    "cancelled_by_party",
+                    "cancellation_reason",
+                    "refund_eligibility",
+                    "needs_rescheduling",
+                    "checked_in_at"
+                ],
+                "title": "AppointmentResource"
+            },
+            "AppointmentStatus": {
+                "type": "string",
+                "description": "Appointment lifecycle (CLAUDE.md \u00a710.2). Transitions: AppointmentStateMachine.\n",
+                "enum": [
+                    "PENDING_PAYMENT",
+                    "PENDING_CONFIRMATION",
+                    "CONFIRMED",
+                    "CHECKED_IN",
+                    "IN_PROGRESS",
+                    "COMPLETED",
+                    "CANCELLED",
+                    "EXPIRED",
+                    "NO_SHOW",
+                    "INTERRUPTED"
+                ],
+                "title": "AppointmentStatus"
+            },
             "AssignDoctorRequest": {
                 "type": "object",
                 "description": "POST /clinics/{id}/doctors: invite a verified doctor to a location, found\nby PRC licence number. The doctor must accept before the assignment counts.",
@@ -15585,6 +16893,28 @@
                 ],
                 "title": "AvailabilitySlotResource"
             },
+            "BookAppointmentRequest": {
+                "type": "object",
+                "properties": {
+                    "reservation_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Your own ACTIVE hold from POST /availability/holds. The patient, doctor, time and fee all come from it."
+                    },
+                    "payer_type": {
+                        "type": "string",
+                        "description": "Only self-pay can be booked for now.",
+                        "enum": [
+                            "SELF_PAY"
+                        ]
+                    }
+                },
+                "required": [
+                    "reservation_id",
+                    "payer_type"
+                ],
+                "title": "BookAppointmentRequest"
+            },
             "BroadcastAuthRequest": {
                 "type": "object",
                 "description": "The Pusher-protocol subscription handshake. Only `presence-` channels are authorized: every\nchannel we publish on is a presence channel so Reverb can tie the connection to a user and\nterminate it (increment 5.4b, M-3). The `private-` spelling (and private-encrypted-) is refused\nwith 422, because signing it would let a subscriber join without a user id. Whether this user\nmay join the named channel is decided by the channel callback in routes/channels.php.\n\nPatterns end in `\\z`, not `$`: `$` also matches before a trailing newline, which the Pusher\nlibrary then rejects with a 500.",
@@ -15637,6 +16967,19 @@
                 },
                 "title": "CallWalkInRequest"
             },
+            "CancelAppointmentRequest": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "description": "Patients: SCHEDULE_CONFLICT, NO_LONGER_NEEDED, BOOKED_BY_MISTAKE, OTHER. Doctors: DOCTOR_UNAVAILABLE, CLINIC_CLOSED, OTHER. Clinic staff: the same and PATIENT_REQUEST.",
+                        "$ref": "#/components/schemas/CancellationReason"
+                    }
+                },
+                "required": [
+                    "reason"
+                ],
+                "title": "CancelAppointmentRequest"
+            },
             "CancelWalkInRequest": {
                 "type": "object",
                 "description": "POST /walk-ins/{id}/cancel",
@@ -15660,6 +17003,20 @@
                     "reason_code"
                 ],
                 "title": "CancelWalkInRequest"
+            },
+            "CancellationReason": {
+                "type": "string",
+                "description": "Why an appointment was cancelled. A code only: free text could carry clinical detail. The patient and the provider each have their own list. Only clinic staff may use PATIENT_REQUEST (a patient who phoned; refunds then follow the patient's rule), so a doctor cannot turn their own cancel into one.\n",
+                "enum": [
+                    "SCHEDULE_CONFLICT",
+                    "NO_LONGER_NEEDED",
+                    "BOOKED_BY_MISTAKE",
+                    "DOCTOR_UNAVAILABLE",
+                    "CLINIC_CLOSED",
+                    "PATIENT_REQUEST",
+                    "OTHER"
+                ],
+                "title": "CancellationReason"
             },
             "CapacityMode": {
                 "type": "string",
@@ -18119,7 +19476,10 @@
                             "no_doctor",
                             "other_queue",
                             "previous_day",
-                            "doctor_checked_in"
+                            "doctor_checked_in",
+                            "not_appointment_day",
+                            "within_grace",
+                            "patient_cancel_closed"
                         ]
                     },
                     "request_id": {

@@ -111,12 +111,12 @@ it('keeps sweeping the other queues when one queue fails, and logs its id and th
     {
         public function __construct(private readonly RecordsAudit $inner, private readonly string $failing) {}
 
-        public function record(string $action, ?string $subjectType = null, ?string $subjectId = null, array $changes = [], bool $accessEvent = false, ?string $clinicId = null): void
+        public function record(string $action, ?string $subjectType = null, ?string $subjectId = null, array $changes = [], bool $accessEvent = false, ?string $clinicId = null, bool $system = false): void
         {
             if ($action === 'walkins.queue_closed' && $subjectId === $this->failing) {
                 throw new RuntimeException('simulated audit failure');
             }
-            $this->inner->record($action, $subjectType, $subjectId, $changes, $accessEvent, $clinicId);
+            $this->inner->record($action, $subjectType, $subjectId, $changes, $accessEvent, $clinicId, $system);
         }
     });
 

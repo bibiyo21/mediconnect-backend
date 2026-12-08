@@ -3,14 +3,31 @@
 namespace App\Modules\Appointments\Providers;
 
 use App\Modules\Appointments\Contracts\CheckOutAppointments;
+use App\Modules\Appointments\Contracts\UnpaidAppointments;
 use App\Modules\Appointments\Services\CheckOutAppointmentsService;
+use App\Modules\Appointments\Services\UnpaidAppointmentsService;
+use App\Shared\Services\Fingerprint;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 
-/** Appointments (Phase 5 check-out flagging; booking arrives in Phase 6). */
+/** Appointments: check-out flagging (Phase 5) and booking (increment 6.1). */
 final class AppointmentsServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
         $this->app->bind(CheckOutAppointments::class, CheckOutAppointmentsService::class);
+        $this->app->bind(UnpaidAppointments::class, UnpaidAppointmentsService::class);
+    }
+
+    public function boot(): void
+    {
+        $who = fn (Request $request): string => (string) ($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()));
+        RateLimiter::for('appointment-write', fn (Request $request) => Limit::perMinute((int) config('appointments.limits.write_per_minute'))->by('appointment-write:'.$who($request)));
+        RateLimiter::for('appointment-read', fn (Request $request) => Limit::perMinute((int) config('appointments.limits.read_per_minute'))->by('appointment-read:'.$who($request)));
+
+        Route::middleware('api')->prefix('api/v1')->group(__DIR__.'/../Routes/api.php');
     }
 }

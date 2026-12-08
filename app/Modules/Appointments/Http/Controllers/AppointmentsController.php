@@ -1,0 +1,108 @@
+<?php
+
+namespace App\Modules\Appointments\Http\Controllers;
+
+use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Http\Requests\BookAppointmentRequest;
+use App\Modules\Appointments\Http\Requests\CancelAppointmentRequest;
+use App\Modules\Appointments\Http\Requests\HandleAppointmentRequest;
+use App\Modules\Appointments\Http\Requests\ListAppointmentsRequest;
+use App\Modules\Appointments\Http\Resources\AppointmentDetailResource;
+use App\Modules\Appointments\Http\Resources\AppointmentResource;
+use App\Modules\Appointments\Models\Appointment;
+use App\Modules\Appointments\Services\AppointmentActions;
+use App\Modules\Appointments\Services\AppointmentBooking;
+use App\Modules\Appointments\Services\AppointmentReader;
+use App\Modules\Users\Models\User;
+use App\Shared\Http\ApiResponse;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+/**
+ * Appointments (increment 6.1, api-specification.md §2.8). In-person, self-pay. The server decides the patient, time and fee from the
+ * hold; PostgreSQL refuses a double booking. No payment is taken yet.
+ */
+final class AppointmentsController
+{
+    public function __construct(
+        private readonly AppointmentBooking $booking,
+        private readonly AppointmentActions $actions,
+        private readonly AppointmentReader $reader,
+    ) {}
+
+    /**
+     * List appointments.
+     *
+     * Your own and your dependants' by default; `as=doctor` for your own as a doctor; `as=clinic&clinic_id=` for the locations you work at.
+     * Cursor pages of 20.
+     */
+    public function index(ListAppointmentsRequest $request): JsonResponse
+    {
+        $page = $this->reader->list($this->user($request), $request->validated());
+
+        return ApiResponse::success(
+            AppointmentResource::collection($this->reader->present(array_values($page->items()))),
+            ['next_cursor' => $page->nextCursor()?->encode()],
+        );
+    }
+
+    /** One appointment, with its status history and the actions open to you. */
+    public function show(Request $request, string $id): JsonResponse
+    {
+        abort_unless($this->user($request)->can('appointments.view'), 403);
+        $appointment = $this->reader->find($this->user($request), $id);
+
+        return ApiResponse::success(new AppointmentDetailResource($this->reader->detail($this->user($request), $appointment)));
+    }
+
+    /**
+     * Book an appointment from your hold.
+     *
+     * Needs an `Idempotency-Key`. A priced appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free one is
+     * CONFIRMED. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`
+     * when the time was busy: retry with the same key.
+     */
+    public function store(BookAppointmentRequest $request): JsonResponse
+    {
+        $appointment = $this->booking->book((string) $request->validated('reservation_id'), $this->user($request));
+
+        return $this->respond($appointment, 201);
+    }
+
+    /**
+     * Cancel an appointment.
+     *
+     * Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking. `409 INVALID_STATE_TRANSITION` for an
+     * appointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code
+     * `patient_cancel_closed`).
+     */
+    public function cancel(CancelAppointmentRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($this->actions->cancel($id, $this->user($request), CancellationReason::from((string) $request->validated('reason'))));
+    }
+
+    /** Record that the patient has arrived (clinic or doctor, on the day). Needs an `Idempotency-Key`. */
+    public function checkIn(HandleAppointmentRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($this->actions->checkIn($id, $this->user($request)));
+    }
+
+    /** Record a no-show (clinic or doctor), only after the late grace period. Needs an `Idempotency-Key`. */
+    public function noShow(HandleAppointmentRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($this->actions->noShow($id, $this->user($request)));
+    }
+
+    private function respond(Appointment $appointment, int $status = 200): JsonResponse
+    {
+        return ApiResponse::success(new AppointmentResource($this->reader->present([$appointment->refresh()])[0]), status: $status);
+    }
+
+    private function user(Request $request): User
+    {
+        /** @var User $user */
+        $user = $request->user();
+
+        return $user;
+    }
+}

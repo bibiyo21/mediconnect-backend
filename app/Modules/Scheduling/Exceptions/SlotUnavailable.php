@@ -17,4 +17,10 @@ final class SlotUnavailable extends DomainException
     {
         return ErrorCode::SlotUnavailable;
     }
+
+    /** A routine refusal (a stale screen or a race): not worth a Sentry event (5.8-3). */
+    public function report(): bool
+    {
+        return true;
+    }
 }

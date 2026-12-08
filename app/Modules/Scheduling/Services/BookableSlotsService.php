@@ -1,0 +1,75 @@
+<?php
+
+namespace App\Modules\Scheduling\Services;
+
+use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Scheduling\Contracts\BookableSlots;
+use App\Modules\Scheduling\DTOs\BookableSlot;
+use App\Modules\Scheduling\Exceptions\SlotUnavailable;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+
+final class BookableSlotsService implements BookableSlots
+{
+    public function __construct(private readonly SlotHolds $holds, private readonly SchedulingPolicies $policies) {}
+
+    public function lockForBooking(string $slotId): BookableSlot
+    {
+        $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->lockForUpdate()->first() ?? throw new SlotUnavailable;
+        $this->holds->assertStillOffered($slot, CarbonImmutable::now());
+
+        $row = DB::table('doctor_service_modes as m')->join('doctor_services as ds', 'ds.id', '=', 'm.doctor_service_id')
+            ->leftJoin('clinic_locations as l', 'l.id', '=', 'm.clinic_location_id')
+            ->where('m.id', $slot->doctor_service_mode_id)->where('m.status', 'ACTIVE')->where('ds.status', 'ACTIVE')
+            ->first(['ds.id as service_id', 'ds.consultation_type', 'ds.fee_amount', 'ds.currency', 'l.timezone']) ?? throw new SlotUnavailable;
+        $policy = $this->policies->resolve((string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id);
+
+        $rules = [];
+        foreach (['free_cancellation_hours', 'late_grace_minutes', 'noshow_refund_percent', 'doctor_cancel_refund_percent'] as $field) {
+            $rules[$field] = $policy[$field] === null ? null : (int) $policy[$field];
+        }
+
+        return new BookableSlot(
+            (string) $slot->id, (string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id,
+            (string) $row->service_id, (string) $row->consultation_type,
+            CarbonImmutable::parse((string) $slot->starts_at)->utc(), CarbonImmutable::parse((string) $slot->ends_at)->utc(),
+            (string) ($row->timezone ?? config('mediconnect.timezone')), (int) $row->fee_amount, (string) $row->currency, $rules,
+        );
+    }
+
+    public function markBooked(string $slotId): void
+    {
+        $this->setStatus([$slotId], ['OPEN', 'HELD'], 'BOOKED');
+    }
+
+    public function release(array $slotIds): void
+    {
+        if ($slotIds === []) {
+            return;
+        }
+        $live = array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live());
+        DB::table('doctor_availability_slots')->whereIn('id', $slotIds)->whereIn('status', ['HELD', 'BOOKED'])
+            ->whereNotExists(fn ($q) => $q->from('appointment_slot_reservations')->whereColumn('doctor_availability_slot_id', 'doctor_availability_slots.id')->where('status', 'ACTIVE'))
+            ->whereNotExists(fn ($q) => $q->from('appointments')->whereColumn('doctor_availability_slot_id', 'doctor_availability_slots.id')->whereIn('status', $live))
+            ->update(['status' => 'OPEN', 'updated_at' => now()]);
+        $this->bump($slotIds);
+    }
+
+    /**
+     * @param  list<string>  $slotIds
+     * @param  list<string>  $from
+     */
+    private function setStatus(array $slotIds, array $from, string $to): void
+    {
+        DB::table('doctor_availability_slots')->whereIn('id', $slotIds)->whereIn('status', $from)->update(['status' => $to, 'updated_at' => now()]);
+        $this->bump($slotIds);
+    }
+
+    /** @param list<string> $slotIds */
+    private function bump(array $slotIds): void
+    {
+        foreach (DB::table('doctor_availability_slots')->whereIn('id', $slotIds)->distinct()->pluck('doctor_profile_id') as $doctor) {
+            DB::afterCommit(fn () => AvailabilityCache::bump((string) $doctor));
+        }
+    }
+}

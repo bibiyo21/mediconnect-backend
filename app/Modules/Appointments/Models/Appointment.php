@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * An appointment (database-schema.md §9). Structure only until Phase 6 booking; the overlap constraint protects it from day one. Status changes go through one state machine (Phase 6).
+ * An appointment (database-schema.md §9). The overlap constraint prevents double booking; status changes go through AppointmentStateMachine only.
  *
  * @property string $id
  * @property CarbonImmutable $starts_at
@@ -20,6 +20,10 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $payer_type
  * @property int $fee_amount
  * @property string $currency
+ * @property string $timezone
+ * @property string $consultation_type
+ * @property int $version
+ * @property array<string, int>|null $policy_snapshot
  */
 class Appointment extends Model
 {

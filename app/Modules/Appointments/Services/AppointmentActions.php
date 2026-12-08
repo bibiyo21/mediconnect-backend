@@ -1,0 +1,167 @@
+<?php
+
+namespace App\Modules\Appointments\Services;
+
+use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Enums\CancellationParty;
+use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Enums\RefundEligibility;
+use App\Modules\Appointments\Exceptions\AppointmentBusy;
+use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
+use App\Modules\Appointments\Models\Appointment;
+use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Scheduling\Contracts\BookableSlots;
+use App\Modules\Users\Models\User;
+use App\Shared\Database\LockTimeoutTransaction;
+use Carbon\CarbonImmutable;
+use Closure;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Changes to a booked appointment: cancel, check-in, no-show. Authority is judged on the locked row. Lock order: hold, appointment, slot
+ * (the same as hold expiry), so a cancel racing an expiry waits instead of deadlocking.
+ */
+final class AppointmentActions
+{
+    public function __construct(
+        private readonly AppointmentAccess $access,
+        private readonly AppointmentStateMachine $states,
+        private readonly AppointmentNotices $notices,
+        private readonly BookableSlots $slots,
+    ) {}
+
+    public function cancel(string $appointmentId, User $actor, CancellationReason $reason): Appointment
+    {
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason) {
+            $party = $this->access->party($actor, $appointment, 'appointments.cancel') ?? $this->refuse($actor, $appointment);
+            if (! in_array($reason, CancellationReason::forParty($party), true)) {
+                throw ValidationException::withMessages(['reason' => ['This reason is not available to you.']]);
+            }
+            // A status that can never be cancelled keeps the state machine's own refusal.
+            if ($party === CancellationParty::Patient && AppointmentStateMachine::allows(AppointmentStatus::from($appointment->status), AppointmentStatus::Cancelled)
+                && ! AppointmentStateMachine::patientMayCancel($appointment)) {
+                throw new InvalidAppointmentTransition('This appointment has started or you are checked in. Please speak to the clinic.', 'patient_cancel_closed');
+            }
+
+            $this->states->apply($appointment, AppointmentStatus::Cancelled, $actor, $this->actorType($party), $reason->value, [
+                'cancelled_by_party' => $party->value,
+                'cancellation_reason' => $reason->value,
+                'refund_eligibility' => $this->refundEligibility($appointment, $party, $reason)?->value,
+            ]);
+            $this->releaseTime($appointment);
+            $this->notices->cancelled($appointment);
+
+            return $appointment;
+        });
+    }
+
+    public function checkIn(string $appointmentId, User $actor): Appointment
+    {
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor) {
+            $party = $this->frontDesk($actor, $appointment);
+            $today = CarbonImmutable::now($appointment->timezone)->toDateString();
+            if ($appointment->starts_at->setTimezone($appointment->timezone)->toDateString() !== $today) {
+                throw new InvalidAppointmentTransition('Check-in opens on the day of the appointment.', 'not_appointment_day');
+            }
+            $this->states->apply($appointment, AppointmentStatus::CheckedIn, $actor, $this->actorType($party), null, ['checked_in_at' => CarbonImmutable::now()]);
+
+            return $appointment;
+        });
+    }
+
+    public function noShow(string $appointmentId, User $actor): Appointment
+    {
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor) {
+            $party = $this->frontDesk($actor, $appointment);
+            $grace = (int) ($appointment->policy_snapshot['late_grace_minutes'] ?? config('appointments.policy_defaults.late_grace_minutes'));
+            if (CarbonImmutable::now()->lt($appointment->starts_at->addMinutes($grace))) {
+                throw new InvalidAppointmentTransition("A no-show can be recorded {$grace} minutes after the start time.", 'within_grace');
+            }
+            $percent = (int) ($appointment->policy_snapshot['noshow_refund_percent'] ?? config('appointments.policy_defaults.noshow_refund_percent'));
+            $this->states->apply($appointment, AppointmentStatus::NoShow, $actor, $this->actorType($party), null, [
+                'refund_eligibility' => $appointment->fee_amount > 0 ? RefundEligibility::fromPercent($percent)->value : null,
+            ]);
+            $this->releaseTime($appointment);
+
+            return $appointment;
+        });
+    }
+
+    /**
+     * D-22 against the rules snapshotted at booking. Free and unpaid appointments have nothing to refund (null). A provider cancellation uses the
+     * doctor-cancel percentage; a patient's (also when staff record it for them) is free up to the notice period and nothing after.
+     */
+    private function refundEligibility(Appointment $appointment, CancellationParty $party, CancellationReason $reason): ?RefundEligibility
+    {
+        // Nothing was captured before confirmation; payment (6.2) judges a late capture from policy_snapshot.
+        $unpaid = in_array(AppointmentStatus::from($appointment->status), [AppointmentStatus::PendingPayment, AppointmentStatus::PendingConfirmation], true);
+        if ($appointment->fee_amount === 0 || $unpaid) {
+            return null;
+        }
+        $rule = fn (string $field) => (int) ($appointment->policy_snapshot[$field] ?? config("appointments.policy_defaults.{$field}"));
+
+        if ($party !== CancellationParty::Patient && $reason !== CancellationReason::PatientRequest) {
+            return RefundEligibility::fromPercent($rule('doctor_cancel_refund_percent'));
+        }
+
+        return CarbonImmutable::now()->lte($appointment->starts_at->subHours($rule('free_cancellation_hours'))) ? RefundEligibility::Full : RefundEligibility::None;
+    }
+
+    private function releaseTime(Appointment $appointment): void
+    {
+        AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE')->update(['status' => 'RELEASED', 'updated_at' => now()]);
+        $slotId = $appointment->getAttribute('doctor_availability_slot_id');
+        if (is_string($slotId)) {
+            $this->slots->release([$slotId]);
+        }
+    }
+
+    private function frontDesk(User $actor, Appointment $appointment): CancellationParty
+    {
+        // appointments.cancel is the appointment-handling permission the doctor and clinic roles hold (no check-in permission exists).
+        $party = $this->access->providerParty($actor, $appointment, 'appointments.cancel');
+        if ($party === null || ($party === CancellationParty::Doctor && ! $this->access->doctorStillAssigned($appointment))) {
+            $this->refuse($actor, $appointment);
+        }
+
+        return $party;
+    }
+
+    /** 404 without any standing; 403 for someone who may read the appointment but not do this. */
+    private function refuse(User $actor, Appointment $appointment): never
+    {
+        $sees = $this->access->party($actor, $appointment, 'appointments.view') !== null;
+        abort($sees ? 403 : 404, $sees ? 'You are not allowed to do this.' : 'Appointment not found.');
+    }
+
+    private function actorType(CancellationParty $party): string
+    {
+        return match ($party) {
+            CancellationParty::Patient => 'PATIENT',
+            CancellationParty::Doctor => 'DOCTOR',
+            CancellationParty::Clinic => 'STAFF',
+            CancellationParty::System => 'SYSTEM',
+        };
+    }
+
+    /** @param Closure(Appointment): Appointment $work */
+    private function locked(string $appointmentId, Closure $work): Appointment
+    {
+        try {
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($appointmentId, $work) {
+                DB::table('appointment_slot_reservations')->where('appointment_id', $appointmentId)->where('status', 'ACTIVE')->orderBy('id')->lockForUpdate()->get(['id']);
+                $appointment = Appointment::query()->whereKey($appointmentId)->lockForUpdate()->first();
+                abort_if($appointment === null, 404, 'Appointment not found.');
+
+                return $work($appointment);
+            });
+        } catch (QueryException $e) {
+            if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
+                throw new AppointmentBusy;
+            }
+            throw $e;
+        }
+    }
+}

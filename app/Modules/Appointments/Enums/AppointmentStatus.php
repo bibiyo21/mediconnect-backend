@@ -2,7 +2,7 @@
 
 namespace App\Modules\Appointments\Enums;
 
-/** Appointment lifecycle (CLAUDE.md §10.2). The transition rules arrive with the state machine in Phase 6. */
+/** Appointment lifecycle (CLAUDE.md §10.2). Transitions: AppointmentStateMachine. */
 enum AppointmentStatus: string
 {
     case PendingPayment = 'PENDING_PAYMENT';

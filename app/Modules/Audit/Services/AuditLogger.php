@@ -16,10 +16,11 @@ use Illuminate\Support\Facades\DB;
  */
 final class AuditLogger implements RecordsAudit
 {
-    public function record(string $action, ?string $subjectType = null, ?string $subjectId = null, array $changes = [], bool $accessEvent = false, ?string $clinicId = null): void
+    public function record(string $action, ?string $subjectType = null, ?string $subjectId = null, array $changes = [], bool $accessEvent = false, ?string $clinicId = null, bool $system = false): void
     {
-        $actor = Auth::user();
-        $request = request();
+        // A system change can run inside someone else's request (an expiry found while they take a hold): they did not do it.
+        $actor = $system ? null : Auth::user();
+        $request = $system ? null : request();
 
         DB::table('audit_logs')->insert([
             'actor_user_id' => $actor?->getAuthIdentifier(),
@@ -30,8 +31,8 @@ final class AuditLogger implements RecordsAudit
             'clinic_id' => $clinicId,
             'changes' => $changes === [] ? null : json_encode(RedactSensitiveData::scrubArray($changes)),
             'is_access_event' => $accessEvent,
-            'ip_hash' => Fingerprint::ip($request->ip()),
-            'user_agent' => mb_substr((string) $request->userAgent(), 0, 255) ?: null,
+            'ip_hash' => Fingerprint::ip($request?->ip()),
+            'user_agent' => mb_substr((string) $request?->userAgent(), 0, 255) ?: null,
             'request_id' => Context::get('request_id'),
             'occurred_at' => now(),
         ]);

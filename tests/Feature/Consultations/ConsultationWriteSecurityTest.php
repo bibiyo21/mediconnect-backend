@@ -180,7 +180,7 @@ it('rolls back a start whose audit write fails after the grant: no care row, con
     app()->forgetInstance(ConsultationLifecycle::class);
     app()->instance(RecordsAudit::class, new class implements RecordsAudit
     {
-        public function record(string $action, ?string $subjectType = null, ?string $subjectId = null, array $changes = [], bool $accessEvent = false, ?string $clinicId = null): void
+        public function record(string $action, ?string $subjectType = null, ?string $subjectId = null, array $changes = [], bool $accessEvent = false, ?string $clinicId = null, bool $system = false): void
         {
             throw new RuntimeException('audit store unavailable');
         }
