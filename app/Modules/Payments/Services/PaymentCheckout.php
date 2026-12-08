@@ -2,7 +2,9 @@
 
 namespace App\Modules\Payments\Services;
 
+use App\Modules\Appointments\Contracts\AppointmentPaymentOffer;
 use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
@@ -11,6 +13,7 @@ use App\Modules\Payments\Enums\PaymentMethod;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentBusy;
 use App\Modules\Payments\Exceptions\PaymentNotAllowed;
+use App\Modules\Payments\Exceptions\PaymentsUnavailable;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
@@ -23,7 +26,7 @@ use Illuminate\Support\Str;
  * Starts the payment of a PENDING_PAYMENT appointment. The amount is the fee the server stored at booking. The payment row is committed
  * before the gateway is called, with its id as the gateway reference, so a timeout or crash can be retried without a second charge.
  */
-final class PaymentCheckout
+final class PaymentCheckout implements AppointmentPaymentOffer
 {
     public function __construct(
         private readonly PaymentGatewayInterface $gateway,
@@ -33,7 +36,7 @@ final class PaymentCheckout
 
     public function start(string $appointmentId, PaymentMethod $method, User $actor, ?string $idempotencyKey): Payment
     {
-        $standing = $this->appointments->standing($actor, $appointmentId, 'appointments.create');
+        $standing = $this->standing($actor, $appointmentId);
         abort_if($standing === null, 404, 'Appointment not found.');
         abort_if($standing !== 'PAYER', 403, 'Only the patient or their guardian can pay for this appointment.');
         $this->gateway->assertAvailable();
@@ -53,15 +56,48 @@ final class PaymentCheckout
         return $payment->refresh();
     }
 
+    /** An open payment of another method does not count: paying again with its own method is still accepted. */
+    public function offered(User $user, string $appointmentId): bool
+    {
+        if ($this->standing($user, $appointmentId) !== 'PAYER') {
+            return false;
+        }
+        try {
+            $this->gateway->assertAvailable();
+        } catch (PaymentsUnavailable) {
+            return false;
+        }
+        $appointment = $this->appointments->find($appointmentId);
+
+        return $appointment !== null && $this->refusal($appointment) === null;
+    }
+
+    /** @return 'PAYER'|'OTHER'|null */
+    private function standing(User $user, string $appointmentId): ?string
+    {
+        return $this->appointments->standing($user, $appointmentId, 'appointments.create');
+    }
+
+    /** Why this appointment cannot be paid now. */
+    private function refusal(PayableAppointment $appointment): ?PaymentNotAllowed
+    {
+        if ($appointment->status !== AppointmentStatus::PendingPayment || $appointment->feeAmount <= 0) {
+            return new PaymentNotAllowed('not_awaiting_payment', 'This appointment is not waiting for a payment.');
+        }
+        if ($appointment->holdExpiresAt === null || $appointment->holdExpiresAt->lte(CarbonImmutable::now())) {
+            return new PaymentNotAllowed('hold_expired', 'The time held for you has ended. Please book again.');
+        }
+
+        return null;
+    }
+
     private function open(string $appointmentId, PaymentMethod $method, User $actor, ?string $idempotencyKey): Payment
     {
         $appointment = $this->appointments->lock($appointmentId);
         abort_if($appointment === null, 404, 'Appointment not found.');
-        if ($appointment->status !== AppointmentStatus::PendingPayment || $appointment->feeAmount <= 0) {
-            throw new PaymentNotAllowed('not_awaiting_payment', 'This appointment is not waiting for a payment.');
-        }
-        if ($appointment->holdExpiresAt === null || $appointment->holdExpiresAt->lte(CarbonImmutable::now())) {
-            throw new PaymentNotAllowed('hold_expired', 'The time held for you has ended. Please book again.');
+        $refusal = $this->refusal($appointment);
+        if ($refusal !== null) {
+            throw $refusal;
         }
         $open = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->whereIn('status', PaymentStatus::open())->lockForUpdate()->first();
         if ($open !== null) {

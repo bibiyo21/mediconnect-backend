@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Patients\Models\Dependent;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
 use App\Modules\Payments\DTOs\GatewayCheckout;
 use App\Modules\Payments\DTOs\GatewayEvent;
@@ -41,6 +42,7 @@ beforeEach(function () {
     app('auth')->forgetGuards();
     [$this->doctor, $this->doctorHeaders] = verified_doctor('0123456', 'ACTIVE');
     assign($this->clinicId, $this->locationId, $manager, $this->doctorHeaders);
+    $this->managerHeaders = $manager;
     $service = $this->postJson('/api/v1/doctors/me/services', in_person($this->locationId, 65000), $this->doctorHeaders)->assertCreated()->json('data.id');
     $mode = $this->putJson("/api/v1/doctors/me/services/{$service}/mode", ['service_mode' => 'APPOINTMENT'], $this->doctorHeaders)->assertOk()->json('data.service_mode_id');
     $this->postJson('/api/v1/schedules', ['name' => 'Mondays', 'effective_from' => '2027-03-03', 'shifts' => [['day_of_week' => 1, 'doctor_service_mode_id' => $mode, 'starts_at' => '09:00', 'ends_at' => '12:00', 'slot_duration_minutes' => 20, 'buffer_minutes' => 5]]], $this->doctorHeaders)->assertCreated();
@@ -628,4 +630,60 @@ it('keeps money records append-only and balanced in PostgreSQL', function () {
             DB::statement('SET CONSTRAINTS ALL IMMEDIATE');
         });
     }
+});
+
+function pay_actions(array $headers, string $appointmentId): array
+{
+    return pay_read($headers, "appointments/{$appointmentId}")->assertOk()->json('data.allowed_actions');
+}
+
+it('offers pay only while a payment would be accepted', function () {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    expect(pay_actions($this->headers, $id))->toContain('pay');
+
+    $payment = pay($this->headers, $id)->assertCreated()->json('data.id');
+    // The same method still returns the open payment.
+    expect(pay_actions($this->headers, $id))->toContain('pay');
+
+    gateway_says($payment, PaymentStatus::Paid)->assertSuccessful();
+    expect(pay_actions($this->headers, $id))->not->toContain('pay');
+    pay($this->headers, $id)->assertStatus(409)->assertJsonPath('reason_code', 'not_awaiting_payment');
+});
+
+it('does not offer pay once the hold has ended, before the sweep', function () {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    $this->travel(21)->minutes();
+
+    expect(pay_actions(session_for($this->patient), $id))->not->toContain('pay');
+    pay(session_for($this->patient), $id)->assertStatus(409)->assertJsonPath('reason_code', 'hold_expired');
+});
+
+it('does not offer pay when no gateway can take payments', function () {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    config(['payments.driver' => 'none']);
+
+    expect(pay_actions($this->headers, $id))->not->toContain('pay')->toContain('cancel');
+    pay($this->headers, $id)->assertStatus(503);
+});
+
+it('does not offer pay to the doctor or the clinic', function () {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+
+    expect(pay_actions($this->doctorHeaders, $id))->not->toContain('pay');
+    pay($this->doctorHeaders, $id)->assertForbidden();
+    expect(pay_actions($this->managerHeaders, $id))->not->toContain('pay');
+    pay($this->managerHeaders, $id)->assertForbidden();
+});
+
+it('offers pay to an authorized guardian, not to a revoked one', function () {
+    app('auth')->forgetGuards();
+    $child = $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Cruz', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+        'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.id');
+    $hold = $this->postJson('/api/v1/availability/holds', ['slot_id' => $this->slots[0], 'patient_profile_id' => $child], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.reservation_id');
+    $id = $this->postJson('/api/v1/appointments', ['reservation_id' => $hold, 'payer_type' => 'SELF_PAY'], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.id');
+    expect(pay_actions($this->headers, $id))->toContain('pay');
+
+    Dependent::query()->where('dependent_patient_profile_id', $child)->update(['authorization_status' => 'REVOKED', 'revoked_at' => now()]);
+    pay_read($this->headers, "appointments/{$id}")->assertNotFound();
+    pay($this->headers, $id)->assertNotFound();
 });

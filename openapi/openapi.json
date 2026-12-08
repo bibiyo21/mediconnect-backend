@@ -17171,6 +17171,7 @@
                         "items": {
                             "type": "string",
                             "enum": [
+                                "pay",
                                 "cancel",
                                 "reschedule",
                                 "check_in",

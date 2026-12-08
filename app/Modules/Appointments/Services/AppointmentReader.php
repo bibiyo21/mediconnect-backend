@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Services;
 
+use App\Modules\Appointments\Contracts\AppointmentPaymentOffer;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Models\Appointment;
@@ -20,7 +21,7 @@ final class AppointmentReader
 {
     private const PAGE = 20;
 
-    public function __construct(private readonly AppointmentAccess $access) {}
+    public function __construct(private readonly AppointmentAccess $access, private readonly AppointmentPaymentOffer $payments) {}
 
     /**
      * @param  array<string, mixed>  $filters
@@ -97,7 +98,7 @@ final class AppointmentReader
     private function allowedActions(User $user, Appointment $appointment): array
     {
         $from = AppointmentStatus::from($appointment->status);
-        $actions = [];
+        $actions = $this->payments->offered($user, $appointment->id) ? ['pay'] : [];
         $party = $this->access->party($user, $appointment, 'appointments.cancel');
         if ($party !== null && AppointmentStateMachine::allows($from, AppointmentStatus::Cancelled)
             && ($party !== CancellationParty::Patient || AppointmentStateMachine::patientMayCancel($appointment))) {

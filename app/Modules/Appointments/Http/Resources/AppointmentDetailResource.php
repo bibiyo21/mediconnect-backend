@@ -35,7 +35,7 @@ final class AppointmentDetailResource extends AppointmentResource
                 'reason' => $h->getAttribute('reason'),
                 'occurred_at' => $h->getAttribute('occurred_at')->utc()->toIso8601ZuluString(),
             ], $history),
-            /** @var list<'cancel'|'reschedule'|'check_in'|'no_show'> */
+            /** @var list<'pay'|'cancel'|'reschedule'|'check_in'|'no_show'> */
             'allowed_actions' => $actions,
             /** The service mode this booking is for; a move must offer a time of the same mode. */
             'doctor_service_mode_id' => (string) $this->resource['appointment']->getAttribute('doctor_service_mode_id'),

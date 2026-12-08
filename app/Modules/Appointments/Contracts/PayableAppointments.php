@@ -17,6 +17,9 @@ interface PayableAppointments
     /** Locks the appointment's holds, then the appointment. */
     public function lock(string $appointmentId): ?PayableAppointment;
 
+    /** The same facts as lock(), without locking: for reads only, never to decide a write. */
+    public function find(string $appointmentId): ?PayableAppointment;
+
     /** The one extension of D-10 for a payment that is going to the gateway. Returns the hold's expiry, or null when it has ended. */
     public function extendHoldForPayment(string $appointmentId): ?CarbonImmutable;
 

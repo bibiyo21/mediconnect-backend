@@ -27,12 +27,16 @@ final class PayableAppointmentsService implements PayableAppointments
     {
         $hold = $this->lockHold($appointmentId);
         $appointment = Appointment::query()->whereKey($appointmentId)->lockForUpdate()->first();
-        if ($appointment === null) {
-            return null;
-        }
 
-        return new PayableAppointment($appointment->id, $appointment->doctor_profile_id, AppointmentStatus::from($appointment->status),
-            $appointment->fee_amount, $appointment->currency, $hold?->getAttribute('expires_at'));
+        return $appointment === null ? null : $this->payable($appointment, $hold);
+    }
+
+    public function find(string $appointmentId): ?PayableAppointment
+    {
+        $appointment = Appointment::query()->find($appointmentId);
+        $hold = AppointmentSlotReservation::query()->where('appointment_id', $appointmentId)->where('status', 'ACTIVE')->first();
+
+        return $appointment === null ? null : $this->payable($appointment, $hold);
     }
 
     public function extendHoldForPayment(string $appointmentId): ?CarbonImmutable
@@ -95,6 +99,12 @@ final class PayableAppointmentsService implements PayableAppointments
         $profile = Appointment::query()->whereKey($appointmentId)->value('patient_profile_id');
 
         return is_string($profile) ? $this->access->patientUserIds($profile) : [];
+    }
+
+    private function payable(Appointment $appointment, ?AppointmentSlotReservation $hold): PayableAppointment
+    {
+        return new PayableAppointment($appointment->id, $appointment->doctor_profile_id, AppointmentStatus::from($appointment->status),
+            $appointment->fee_amount, $appointment->currency, $hold?->getAttribute('expires_at'));
     }
 
     private function lockHold(string $appointmentId): ?AppointmentSlotReservation
