@@ -12,8 +12,8 @@ use Illuminate\Testing\TestResponse;
 
 /*
  * Increment 5.9-B: GET /presence/me/day (decision D-B). The doctor's own day: today's shifts and scheduled breaks at each active
- * assignment, and the advisory check-in answer, which must agree with the check-in itself. Pinned to Monday 10:00 Manila (the
- * pin_clock default), so the Manila day is Mon 2026-11-30 and its UTC instants are fixed.
+ * assignment, and the advisory check-in answer, which must agree with the check-in itself. The test time is frozen on Sunday
+ * 2026-11-29, so the pin_clock default (the next Monday, 10:00 Manila) is Mon 2026-11-30 and its UTC instants are fixed.
  */
 
 /** A walk-in Monday shift 09:00-12:00 with a 10:00-10:15 break, written through the schedule API. */
@@ -33,6 +33,8 @@ function dd_get(array $headers, string $query = ''): TestResponse
 }
 
 beforeEach(function () {
+    // Before anything reads now(): schedules, exceptions and the pinned Monday all derive from it.
+    $this->travelTo(CarbonImmutable::parse('2026-11-29 12:00', 'Asia/Manila'));
     seed_roles();
     fake_messages();
     $this->clock = pin_walkin_clock();

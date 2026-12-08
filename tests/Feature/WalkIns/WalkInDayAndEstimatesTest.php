@@ -28,7 +28,7 @@ it('derives the capacity, closing and cutoff base from the schedule (decision 10
     expect($facts->hasWalkInHours)->toBeTrue()->and($facts->clinicClosedToday)->toBeFalse()->and($facts->capacity)->toBe(7)->and($facts->timezone)->toBe('Asia/Manila')
         ->and(wi_local($facts->clinicClosesAt))->toBe('17:00')->and(wi_local($facts->lastWindowEndsAt))->toBe('12:00')->and(wi_local($facts->closesAt()))->toBe('12:00')
         ->and($facts->offShiftGaps)->toBe([])->and($facts->scheduledBreaks)->toBe([]);
-    expect(app(WalkInDay::class)->offersWalkIn($this->svc, '2026-12-07'))->toBeTrue();
+    expect(app(WalkInDay::class)->offersWalkIn($this->svc, $this->clock->now()->setTimezone('Asia/Manila')->toDateString()))->toBeTrue();
 });
 
 it('computes split-shift capacity from walk-in windows and an explicit cap, with the gap and the break', function () {
