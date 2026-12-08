@@ -9,12 +9,14 @@ use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Models\AppointmentStatusHistory;
 use App\Modules\Appointments\Models\RescheduleProposal;
+use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -28,6 +30,7 @@ final class AppointmentReader
         private readonly AppointmentAccess $access,
         private readonly AppointmentPaymentOffer $payments,
         private readonly RescheduleProposals $proposals,
+        private readonly ClinicAccess $clinics,
     ) {}
 
     /**
@@ -68,7 +71,7 @@ final class AppointmentReader
      * @param  list<Appointment>  $appointments
      * @return list<array<string, mixed>>
      */
-    public function present(array $appointments): array
+    public function present(User $user, array $appointments): array
     {
         $ids = fn (string $column) => array_values(array_unique(array_filter(array_map(fn (Appointment $a) => $a->getAttribute($column), $appointments))));
         $patients = PatientProfile::query()->withTrashed()->whereIn('id', $ids('patient_profile_id'))->get(['id', 'first_name', 'last_name'])->keyBy('id');
@@ -79,14 +82,39 @@ final class AppointmentReader
             // hold_expires_at is about payment; a proposed new time's hold is not that.
             ->whereNotIn('id', DB::table('appointment_reschedule_proposals')->select('reservation_id'))->get()->keyBy('appointment_id');
 
+        $seesPayment = $this->paymentViewer($user);
+
         return array_map(fn (Appointment $a) => [
             'appointment' => $a,
+            'sees_payment' => $seesPayment($a),
             'patient' => $patients->get($a->patient_profile_id),
             'doctor' => $doctors->get($a->doctor_profile_id),
             'location' => $a->clinic_location_id === null ? null : $locations->get($a->clinic_location_id),
             'service' => $services->get($a->getAttribute('doctor_service_id')),
             'hold' => $holds->get($a->id),
         ], $appointments);
+    }
+
+    /**
+     * Who gets the payment fields (`payments.view`, rbac-permissions.md §5): the patient or guardian, the appointment's doctor, or a clinic
+     * member at its location. Lookups are shared across a page.
+     *
+     * @return Closure(Appointment): bool
+     */
+    private function paymentViewer(User $user): Closure
+    {
+        $own = $user->can('payments.view') ? $this->access->patientProfileIds($user) : [];
+        $doctorId = $this->access->doctorId($user, 'payments.view');
+        $locations = [];
+
+        return function (Appointment $a) use ($user, $own, $doctorId, &$locations): bool {
+            if (in_array($a->patient_profile_id, $own, true) || $a->doctor_profile_id === $doctorId) {
+                return true;
+            }
+            $location = $a->clinic_location_id;
+
+            return $location !== null && ($locations[$location] ??= $this->clinics->memberAllowsAtLocation($user, 'payments.view', $location));
+        };
     }
 
     /**
@@ -99,7 +127,7 @@ final class AppointmentReader
         $proposal = RescheduleProposal::openFor($appointment->id);
 
         return [
-            ...$this->present([$appointment])[0],
+            ...$this->present($user, [$appointment])[0],
             'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal),
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
             'allowed_actions' => $this->allowedActions($user, $appointment, $proposal),

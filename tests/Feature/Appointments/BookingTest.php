@@ -211,7 +211,8 @@ it('records refund eligibility by who cancels and when (D-22)', function (string
     };
 
     act($headers, $id, 'cancel', ['reason' => $reason])->assertOk()
-        ->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.refund_eligibility', $expected)->assertJsonPath('data.cancelled_by_party', $party);
+        ->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.cancelled_by_party', $party);
+    expect(eligibility_of($id))->toBe($expected);
     expect(DB::table('appointment_slot_reservations')->value('status'))->toBe('RELEASED')
         ->and(DB::table('doctor_availability_slots')->where('id', $this->slots[0])->value('status'))->toBe('OPEN')
         ->and(DB::table('notifications')->where('type', 'appointments.cancelled')->count())->toBe(2);
@@ -396,6 +397,11 @@ function paid_booking(array $headers, string $slotId): string
     return $id;
 }
 
+function eligibility_of(string $appointmentId): ?string
+{
+    return DB::table('appointments')->where('id', $appointmentId)->value('refund_eligibility');
+}
+
 function slot_status(string $slotId): string
 {
     return (string) DB::table('doctor_availability_slots')->where('id', $slotId)->value('status');
@@ -502,11 +508,13 @@ it('gives the flagged refund right to a cancel staff record for the patient, but
     DB::table('appointments')->whereIn('id', [$recorded, $late])->update(['needs_rescheduling' => true]);
     $this->travelTo(CarbonImmutable::parse($this->monday.' 08:00', 'Asia/Manila'));
     $staff = clinic_member($this->clinicId, Role::ClinicStaff)[0];
-    act(session_for($staff), $recorded, 'cancel', ['reason' => 'PATIENT_REQUEST'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+    act(session_for($staff), $recorded, 'cancel', ['reason' => 'PATIENT_REQUEST'])->assertOk();
+    expect(eligibility_of($recorded))->toBe('FULL');
 
     $this->travelTo(CarbonImmutable::parse($this->monday.' 11:00', 'Asia/Manila'));
     act(session_for($this->patient), $late, 'cancel', ['reason' => 'OTHER'])->assertStatus(409)->assertJsonPath('reason_code', 'patient_cancel_closed');
-    act(session_for($staff), $late, 'cancel', ['reason' => 'PATIENT_REQUEST'])->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+    act(session_for($staff), $late, 'cancel', ['reason' => 'PATIENT_REQUEST'])->assertOk();
+    expect(eligibility_of($late))->toBe('NONE');
 });
 
 it('keeps a booking movable after the doctor edits the service, unless the fee changed', function () {
@@ -895,7 +903,8 @@ it('does not reopen a passed free-cancel cutoff through an acceptance, also afte
     answer($patient, $id, $again['id'], 'accept')->assertOk();
 
     act($recordedBy === 'patient' ? $patient : $staff, $id, 'cancel', ['reason' => $recordedBy === 'patient' ? 'OTHER' : 'PATIENT_REQUEST'])
-        ->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+        ->assertOk();
+    expect(eligibility_of($id))->toBe('NONE');
 })->with(['patient', 'staff for the patient']);
 
 it('keeps the provider cancel and the needs_rescheduling rights after a late acceptance', function () {
@@ -913,7 +922,8 @@ it('keeps the provider cancel and the needs_rescheduling rights after a late acc
 
     $second = paid_booking($patient, $this->slots[2]);
     DB::table('appointments')->where('id', $second)->update(['free_cancel_until' => $cutoff]);
-    act($staff, $second, 'cancel', ['reason' => 'DOCTOR_UNAVAILABLE'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+    act($staff, $second, 'cancel', ['reason' => 'DOCTOR_UNAVAILABLE'])->assertOk();
+    expect(eligibility_of($second))->toBe('FULL');
 });
 
 it('keeps the normal rules when the acceptance is before the cutoff, or the booking is flagged', function (bool $flagged) {
@@ -1223,3 +1233,34 @@ it('still counts the doctor as away for a time that crosses or ends at midnight'
         expect($away('2027-03-08 23:40', '2027-03-09 00:00'))->toBeTrue();
     }
 })->with(['the evening before' => '2027-03-08 20:00', 'just after midnight' => '2027-03-09 00:05']);
+
+it('gives the payment hold and refund eligibility only to callers with payments.view', function () {
+    $id = book($this->headers, take_hold($this->headers, $this->slots[0]))->assertCreated()->json('data.id');
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId)[1];
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    app('auth')->forgetGuards();
+    $doctor = session_for(User::findOrFail($this->doctor->user_id));
+    $list = "?as=clinic&clinic_id={$this->clinicId}";
+
+    foreach ([$this->headers, $doctor, $manager] as $entitled) {
+        expect(read($entitled, "/{$id}")->assertOk()->json('data.hold_expires_at'))->not->toBeNull();
+    }
+    expect(read($manager, $list)->json('data.0.hold_expires_at'))->not->toBeNull()
+        ->and(read($this->headers, '')->json('data.0.hold_expires_at'))->not->toBeNull()
+        ->and(read($doctor, '?as=doctor')->json('data.0.hold_expires_at'))->not->toBeNull();
+    foreach ([read($staff, "/{$id}")->assertOk()->json('data'), read($staff, $list)->assertOk()->json('data.0')] as $row) {
+        expect($row)->toHaveKeys(['hold_expires_at', 'refund_eligibility'])->and($row['hold_expires_at'])->toBeNull();
+    }
+
+    // The write answers follow the same rule. Only a paid booking records an eligibility.
+    $paid = paid_booking($this->headers, $this->slots[2]);
+    expect(act($staff, $paid, 'cancel', ['reason' => 'OTHER'])->assertOk()->json('data.refund_eligibility'))->toBeNull();
+    $recorded = eligibility_of($paid);
+    expect($recorded)->not->toBeNull()
+        ->and(read($staff, "/{$paid}")->json('data.refund_eligibility'))->toBeNull()
+        ->and(read($staff, "{$list}&order=desc")->json('data.0.refund_eligibility'))->toBeNull()
+        ->and(read($manager, "{$list}&order=desc")->json('data.0.refund_eligibility'))->toBe($recorded);
+    foreach ([$this->headers, $doctor, $manager] as $entitled) {
+        expect(read($entitled, "/{$paid}")->json('data.refund_eligibility'))->toBe($recorded);
+    }
+});

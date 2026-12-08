@@ -48,7 +48,7 @@ final class AppointmentsController
         $page = $this->reader->list($this->user($request), $request->validated());
 
         return ApiResponse::success(
-            AppointmentResource::collection($this->reader->present(array_values($page->items()))),
+            AppointmentResource::collection($this->reader->present($this->user($request), array_values($page->items()))),
             ['next_cursor' => $page->nextCursor()?->encode()],
         );
     }
@@ -73,7 +73,7 @@ final class AppointmentsController
     {
         $appointment = $this->booking->book((string) $request->validated('reservation_id'), $this->user($request));
 
-        return $this->respond($appointment, 201);
+        return $this->respond($request, $appointment, 201);
     }
 
     /**
@@ -86,7 +86,7 @@ final class AppointmentsController
      */
     public function cancel(CancelAppointmentRequest $request, string $id): JsonResponse
     {
-        return $this->respond($this->actions->cancel($id, $this->user($request), CancellationReason::from((string) $request->validated('reason'))));
+        return $this->respond($request, $this->actions->cancel($id, $this->user($request), CancellationReason::from((string) $request->validated('reason'))));
     }
 
     /**
@@ -99,7 +99,7 @@ final class AppointmentsController
      */
     public function reschedule(RescheduleAppointmentRequest $request, string $id): JsonResponse
     {
-        return $this->respond($this->rescheduling->reschedule($id, (string) $request->validated('reservation_id'), $this->user($request)));
+        return $this->respond($request, $this->rescheduling->reschedule($id, (string) $request->validated('reservation_id'), $this->user($request)));
     }
 
     /**
@@ -141,13 +141,13 @@ final class AppointmentsController
     /** Record that the patient has arrived (clinic or doctor, on the day). Needs an `Idempotency-Key`. */
     public function checkIn(HandleAppointmentRequest $request, string $id): JsonResponse
     {
-        return $this->respond($this->actions->checkIn($id, $this->user($request)));
+        return $this->respond($request, $this->actions->checkIn($id, $this->user($request)));
     }
 
     /** Record a no-show (clinic or doctor), only after the late grace period. Needs an `Idempotency-Key`. */
     public function noShow(HandleAppointmentRequest $request, string $id): JsonResponse
     {
-        return $this->respond($this->actions->noShow($id, $this->user($request)));
+        return $this->respond($request, $this->actions->noShow($id, $this->user($request)));
     }
 
     private function detail(Request $request, Appointment $appointment, int $status = 200): JsonResponse
@@ -155,9 +155,9 @@ final class AppointmentsController
         return ApiResponse::success(new AppointmentDetailResource($this->reader->detail($this->user($request), $appointment->refresh())), status: $status);
     }
 
-    private function respond(Appointment $appointment, int $status = 200): JsonResponse
+    private function respond(Request $request, Appointment $appointment, int $status = 200): JsonResponse
     {
-        return ApiResponse::success(new AppointmentResource($this->reader->present([$appointment->refresh()])[0]), status: $status);
+        return ApiResponse::success(new AppointmentResource($this->reader->present($this->user($request), [$appointment->refresh()])[0]), status: $status);
     }
 
     private function user(Request $request): User

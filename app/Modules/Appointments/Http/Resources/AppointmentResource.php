@@ -13,15 +13,16 @@ use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
+ * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
     /** @return array<string, mixed> */
     public function toArray(Request $request): array
     {
-        ['appointment' => $a, 'patient' => $patient, 'doctor' => $doctor, 'location' => $location, 'service' => $service, 'hold' => $hold] = $this->resource;
+        ['appointment' => $a, 'patient' => $patient, 'doctor' => $doctor, 'location' => $location, 'service' => $service, 'hold' => $hold, 'sees_payment' => $seesPayment] = $this->resource;
 
         return [
             'id' => $a->id,
@@ -46,13 +47,13 @@ class AppointmentResource extends JsonResource
                 'currency' => $a->currency,
             ],
             /** For PENDING_PAYMENT: when the time is released if payment is not completed. */
-            'hold_expires_at' => $hold === null ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
+            'hold_expires_at' => $hold === null || ! $seesPayment ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
             /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
             'cancelled_by_party' => $a->getAttribute('cancelled_by_party'),
             /** A reason code. */
             'cancellation_reason' => $a->getAttribute('cancellation_reason') === null ? null : (string) $a->getAttribute('cancellation_reason'),
             /** @var 'FULL'|'PARTIAL'|'NONE'|null */
-            'refund_eligibility' => $a->getAttribute('refund_eligibility'),
+            'refund_eligibility' => $seesPayment ? $a->getAttribute('refund_eligibility') : null,
             'needs_rescheduling' => (bool) $a->getAttribute('needs_rescheduling'),
             'checked_in_at' => $a->getAttribute('checked_in_at')?->utc()->toIso8601ZuluString(),
         ];
