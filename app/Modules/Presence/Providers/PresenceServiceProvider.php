@@ -3,8 +3,10 @@
 namespace App\Modules\Presence\Providers;
 
 use App\Modules\Presence\Console\AutoCheckOutCommand;
+use App\Modules\Presence\Contracts\CheckOutAbsence;
 use App\Modules\Presence\Contracts\PresenceAdmission;
 use App\Modules\Presence\Contracts\PresenceVisibility;
+use App\Modules\Presence\Services\CheckOutAbsenceService;
 use App\Modules\Presence\Services\PresenceAdmissionService;
 use App\Modules\Presence\Services\PresenceCache;
 use App\Shared\Services\Fingerprint;
@@ -19,6 +21,7 @@ final class PresenceServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->bind(CheckOutAbsence::class, CheckOutAbsenceService::class);
         $this->app->bind(PresenceAdmission::class, PresenceAdmissionService::class);
         $this->app->bind(PresenceVisibility::class, PresenceCache::class);
 

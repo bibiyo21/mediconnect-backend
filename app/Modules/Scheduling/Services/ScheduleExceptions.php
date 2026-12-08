@@ -110,7 +110,7 @@ final class ScheduleExceptions
         $ids = DB::table('appointments')->where('doctor_profile_id', $doctorProfileId)
             ->when($locationId !== null, fn ($q) => $q->where('clinic_location_id', $locationId))
             ->whereIn('status', self::LIVE)->where('starts_at', '<', $to)->where('ends_at', '>', $from)->where('starts_at', '>', now())
-            ->lockForUpdate()->pluck('id')->map(fn ($id) => (string) $id)->all();
+            ->orderBy('id')->lockForUpdate()->pluck('id')->map(fn ($id) => (string) $id)->all();
         if ($ids === []) {
             return [];
         }

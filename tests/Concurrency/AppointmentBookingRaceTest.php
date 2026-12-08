@@ -8,10 +8,12 @@ use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Appointments\Services\AppointmentRescheduling;
 use App\Modules\Appointments\Services\RescheduleProposals;
+use App\Modules\Appointments\Services\UndoneChanges;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
+use App\Modules\Scheduling\Services\ScheduleExceptions;
 use App\Modules\Scheduling\Services\SlotHolds;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
@@ -291,6 +293,90 @@ it('does not flag an appointment that left a removed time while availability was
         ->and((bool) DB::table('appointments')->where('id', $id)->value('needs_rescheduling'))->toBeFalse()
         ->and(DB::table('rescheduling_tasks')->where('appointment_id', $id)->count())->toBe(0);
 });
+
+it('does not clear a flag, or send a notice, for an appointment the patient cancelled while the undo waited', function () {
+    [$id] = confirmed_with_new_hold($this);
+    flag_with_task($id);
+    $second = DB::connection('pgsql_second');
+    $second->beginTransaction();
+    $second->table('appointments')->where('id', $id)->update(['status' => 'CANCELLED']);
+
+    $results = wi_race_with_parent(
+        [fn () => app(UndoneChanges::class)->clearFor($this->doctor->id)],
+        function () use ($second) {
+            usleep(700_000);
+            $second->commit();
+        },
+    );
+
+    expect($results[0]['ok'] ?? $results[0])->toBe(0)
+        ->and(DB::table('notifications')->where('type', 'appointments.original_time_stands')->count())->toBe(0)
+        ->and(DB::table('audit_logs')->where('action', 'appointments.rescheduling_flag_cleared')->count())->toBe(0);
+});
+
+it('gives one consistent outcome when a late cancel races the undo', function () {
+    [$id] = confirmed_with_new_hold($this);
+    DB::table('appointments')->where('id', $id)->update(['fee_amount' => 65000, 'policy_snapshot' => json_encode(['free_cancellation_hours' => 1000])]);
+    flag_with_task($id);
+
+    $results = wi_race([
+        fn () => app(AppointmentActions::class)->cancel($id, User::findOrFail($this->userA->id), CancellationReason::Other)->status,
+        fn () => app(UndoneChanges::class)->clearFor($this->doctor->id),
+    ]);
+
+    expect($results[0])->toHaveKey('ok')->and($results[1])->toHaveKey('ok');
+    $cleared = $results[1]['ok'] === 1;
+    expect(DB::table('appointments')->where('id', $id)->value('refund_eligibility'))->toBe($cleared ? 'NONE' : 'FULL')
+        ->and(DB::table('notifications')->where('type', 'appointments.original_time_stands')->count() > 0)->toBe($cleared);
+});
+
+/** The flag as a writer leaves it: with its open task. The time itself is still offered, so the clearer may clear it. */
+function flag_with_task(string $id): void
+{
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    DB::table('rescheduling_tasks')->insert(['id' => (string) Str::uuid7(), 'appointment_id' => $id, 'reason' => 'SCHEDULE_CHANGE', 'status' => 'OPEN', 'created_at' => now(), 'updated_at' => now()]);
+}
+
+function open_tasks(string $id): int
+{
+    return DB::table('rescheduling_tasks')->where('appointment_id', $id)->where('status', '<>', 'RESOLVED')->count();
+}
+
+it('ends flagged when a new blocking exception races the undo', function () {
+    [$id] = confirmed_with_new_hold($this);
+    flag_with_task($id);
+    $starts = CarbonImmutable::parse((string) $this->slot->starts_at);
+
+    $results = wi_race([
+        fn () => count(app(ScheduleExceptions::class)->create($this->doctor->id, ['exception_type' => 'SICK_LEAVE', 'starts_at' => $starts->toIso8601String(), 'ends_at' => $starts->addHour()->toIso8601String()],
+            User::findOrFail($this->doctor->user_id))['affected_appointments']),
+        fn () => app(UndoneChanges::class)->clearFor($this->doctor->id),
+    ]);
+
+    // Whoever locks the row first, the new cause is never lost.
+    expect($results[0]['ok'] ?? $results[0])->toBe(1)->and($results[1])->toHaveKey('ok')
+        ->and((bool) DB::table('appointments')->where('id', $id)->value('needs_rescheduling'))->toBeTrue()
+        ->and(open_tasks($id))->toBe(1);
+});
+
+it('ends moved and unflagged when a move or a proposal acceptance races the undo', function (string $way) {
+    if ($way === 'move') {
+        [$id, $hold] = confirmed_with_new_hold($this);
+        $move = fn () => app(AppointmentRescheduling::class)->reschedule($id, $hold, User::findOrFail($this->userA->id))->status;
+    } else {
+        [$id, $proposal] = proposed_move($this);
+        $move = fn () => app(RescheduleProposals::class)->accept($id, $proposal, User::findOrFail($this->userA->id))->status;
+    }
+    flag_with_task($id);
+
+    $results = wi_race([$move, fn () => app(UndoneChanges::class)->clearFor($this->doctor->id)]);
+
+    expect($results[0])->toHaveKey('ok')->and($results[1])->toHaveKey('ok')
+        ->and((int) DB::table('appointments')->where('id', $id)->value('reschedule_count'))->toBe(1)
+        ->and((bool) DB::table('appointments')->where('id', $id)->value('needs_rescheduling'))->toBeFalse()
+        ->and(open_tasks($id))->toBe(0)
+        ->and(DB::table('audit_logs')->where('action', 'appointments.rescheduling_flag_cleared')->count())->toBe($results[1]['ok']);
+})->with(['move', 'proposal']);
 
 /** A free CONFIRMED booking on the first Monday time, a proposal for the third one, and the clinic member who made it. */
 function proposed_move(object $test): array

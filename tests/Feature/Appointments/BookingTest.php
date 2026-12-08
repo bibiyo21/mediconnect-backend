@@ -4,10 +4,14 @@ use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Jobs\ExpireRescheduleProposals;
 use App\Modules\Appointments\Services\AppointmentStateMachine;
 use App\Modules\Appointments\Services\RescheduleProposals;
+use App\Modules\Appointments\Services\UndoneChanges;
 use App\Modules\Patients\Models\Dependent;
+use App\Modules\Presence\Contracts\CheckOutAbsence;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Scheduling\Services\AvailabilityProjector;
 use App\Modules\Scheduling\Services\SlotHolds;
 use App\Modules\Users\Models\User;
+use App\Shared\Services\Outbox;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Support\Facades\DB;
@@ -492,7 +496,7 @@ it('gives a moved flagged appointment the normal rules at its new time', functio
     'cancelled too late' => ['2027-03-15 08:00:00', 'NONE'],
 ]);
 
-it('gives the flagged refund right to a guardian and to a cancel staff record for the patient, but not after the start', function () {
+it('gives the flagged refund right to a cancel staff record for the patient, but not after the start', function () {
     $recorded = paid_booking($this->headers, $this->slots[0]);
     $late = paid_booking($this->headers, $this->slots[2]);
     DB::table('appointments')->whereIn('id', [$recorded, $late])->update(['needs_rescheduling' => true]);
@@ -959,3 +963,263 @@ it('refuses acceptance once the proposer lost standing, and gives the time back'
         ->and(slot_status($this->slots[2]))->toBe('OPEN')
         ->and(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(0);
 })->with(['membership', 'account', 'assignment']);
+
+/*
+ * D-22a, owner 2026-12-09: undoing the change that flagged an appointment clears the flag. Real provider actions, no direct flag writes.
+ */
+
+/** A paid CONFIRMED booking on Monday 09:00, with the clock moved past its free-cancel window. */
+function late_booking(object $test, string $at = '2027-03-08 08:00'): string
+{
+    $id = paid_booking($test->headers, $test->slots[0]);
+    $test->travelTo(CarbonImmutable::parse($at, 'Asia/Manila'));
+
+    return $id;
+}
+
+/** One doctor sign-in per test: a new one for every action trips the login limit. */
+function doctor_now(object $test): array
+{
+    return $test->doctorNow ??= session_for(User::findOrFail($test->doctor->user_id));
+}
+
+function block_monday(object $test, string $type = 'SICK_LEAVE'): string
+{
+    app('auth')->forgetGuards();
+
+    return $test->postJson('/api/v1/schedule-exceptions', ['exception_type' => $type, 'starts_at' => $test->monday.'T08:30:00+08:00', 'ends_at' => $test->monday.'T17:00:00+08:00'],
+        doctor_now($test))->assertCreated()->json('data.id');
+}
+
+function unblock(object $test, string $exceptionId): void
+{
+    app('auth')->forgetGuards();
+    $test->deleteJson("/api/v1/schedule-exceptions/{$exceptionId}", [], doctor_now($test))->assertSuccessful();
+}
+
+function doctor_presence(object $test, string $action): void
+{
+    app('auth')->forgetGuards();
+    $body = $action === 'check-in' ? ['clinic_location_id' => $test->locationId] : ['reason' => 'EMERGENCY', 'walkin_disposition' => 'HOLD_FOR_REASSIGNMENT'];
+    $test->postJson("/api/v1/presence/{$action}", $body, doctor_now($test))->assertSuccessful();
+}
+
+function flag_of(string $id): bool
+{
+    return (bool) DB::table('appointments')->where('id', $id)->value('needs_rescheduling');
+}
+
+function stands_notices(): int
+{
+    return DB::table('notifications')->where('type', 'appointments.original_time_stands')->count();
+}
+
+it('gives a FULL late cancel after a real provider change', function (string $change) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 08:00', 'Asia/Manila'));
+    if ($change === 'check-out') {
+        doctor_presence($this, 'check-in');
+        doctor_presence($this, 'check-out');
+    } else {
+        block_monday($this);
+    }
+    expect(flag_of($id))->toBeTrue();
+
+    act(session_for($this->patient), $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+})->with(['check-out', 'exception']);
+
+it('ends the right once the blocking exception is cancelled', function () {
+    $id = late_booking($this);
+    $exception = block_monday($this);
+    expect(flag_of($id))->toBeTrue();
+
+    unblock($this, $exception);
+
+    $task = DB::table('rescheduling_tasks')->where('appointment_id', $id)->sole();
+    expect(flag_of($id))->toBeFalse()
+        ->and([$task->status, $task->resolution])->toBe(['RESOLVED', 'CHANGE_UNDONE'])
+        ->and(stands_notices())->toBe(1)
+        ->and(DB::table('audit_logs')->where('action', 'appointments.rescheduling_flag_cleared')->where('subject_id', $id)->count())->toBe(1)
+        ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CONFIRMED');
+    act(session_for($this->patient), $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+});
+
+it('keeps the flag while any other cause remains', function () {
+    $id = late_booking($this);
+    doctor_presence($this, 'check-in');
+    $first = block_monday($this);
+    $second = block_monday($this, 'EMERGENCY_LEAVE');
+
+    unblock($this, $first);
+    expect(flag_of($id))->toBeTrue();
+    doctor_presence($this, 'check-out');
+    unblock($this, $second);
+    expect(flag_of($id))->toBeTrue()->and(stands_notices())->toBe(0);
+
+    doctor_presence($this, 'check-in');
+    expect(flag_of($id))->toBeFalse()->and(stands_notices())->toBe(1);
+});
+
+it('does not clear on a check-in while a blocking exception stands', function () {
+    $id = late_booking($this);
+    doctor_presence($this, 'check-in');
+    doctor_presence($this, 'check-out');
+    $exception = block_monday($this);
+
+    doctor_presence($this, 'check-in');
+    expect(flag_of($id))->toBeTrue();
+
+    unblock($this, $exception);
+    expect(flag_of($id))->toBeFalse();
+});
+
+it('clears after check-out then check-in, and flags again on the next check-out', function () {
+    $id = late_booking($this);
+    doctor_presence($this, 'check-in');
+    doctor_presence($this, 'check-out');
+    // A rebuild is not a return: the doctor is still away.
+    app(AvailabilityProjector::class)->refresh($this->doctor->id);
+    app(UndoneChanges::class)->clearFor($this->doctor->id);
+    expect(flag_of($id))->toBeTrue();
+
+    $this->travel(5)->minutes();
+    doctor_presence($this, 'check-in');
+    expect(flag_of($id))->toBeFalse()->and(DB::table('rescheduling_tasks')->where('appointment_id', $id)->where('status', '<>', 'RESOLVED')->count())->toBe(0);
+
+    $this->travel(5)->minutes();
+    doctor_presence($this, 'check-out');
+    expect(flag_of($id))->toBeTrue()->and(DB::table('rescheduling_tasks')->where('appointment_id', $id)->where('status', 'OPEN')->count())->toBe(1);
+});
+
+it('keeps the right when the undo comes after the start, and says nothing about a cancelled booking', function () {
+    $started = late_booking($this);
+    $exception = block_monday($this);
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 09:00', 'Asia/Manila'));
+    $this->doctorNow = null; // the token from before the jump has expired
+    unblock($this, $exception);
+    expect(flag_of($started))->toBeTrue()->and(stands_notices())->toBe(0);
+
+    DB::table('appointments')->where('id', $started)->update(['status' => 'CANCELLED']);
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 07:00', 'Asia/Manila'));
+    expect(app(UndoneChanges::class)->clearFor($this->doctor->id))->toBe(0);
+});
+
+it('clears when a removed schedule time is restored, and not before', function () {
+    $id = late_booking($this, '2027-03-05 10:00');
+    DB::table('doctor_schedule_shifts')->where('doctor_service_mode_id', $this->paidMode)->update(['starts_at_local' => '10:00']);
+    app(AvailabilityProjector::class)->refresh($this->doctor->id);
+    expect(flag_of($id))->toBeTrue();
+
+    DB::table('doctor_schedule_shifts')->where('doctor_service_mode_id', $this->paidMode)->update(['starts_at_local' => '09:00']);
+    app(AvailabilityProjector::class)->refresh($this->doctor->id);
+    app(Outbox::class)->relay();
+
+    expect(flag_of($id))->toBeFalse()->and(DB::table('doctor_availability_slots')->where('id', $this->slots[0])->value('status'))->toBe('BOOKED');
+});
+
+it('gives a guardian the flagged refund right for a dependant after the window (D-22a)', function () {
+    app('auth')->forgetGuards();
+    $childId = $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Lia', 'last_name' => 'Santos', 'date_of_birth' => '2020-01-01', 'sex' => 'FEMALE', 'relationship' => 'CHILD',
+        'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], keyed($this->headers))->assertCreated()->json('data.id');
+    $id = book($this->headers, take_hold($this->headers, $this->slots[0], ['patient_profile_id' => $childId]))->assertCreated()->json('data.id');
+    DB::table('appointments')->where('id', $id)->update(['status' => 'CONFIRMED']);
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 08:00', 'Asia/Manila'));
+    block_monday($this);
+
+    act(session_for($this->patient), $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+});
+
+it('keeps a flag that no known writer\'s open task accounts for', function (bool $resolvedTask) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    if ($resolvedTask) {
+        DB::table('rescheduling_tasks')->insert(['id' => (string) Str::uuid7(), 'appointment_id' => $id, 'reason' => 'SCHEDULE_CHANGE', 'status' => 'RESOLVED', 'resolved_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+    }
+
+    expect(app(UndoneChanges::class)->clearFor($this->doctor->id))->toBe(0)->and(flag_of($id))->toBeTrue()->and(stands_notices())->toBe(0);
+})->with(['no task' => false, 'only a resolved task' => true]);
+
+it('keeps the flag when the exception is undone but the time still cannot be offered', function (?string $table, array $change) {
+    $id = late_booking($this);
+    $exception = block_monday($this);
+    DB::table('doctor_schedule_exceptions')->where('id', $exception)->update(['status' => 'CANCELLED', 'cancelled_by' => $this->doctor->user_id, 'cancelled_at' => now()]);
+    if ($table !== null) {
+        DB::table($table)->update($change);
+    }
+
+    app(UndoneChanges::class)->clearFor($this->doctor->id);
+
+    expect(flag_of($id))->toBe($table !== null);
+})->with([
+    'control: nothing else changed' => [null, []],
+    'doctor no longer active' => ['doctor_profiles', ['onboarding_status' => 'VERIFIED']],
+    'assignment ended' => ['doctor_clinic_assignments', ['status' => 'ENDED', 'effective_until' => '2027-03-05']],
+    'location closed' => ['clinic_locations', ['status' => 'INACTIVE']],
+    'service ended' => ['doctor_services', ['status' => 'ENDED', 'effective_until' => '2027-03-05']],
+]);
+
+it('clears an online appointment once the doctor-wide exception is cancelled', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    // Booking is in-person only so far: the booked row and its schedule are turned into online ones.
+    DB::table('doctor_services')->where('id', DB::table('doctor_service_modes')->where('id', $this->paidMode)->value('doctor_service_id'))->update(['consultation_type' => 'ONLINE', 'clinic_location_id' => null]);
+    DB::table('doctor_service_modes')->where('id', $this->paidMode)->update(['consultation_type' => 'ONLINE', 'clinic_location_id' => null]);
+    DB::table('doctor_schedule_shifts')->where('doctor_service_mode_id', $this->paidMode)->update(['clinic_location_id' => null]);
+    DB::table('appointments')->where('id', $id)->update(['consultation_type' => 'ONLINE', 'clinic_location_id' => null]);
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 08:00', 'Asia/Manila'));
+    $exception = block_monday($this);
+    expect(flag_of($id))->toBeTrue();
+
+    unblock($this, $exception);
+
+    expect(flag_of($id))->toBeFalse();
+});
+
+it('ignores a blocking exception at another location', function () {
+    $id = late_booking($this);
+    $exception = block_monday($this);
+    [, $elsewhere] = clinic_with_manager();
+    DB::table('doctor_schedule_exceptions')->insert(['id' => (string) Str::uuid7(), 'doctor_profile_id' => $this->doctor->id, 'clinic_location_id' => $elsewhere, 'exception_type' => 'SICK_LEAVE', 'effect' => 'BLOCK', 'priority' => 2,
+        'starts_at' => $this->monday.' 00:00:00+08', 'ends_at' => $this->monday.' 23:59:00+08', 'requested_by' => $this->doctor->user_id, 'status' => 'ACTIVE']);
+
+    unblock($this, $exception);
+
+    expect(flag_of($id))->toBeFalse();
+});
+
+it('does not count a check-in at a different location as a return', function () {
+    [$clinicId, $elsewhere, $manager] = clinic_with_manager();
+    $this->putJson("/api/v1/clinics/{$clinicId}/locations/{$elsewhere}/operating-hours", ['hours' => [['day_of_week' => 1, 'opens_at' => '08:00', 'closes_at' => '17:00']]], $manager)->assertOk();
+    app('auth')->forgetGuards();
+    assign($clinicId, $elsewhere, $manager, doctor_now($this));
+    app('auth')->forgetGuards();
+    $service = $this->postJson('/api/v1/doctors/me/services', in_person($elsewhere, 0, 'Branch visit'), doctor_now($this))->assertCreated()->json('data.id');
+    $this->putJson("/api/v1/doctors/me/services/{$service}/mode", ['service_mode' => 'APPOINTMENT'], doctor_now($this))->assertOk();
+    $id = late_booking($this);
+    $this->doctorNow = null; // the token from before the jump has expired
+    doctor_presence($this, 'check-in');
+    doctor_presence($this, 'check-out');
+
+    $this->travel(5)->minutes();
+    app('auth')->forgetGuards();
+    $this->postJson('/api/v1/presence/check-in', ['clinic_location_id' => $elsewhere], doctor_now($this))->assertSuccessful();
+    app(UndoneChanges::class)->clearFor($this->doctor->id);
+
+    expect(flag_of($id))->toBeTrue()->and(stands_notices())->toBe(0);
+});
+
+it('still counts the doctor as away for a time that crosses or ends at midnight', function (string $checkOutAt) {
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 09:00', 'Asia/Manila'));
+    doctor_presence($this, 'check-in');
+    $this->travelTo(CarbonImmutable::parse($checkOutAt, 'Asia/Manila'));
+    $this->doctorNow = null; // the token from before the jump has expired
+    doctor_presence($this, 'check-out');
+    $away = fn (string $from, string $to) => app(CheckOutAbsence::class)->stillAway($this->doctor->id, $this->locationId,
+        CarbonImmutable::parse($from, 'Asia/Manila')->utc(), CarbonImmutable::parse($to, 'Asia/Manila')->utc(), 'Asia/Manila');
+
+    expect($away('2027-03-08 23:40', '2027-03-09 00:10'))->toBeTrue()
+        ->and($away('2027-03-09 09:00', '2027-03-09 09:20'))->toBe($checkOutAt > '2027-03-09') // only a check-out on that day reaches it
+        ->and($away('2027-03-08 09:00', '2027-03-08 09:20'))->toBeFalse(); // over before the check-out
+    if ($checkOutAt < '2027-03-09') {
+        expect($away('2027-03-08 23:40', '2027-03-09 00:00'))->toBeTrue();
+    }
+})->with(['the evening before' => '2027-03-08 20:00', 'just after midnight' => '2027-03-09 00:05']);

@@ -5,12 +5,16 @@ namespace App\Modules\Appointments\Providers;
 use App\Modules\Appointments\Contracts\CheckOutAppointments;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\Contracts\UnpaidAppointments;
+use App\Modules\Appointments\Jobs\ClearUndoneReschedulingFlags;
 use App\Modules\Appointments\Services\CheckOutAppointmentsService;
 use App\Modules\Appointments\Services\PayableAppointmentsService;
 use App\Modules\Appointments\Services\UnpaidAppointmentsService;
+use App\Modules\Presence\Events\PresenceChanged;
+use App\Modules\Scheduling\Events\AvailabilityUpdated;
 use App\Shared\Services\Fingerprint;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
@@ -30,6 +34,10 @@ final class AppointmentsServiceProvider extends ServiceProvider
         $who = fn (Request $request): string => (string) ($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()));
         RateLimiter::for('appointment-write', fn (Request $request) => Limit::perMinute((int) config('appointments.limits.write_per_minute'))->by('appointment-write:'.$who($request)));
         RateLimiter::for('appointment-read', fn (Request $request) => Limit::perMinute((int) config('appointments.limits.read_per_minute'))->by('appointment-read:'.$who($request)));
+
+        // D-22a: an undone schedule change shows as a rebuilt availability, an undone check-out as a presence change.
+        Event::listen(AvailabilityUpdated::class, fn (AvailabilityUpdated $e) => ClearUndoneReschedulingFlags::dispatch($e->id)->afterCommit());
+        Event::listen(PresenceChanged::class, fn (PresenceChanged $e) => ClearUndoneReschedulingFlags::dispatch($e->doctorProfileId)->afterCommit());
 
         Route::middleware('api')->prefix('api/v1')->group(__DIR__.'/../Routes/api.php');
     }

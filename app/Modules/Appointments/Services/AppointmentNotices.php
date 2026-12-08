@@ -60,6 +60,12 @@ final class AppointmentNotices
         $this->patients($appointment, 'appointments.reschedule_expired', 'Proposed time expired', 'A proposed new time has expired. Your appointment has not changed.');
     }
 
+    public function originalTimeStands(Appointment $appointment): void
+    {
+        $this->patients($appointment, 'appointments.original_time_stands', 'Appointment time unchanged',
+            'Your appointment keeps its original time. It no longer needs a new one.');
+    }
+
     private function patients(Appointment $appointment, string $type, string $title, string $body): void
     {
         foreach ($this->access->patientUserIds($appointment->patient_profile_id) as $userId) {
