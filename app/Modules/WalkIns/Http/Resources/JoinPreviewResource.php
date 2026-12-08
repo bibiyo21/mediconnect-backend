@@ -36,7 +36,7 @@ final class JoinPreviewResource extends JsonResource
             'accepts_remote_registration' => (bool) $p['accepts_remote_registration'],
             /** @var string|null Why not: doctor_not_active, location_not_active, remote_registration_off, mobile_not_verified, queue_not_started, doctor_unavailable, doctor_checked_out, paused, closed, cutoff_passed, clinic_closed_today or no_walkin_hours_today. */
             'remote_refusal_reason_code' => $p['remote_refusal_reason_code'],
-            /** The listed fee in minor units. Nothing is charged here. */
+            /** @var array{amount: int, currency: string} The listed fee in minor units. Nothing is charged here. */
             'fee' => $p['fee'],
             /** @var array{min_minutes: int|null, max_minutes: int|null, is_estimate: true, may_not_be_served_today: bool|null, wait_status: string}|null Present only when the app can register you now. No place in line: that would count the queue. */
             'estimate' => $p['estimate'],

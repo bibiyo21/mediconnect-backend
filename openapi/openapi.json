@@ -18222,8 +18222,20 @@
                         "description": "Why not: doctor_not_active, location_not_active, remote_registration_off, mobile_not_verified, queue_not_started, doctor_unavailable, doctor_checked_out, paused, closed, cutoff_passed, clinic_closed_today or no_walkin_hours_today."
                     },
                     "fee": {
-                        "type": "string",
-                        "description": "The listed fee in minor units. Nothing is charged here."
+                        "type": "object",
+                        "description": "The listed fee in minor units. Nothing is charged here.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
                     },
                     "estimate": {
                         "type": [
