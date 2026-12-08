@@ -42,7 +42,7 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             ->each(function ($id) {
                 ProcessPaymentWebhook::dispatch((string) $id);
             });
-        DB::table('refunds')->whereIn('reason_code', Refund::SYSTEM_REASONS)->whereIn('status', ['APPROVED', 'PROCESSING'])
+        Refund::query()->sendable()->whereIn('status', ['APPROVED', 'PROCESSING'])
             ->whereNull('needs_review_at')->where('updated_at', '<=', $before)
             ->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
             ->each(function ($id) {

@@ -2,6 +2,7 @@
 
 namespace App\Shared\Http\Middleware;
 
+use App\Shared\Contracts\CallerAuthority;
 use App\Shared\Enums\ErrorCode;
 use App\Shared\Http\ApiResponse;
 use App\Shared\Services\Fingerprint;
@@ -26,6 +27,9 @@ use Throwable;
  * - A key left IN_PROGRESS by a crashed request is taken over by a retry after
  *   ABANDONED_AFTER_MINUTES, instead of blocking the key for 48 hours.
  *
+ * A stored response is replayed only while the caller's authority is unchanged (security.md L-2); otherwise 403 IDEMPOTENCY_AUTHORITY_CHANGED: the first request may have succeeded. Route middleware
+ * (sign-in, permission, step-up) runs again before this one.
+ *
  * Keys are scoped to the signed-in user (or the client IP), so one user can
  * never replay another user's response. Stored bodies are encrypted. Do not
  * use this on endpoints whose responses carry credentials (login, refresh).
@@ -37,6 +41,8 @@ final class EnsureIdempotency
     private const HOURS = 48;
 
     public const ABANDONED_AFTER_MINUTES = 5;
+
+    public function __construct(private readonly CallerAuthority $authority) {}
 
     public function handle(Request $request, Closure $next): Response
     {
@@ -68,7 +74,7 @@ final class EnsureIdempotency
                 'status' => 'IN_PROGRESS', 'expires_at' => now()->addHours(self::HOURS), 'created_at' => now(), 'updated_at' => now(),
             ]));
         } catch (UniqueConstraintViolationException) {
-            $existing = $this->existing($scope, $route, $key, $hash);
+            $existing = $this->existing($scope, $route, $key, $hash, $user === null ? null : (string) $user->getAuthIdentifier());
 
             if ($existing instanceof Response) {
                 return $existing;
@@ -94,6 +100,8 @@ final class EnsureIdempotency
 
         DB::table('idempotency_keys')->where('id', $id)->update([
             'status' => 'COMPLETED',
+            // Taken after the request, so what the request itself granted is part of it.
+            'authority_hash' => $user === null ? null : $this->authority->stamp((string) $user->getAuthIdentifier()),
             'response_status' => $response->getStatusCode(),
             'response_body_encrypted' => Crypt::encryptString((string) $response->getContent()),
             'updated_at' => now(),
@@ -113,7 +121,7 @@ final class EnsureIdempotency
     }
 
     /** @return Response|string a response to return, or the id of an abandoned key now owned by this request */
-    private function existing(string $scope, string $route, string $key, string $hash): Response|string
+    private function existing(string $scope, string $route, string $key, string $hash, ?string $userId): Response|string
     {
         $row = DB::table('idempotency_keys')->where(compact('scope', 'route', 'key'))->first();
 
@@ -134,6 +142,10 @@ final class EnsureIdempotency
                 ->update(['updated_at' => now()]);
 
             return $tookOver === 1 ? (string) $row->id : ApiResponse::error(ErrorCode::IdempotencyInProgress);
+        }
+
+        if ($userId !== null && ! hash_equals((string) $row->authority_hash, $this->authority->stamp($userId))) {
+            return ApiResponse::error(ErrorCode::IdempotencyAuthorityChanged);
         }
 
         $body = Crypt::decryptString((string) $row->response_body_encrypted);

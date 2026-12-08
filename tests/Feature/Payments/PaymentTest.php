@@ -1,12 +1,15 @@
 <?php
 
+use App\Modules\Appointments\Contracts\CancellationRefunds;
 use App\Modules\Patients\Models\Dependent;
+use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
 use App\Modules\Payments\DTOs\GatewayCheckout;
 use App\Modules\Payments\DTOs\GatewayEvent;
 use App\Modules\Payments\DTOs\GatewayPayment;
 use App\Modules\Payments\DTOs\GatewayRefund;
 use App\Modules\Payments\DTOs\PaymentOrder;
+use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentsUnavailable;
 use App\Modules\Payments\Gateways\DisabledPaymentGateway;
@@ -14,8 +17,11 @@ use App\Modules\Payments\Gateways\FakePaymentGateway;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
 use App\Modules\Payments\Jobs\ProcessRefund;
 use App\Modules\Payments\Jobs\ReconcilePayments;
+use App\Modules\Payments\Services\PaymentSettlement;
+use App\Modules\Payments\Services\SystemRefunds;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Services\SlotHolds;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Database\QueryException;
@@ -686,4 +692,327 @@ it('offers pay to an authorized guardian, not to a revoked one', function () {
     Dependent::query()->where('dependent_patient_profile_id', $child)->update(['authorization_status' => 'REVOKED', 'revoked_at' => now()]);
     pay_read($this->headers, "appointments/{$id}")->assertNotFound();
     pay($this->headers, $id)->assertNotFound();
+});
+
+/*
+ * Cancellation refunds (owner 2026-12-09): the cancel opens one REQUESTED refund, only a person with refunds.approve who is not part of it
+ * decides, and money moves only after approval.
+ */
+
+/** @return array{appointment: string, payment: string, refund: string|null} a paid booking, then cancelled */
+function paid_then_cancelled(array $headers, string $slotId, ?array $canceller = null, string $reason = 'OTHER'): array
+{
+    $booking = pay_booking($headers, $slotId);
+    $payment = pay($headers, $booking['appointment'])->assertCreated()->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid, 'evt_'.$payment)->assertOk();
+    cancel_it($canceller ?? $headers, $booking['appointment'], $reason)->assertOk();
+
+    return ['appointment' => $booking['appointment'], 'payment' => $payment, 'refund' => DB::table('refunds')->where('payment_id', $payment)->value('id')];
+}
+
+function cancel_it(array $headers, string $appointmentId, string $reason = 'OTHER', ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/appointments/{$appointmentId}/cancel", ['reason' => $reason], [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+function decide(array $headers, string $refundId, string $decision = 'approve', ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/admin/refunds/{$refundId}/{$decision}", ['reason' => 'Checked the cancellation'], [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+function refund_row(string $id): stdClass
+{
+    return DB::table('refunds')->where('id', $id)->first();
+}
+
+it('opens one refund request when a cancel records a full entitlement, and moves no money', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $payment = pay($this->headers, $booking['appointment'])->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid)->assertOk();
+    $key = (string) Str::uuid7();
+
+    cancel_it($this->headers, $booking['appointment'], key: $key)->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+    cancel_it($this->headers, $booking['appointment'], key: $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+    cancel_it($this->headers, $booking['appointment'])->assertStatus(409);
+    app(ReconcilePayments::class)->handle();
+
+    $refund = DB::table('refunds')->sole();
+    expect($refund)->status->toBe('REQUESTED')->reason_code->toBe('PATIENT_CANCELLATION')->amount->toBe(65000)->requested_by->toBe($this->patient->id)->approved_by->toBeNull()
+        ->and(fake_gateway()->refundsOf(provider_id($payment)))->toBe([])
+        ->and(ledger_lines())->toHaveCount(2)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.requested')->value('actor_user_id'))->toBe($this->patient->id);
+    pay_read($this->headers, "payments/{$payment}")->assertOk()->assertJsonPath('data.refund.status', 'REQUESTED');
+});
+
+it('records a clinic cancel as a doctor cancellation', function () {
+    paid_then_cancelled($this->headers, $this->slots[0], $this->managerHeaders, 'DOCTOR_UNAVAILABLE');
+
+    expect(DB::table('refunds')->value('reason_code'))->toBe('DOCTOR_CANCELLATION');
+});
+
+it('asks for nothing when the policy gives nothing, gives a partial amount no rule defines, or nothing was paid', function () {
+    $unpaid = pay_booking($this->headers, $this->slots[0]);
+    cancel_it($this->headers, $unpaid['appointment'])->assertOk();
+
+    $partial = pay_booking($this->headers, $this->slots[1]);
+    gateway_says(pay($this->headers, $partial['appointment'])->json('data.id'), PaymentStatus::Paid, 'evt_p')->assertOk();
+    DB::table('appointments')->where('id', $partial['appointment'])->update(['policy_snapshot' => DB::raw("jsonb_set(policy_snapshot, '{doctor_cancel_refund_percent}', '50')")]);
+    cancel_it($this->managerHeaders, $partial['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
+
+    $late = pay_booking($this->headers, $this->slots[2]);
+    gateway_says(pay($this->headers, $late['appointment'])->json('data.id'), PaymentStatus::Paid, 'evt_l')->assertOk();
+    $this->travelTo(CarbonImmutable::parse('2027-03-07 12:00', 'Asia/Manila'));
+    $this->headers = session_for($this->patient);
+    cancel_it($this->headers, $late['appointment'])->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+
+    expect(DB::table('refunds')->count())->toBe(0)->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->count())->toBe(1);
+});
+
+it('sends an approved refund once, with the doctor share released and the books balanced', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    [$finance, $staff] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('meta.total', 1)
+        ->assertJsonPath('data.0.id', $case['refund'])->assertJsonPath('data.0.appointment_id', $case['appointment'])->assertJsonPath('data.0.can_decide', true)
+        ->assertJsonPath('data.0.amount.amount', 65000)->assertJsonPath('data.0.cancellation', ['cancelled_by' => 'PATIENT', 'reason' => 'OTHER',
+            'cancelled_at' => CarbonImmutable::parse(DB::table('appointment_status_history')->where('appointment_id', $case['appointment'])->where('to_status', 'CANCELLED')->value('occurred_at'))->utc()->toIso8601ZuluString(),
+            'starts_at' => '2027-03-08T01:00:00Z', 'timezone' => 'Asia/Manila', 'refund_eligibility' => 'FULL']);
+    $key = (string) Str::uuid7();
+
+    decide($staff, $case['refund'], key: $key)->assertOk()->assertJsonPath('data.approved_by', $finance->id);
+    decide($staff, $case['refund'], key: $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+    decide($staff, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'already_decided');
+    decide($staff, $case['refund'], 'reject')->assertStatus(409);
+    (new ProcessRefund($case['refund']))->handle(app(SystemRefunds::class));
+    app(ReconcilePayments::class)->handle();
+
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->decision_note->toBe('Checked the cancellation')
+        ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([65000])
+        ->and(DB::table('payments')->where('id', $case['payment'])->value('status'))->toBe('REFUNDED')
+        ->and(ledger_lines())->toBe([
+            'PAYMENT_CAPTURE GATEWAY_CLEARING D 65000', 'PAYMENT_CAPTURE DOCTOR_PAYABLE C 65000',
+            'ADJUSTMENT DOCTOR_PAYABLE D 65000', 'ADJUSTMENT REFUND_PAYABLE C 65000',
+            'REFUND REFUND_PAYABLE D 65000', 'REFUND GATEWAY_CLEARING C 65000',
+        ])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.approved')->value('actor_user_id'))->toBe($finance->id)
+        ->and((bool) DB::table('admin_activity_logs')->where('target_type', 'refund')->where('status_code', 200)->value('step_up_verified'))->toBeTrue()
+        ->and(DB::table('notifications')->whereIn('type', ['payments.refund_approved', 'payments.refunded'])->count())->toBe(2);
+    pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.refund.status', 'SUCCEEDED')->assertJsonMissingPath('data.refund.decision_note');
+});
+
+it('keeps a rejected refund rejected: no money, no second request', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    decide($staff, $case['refund'], 'reject')->assertOk()->assertJsonPath('data.status', 'REJECTED')->assertJsonPath('data.can_decide', false);
+    decide($staff, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'already_decided');
+    app(ReconcilePayments::class)->handle();
+
+    expect(app(CancellationRefunds::class)->openMissing())->toBe(0)
+        ->and(DB::table('refunds')->count())->toBe(1)
+        ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([])
+        ->and(ledger_lines())->toHaveCount(2)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.rejected')->count())->toBe(1)
+        ->and(DB::table('notifications')->where('type', 'payments.refund_rejected')->count())->toBe(1);
+    pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.refund.status', 'REJECTED');
+});
+
+it('lets only a holder of refunds.approve with a fresh step-up decide, with a key and a reason', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    foreach ([$this->headers, $this->doctorHeaders, $this->managerHeaders, admin_session(Role::Admin)[1], admin_session(Role::SupportAgent)[1]] as $headers) {
+        app('auth')->forgetGuards();
+        $this->getJson('/api/v1/admin/refunds', $headers)->assertForbidden();
+        decide($headers, $case['refund'])->assertForbidden();
+        decide($headers, $case['refund'], 'reject')->assertForbidden();
+    }
+    decide(admin_session(Role::FinanceOfficer, stepUp: false)[1], $case['refund'])->assertStatus(401)->assertJsonPath('code', 'STEP_UP_REQUIRED');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/admin/refunds/{$case['refund']}/approve", ['reason' => 'Checked the cancellation'], $staff)->assertStatus(400);
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/admin/refunds/{$case['refund']}/approve", [], [...$staff, 'Idempotency-Key' => (string) Str::uuid7()])->assertStatus(422);
+    decide($staff, (string) Str::uuid7())->assertNotFound();
+
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
+});
+
+it('refuses the requester and the payer as approver, in the service and in PostgreSQL', function (string $column) {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    [$finance, $staff] = admin_session(Role::FinanceOfficer);
+    $column === 'requested_by'
+        ? DB::table('refunds')->where('id', $case['refund'])->update(['requested_by' => $finance->id])
+        : DB::table('payments')->where('id', $case['payment'])->update(['payer_user_id' => $finance->id]);
+
+    decide($staff, $case['refund'])->assertForbidden();
+    decide($staff, $case['refund'], 'reject')->assertForbidden();
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('data.0.can_decide', false);
+    $requester = refund_row($case['refund'])->requested_by;
+    foreach ([['status' => 'APPROVED', 'approved_by' => $requester, 'approved_at' => now()], ['status' => 'PROCESSING']] as $bad) {
+        expect(fn () => DB::transaction(fn () => DB::table('refunds')->where('id', $case['refund'])->update($bad)))->toThrow(QueryException::class);
+    }
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED')->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
+})->with(['requested_by', 'payer']);
+
+it('retries an approved refund after the gateway does not answer, and does not count the wait for approval as overdue', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    $this->travel(4)->days();
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    Queue::fake();
+    decide($staff, $case['refund'])->assertOk()->assertJsonPath('data.status', 'APPROVED');
+    Queue::assertPushed(ProcessRefund::class);
+
+    $real = fake_gateway();
+    $down = Mockery::mock(PaymentGatewayInterface::class);
+    $down->shouldReceive('key')->andReturn('fake');
+    $down->shouldReceive('refundStatus')->andThrow(new PaymentsUnavailable);
+    app()->instance(PaymentGatewayInterface::class, $down);
+    expect(fn () => app(SystemRefunds::class)->send($case['refund']))->toThrow(PaymentsUnavailable::class);
+    expect(refund_row($case['refund']))->status->toBe('PROCESSING')->needs_review_at->toBeNull();
+
+    app()->instance(PaymentGatewayInterface::class, $real);
+    app(SystemRefunds::class)->send($case['refund']);
+
+    expect(refund_row($case['refund'])->status)->toBe('SUCCEEDED')->and($real->refundsOf(provider_id($case['payment'])))->toBe([65000])->and(ledger_lines())->toHaveCount(6);
+});
+
+it('keeps an approved refund the gateway refuses FAILED and flagged, with no posting', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    fake_gateway()->settleRefunds(provider_id($case['payment']), 'FAILED');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    decide($staff, $case['refund'])->assertOk()->assertJsonPath('data.status', 'FAILED');
+
+    expect(refund_row($case['refund'])->needs_review_at)->not->toBeNull()->and(ledger_lines())->toHaveCount(2)
+        ->and(DB::table('payments')->where('id', $case['payment'])->value('status'))->toBe('PAID')
+        ->and(DB::table('notifications')->where('type', 'payments.refund_failed')->count())->toBe(1);
+});
+
+it('approves nothing while no gateway can send it', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    app()->instance(PaymentGatewayInterface::class, new DisabledPaymentGateway);
+
+    decide($staff, $case['refund'])->assertStatus(503);
+
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
+});
+
+it('leaves an extra payment manual, also one captured after the booking money was refunded', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $first = pay($this->headers, $booking['appointment'])->json('data.id');
+    DB::table('payments')->where('id', $first)->update(['status' => 'EXPIRED']);
+    $second = pay($this->headers, $booking['appointment'])->json('data.id');
+    gateway_says($second, PaymentStatus::Paid, 'evt_second')->assertOk();
+    cancel_it($this->headers, $booking['appointment'])->assertOk();
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    decide($staff, (string) DB::table('refunds')->value('id'))->assertOk()->assertJsonPath('data.status', 'SUCCEEDED');
+
+    fake_gateway()->settle(provider_id($first), PaymentStatus::Paid);
+    app(PaymentSettlement::class)->sync($first, ConfirmedVia::Reconciliation);
+
+    $extra = DB::table('refunds')->where('payment_id', $first)->sole();
+    expect($extra)->status->toBe('REQUESTED')->reason_code->toBe('SERVICE_ISSUE');
+    decide($staff, $extra->id)->assertStatus(409)->assertJsonPath('reason_code', 'manual_only');
+    decide($staff, $extra->id, 'reject')->assertStatus(409);
+    app(ReconcilePayments::class)->handle();
+    expect(fake_gateway()->refundsOf(provider_id($first)))->toBe([]);
+});
+
+it('opens requests for entitlements recorded earlier, once', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    DB::table('refunds')->delete();
+
+    expect(app(CancellationRefunds::class)->openMissing())->toBe(1)
+        ->and(app(CancellationRefunds::class)->openMissing())->toBe(0)
+        ->and(DB::table('refunds')->sole())->payment_id->toBe($case['payment'])->status->toBe('REQUESTED')->requested_by->toBe($this->patient->id);
+});
+
+it('does not replay a stored response once the caller has lost the access it was given under (L-2)', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $key = (string) Str::uuid7();
+    cancel_it($this->managerHeaders, $booking['appointment'], 'DOCTOR_UNAVAILABLE', $key)->assertOk();
+    cancel_it($this->managerHeaders, $booking['appointment'], 'DOCTOR_UNAVAILABLE', $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+
+    DB::table('clinic_members')->where('clinic_id', $this->clinicId)->update(['status' => 'REMOVED', 'removed_at' => now()]);
+
+    cancel_it($this->managerHeaders, $booking['appointment'], 'DOCTOR_UNAVAILABLE', $key)->assertForbidden()->assertJsonPath('code', 'IDEMPOTENCY_AUTHORITY_CHANGED')->assertJsonMissingPath('data.id');
+});
+
+it('does not replay an approval to someone who no longer holds the permission', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    [$finance, $staff] = admin_session(Role::FinanceOfficer);
+    $key = (string) Str::uuid7();
+    decide($staff, $case['refund'], key: $key)->assertOk();
+
+    $finance->removeRole(Role::FinanceOfficer->value);
+
+    decide($staff, $case['refund'], key: $key)->assertForbidden();
+});
+
+it('does not replay a key stored without an authority stamp', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $key = (string) Str::uuid7();
+    cancel_it($this->headers, $booking['appointment'], key: $key)->assertOk();
+    DB::table('idempotency_keys')->where('key', $key)->update(['authority_hash' => null]);
+
+    cancel_it($this->headers, $booking['appointment'], key: $key)->assertForbidden()->assertJsonPath('code', 'IDEMPOTENCY_AUTHORITY_CHANGED')->assertJsonMissingPath('data.id');
+});
+
+it('refuses the patient, a guardian, the doctor and the clinic as decider even when they hold refunds.approve', function (string $who) {
+    // The clinic cancels and someone else is recorded as payer, so only the relationship under test makes the account conflicted.
+    $case = paid_then_cancelled($this->headers, $this->slots[0], $this->managerHeaders, 'DOCTOR_UNAVAILABLE');
+    DB::table('payments')->where('id', $case['payment'])->update(['payer_user_id' => $this->doctor->user_id]);
+    DB::table('refunds')->where('id', $case['refund'])->update(['requested_by' => null]);
+    [$finance, $staff] = admin_session(Role::FinanceOfficer);
+    $patientProfile = DB::table('appointments')->where('id', $case['appointment'])->value('patient_profile_id');
+    match ($who) {
+        'patient' => [PatientProfile::query()->where('user_id', $finance->id)->delete(), DB::table('patient_profiles')->where('id', $patientProfile)->update(['user_id' => $finance->id])],
+        // A real authorization (with its consent record), re-pointed so the decider is the guardian of the appointment's patient.
+        'guardian' => [$this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Cruz', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+            'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], [...session_for($this->patient), 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated(),
+            Dependent::query()->sole()->forceFill(['guardian_patient_profile_id' => PatientProfile::factory()->create(['user_id' => $finance->id])->id, 'dependent_patient_profile_id' => $patientProfile])->save()],
+        'doctor' => [DB::table('payments')->where('id', $case['payment'])->update(['payer_user_id' => $this->patient->id]),
+            DB::table('doctor_profiles')->where('user_id', $this->doctor->user_id)->update(['user_id' => $finance->id])],
+        'clinic' => [$finance->assignRole(Role::ClinicManager->value), DB::table('clinic_members')->where('clinic_id', $this->clinicId)->update(['user_id' => $finance->id])],
+    };
+
+    decide($staff, $case['refund'])->assertForbidden();
+    decide($staff, $case['refund'], 'reject')->assertForbidden();
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('data.0.can_decide', false)->assertJsonPath('data.0.cancellation.cancelled_by', 'CLINIC');
+
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
+})->with(['patient', 'guardian', 'doctor', 'clinic']);
+
+it('refunds a capture that gave the doctor no share without an adjustment', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $payment = pay($this->headers, $booking['appointment'])->json('data.id');
+    // Captured and confirmed without a capture posting, so there is no DOCTOR_PAYABLE line to release.
+    fake_gateway()->settle(provider_id($payment), PaymentStatus::Paid);
+    DB::table('payments')->where('id', $payment)->update(['status' => 'PAID', 'paid_at' => now()]);
+    DB::table('appointments')->where('id', $booking['appointment'])->update(['status' => 'CONFIRMED']);
+    cancel_it($this->headers, $booking['appointment'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    decide($staff, (string) DB::table('refunds')->value('id'))->assertOk()->assertJsonPath('data.status', 'SUCCEEDED');
+
+    expect(ledger_lines())->toBe(['REFUND REFUND_PAYABLE D 65000', 'REFUND GATEWAY_CLEARING C 65000']);
+});
+
+it('opens a refund request for a late patient cancel after the doctor blocked the time (D-22a)', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    gateway_says(pay($this->headers, $booking['appointment'])->json('data.id'), PaymentStatus::Paid)->assertOk();
+    $this->travelTo(CarbonImmutable::parse('2027-03-07 12:00', 'Asia/Manila')); // past the free-cancel cutoff
+    app('auth')->forgetGuards();
+    $this->postJson('/api/v1/schedule-exceptions', ['exception_type' => 'SICK_LEAVE', 'starts_at' => '2027-03-08T00:00:00+08:00', 'ends_at' => '2027-03-08T23:59:00+08:00'], session_for(User::query()->findOrFail($this->doctor->user_id)))
+        ->assertCreated()->assertJsonPath('data.affected_appointments', [$booking['appointment']]);
+
+    cancel_it(session_for($this->patient), $booking['appointment'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+
+    expect(DB::table('refunds')->sole())->status->toBe('REQUESTED')->reason_code->toBe('PATIENT_CANCELLATION')->amount->toBe(65000);
 });

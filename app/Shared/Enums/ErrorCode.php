@@ -19,6 +19,7 @@ enum ErrorCode: string
     case InvalidStateTransition = 'INVALID_STATE_TRANSITION';
     case ConcurrentModification = 'CONCURRENT_MODIFICATION';
     case IdempotencyInProgress = 'IDEMPOTENCY_IN_PROGRESS';
+    case IdempotencyAuthorityChanged = 'IDEMPOTENCY_AUTHORITY_CHANGED';
     case ActiveConsultation = 'ACTIVE_CONSULTATION';
     case QueueClosed = 'QUEUE_CLOSED';
     case QueueFull = 'QUEUE_FULL';
@@ -48,7 +49,7 @@ enum ErrorCode: string
         return match ($this) {
             self::BadRequest => 400,
             self::Unauthenticated, self::MfaRequired, self::StepUpRequired => 401,
-            self::Forbidden => 403,
+            self::Forbidden, self::IdempotencyAuthorityChanged => 403,
             self::NotFound => 404,
             self::MethodNotAllowed => 405,
             self::SlotUnavailable, self::InvalidStateTransition, self::ConcurrentModification,
@@ -82,6 +83,7 @@ enum ErrorCode: string
             self::InvalidStateTransition => 'This action is not allowed in the current state.',
             self::ConcurrentModification => 'This record was changed by someone else. Reload and try again.',
             self::IdempotencyInProgress => 'An identical request is still being processed.',
+            self::IdempotencyAuthorityChanged => 'Your access changed since this request was made. Read the current state instead.',
             self::ActiveConsultation => 'End the active consultation first.',
             self::QueueClosed => 'This queue is closed.',
             self::QueueFull => 'This queue is full.',

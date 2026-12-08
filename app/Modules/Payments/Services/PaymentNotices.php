@@ -26,6 +26,21 @@ final class PaymentNotices
         $this->send($payment, 'payments.refunded', 'Refund processed', 'Your refund was processed. It can take a few days to appear.');
     }
 
+    public function refundApproved(Payment $payment): void
+    {
+        $this->send($payment, 'payments.refund_approved', 'Refund approved', 'Your refund was approved and is being sent to the payment provider. Check your booking for its status.');
+    }
+
+    public function refundRejected(Payment $payment): void
+    {
+        $this->send($payment, 'payments.refund_rejected', 'Refund not approved', 'Your refund request was not approved. Please contact support if you have questions.');
+    }
+
+    public function refundFailed(Payment $payment): void
+    {
+        $this->send($payment, 'payments.refund_failed', 'Refund not sent', 'We could not send your refund. Please contact support.');
+    }
+
     private function send(Payment $payment, string $type, string $title, string $body): void
     {
         foreach ($this->appointments->patientUserIds($payment->payable_id) as $userId) {

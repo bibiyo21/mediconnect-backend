@@ -3,10 +3,12 @@
 namespace App\Modules\Payments\Providers;
 
 use App\Modules\Appointments\Contracts\AppointmentPaymentOffer;
+use App\Modules\Appointments\Contracts\CancellationRefunds;
 use App\Modules\Payments\Console\FakeSettlePayment;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
 use App\Modules\Payments\Gateways\DisabledPaymentGateway;
 use App\Modules\Payments\Gateways\FakePaymentGateway;
+use App\Modules\Payments\Services\CancellationRefundRequests;
 use App\Modules\Payments\Services\PaymentCheckout;
 use App\Shared\Services\Fingerprint;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -21,6 +23,7 @@ final class PaymentsServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(AppointmentPaymentOffer::class, PaymentCheckout::class);
+        $this->app->bind(CancellationRefunds::class, CancellationRefundRequests::class);
 
         $this->app->bind(PaymentGatewayInterface::class, function () {
             if (config('payments.driver') !== 'fake' || ! $this->app->environment('local', 'testing')) {

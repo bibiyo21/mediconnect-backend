@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Contracts;
 
+use App\Modules\Appointments\DTOs\CancellationFacts;
 use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\PaidOutcome;
@@ -34,4 +35,13 @@ interface PayableAppointments
 
     /** @return list<string> accounts to tell about the patient's payment */
     public function patientUserIds(string $appointmentId): array;
+
+    /** Whether the user is the appointment's doctor or a member of the clinic location it is at. */
+    public function isProvider(User $user, string $appointmentId): bool;
+
+    /**
+     * @param  list<string>  $appointmentIds
+     * @return array<string, CancellationFacts> by appointment id, cancelled appointments only
+     */
+    public function cancellationFacts(array $appointmentIds): array;
 }

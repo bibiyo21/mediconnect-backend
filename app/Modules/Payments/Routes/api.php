@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Payments\Http\Controllers\AdminRefundsController;
 use App\Modules\Payments\Http\Controllers\PaymentsController;
 use App\Modules\Payments\Http\Controllers\PaymentWebhooksController;
 use Illuminate\Support\Facades\Route;
@@ -15,4 +16,12 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
     Route::post('payments', [PaymentsController::class, 'store'])->middleware(['throttle:payment-write', 'idempotent']);
     Route::get('payments/{id}', [PaymentsController::class, 'show'])->whereUuid('id')->middleware('throttle:payment-read');
     Route::get('appointments/{id}/payment', [PaymentsController::class, 'forAppointment'])->whereUuid('id')->middleware('throttle:payment-read');
+});
+
+// Maker-checker on cancellation refunds (rbac-permissions.md §7): permission and step-up run before `idempotent`, so a replay is judged again.
+Route::prefix('admin/refunds')->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:refunds.approve'])->group(function () {
+    Route::get('/', [AdminRefundsController::class, 'index'])->middleware('throttle:payment-read');
+    foreach (['approve', 'reject'] as $decision) {
+        Route::post("{refundId}/{$decision}", [AdminRefundsController::class, $decision])->whereUuid('refundId')->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
+    }
 });

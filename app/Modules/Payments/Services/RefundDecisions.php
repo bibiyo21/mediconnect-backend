@@ -1,0 +1,99 @@
+<?php
+
+namespace App\Modules\Payments\Services;
+
+use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Payments\Contracts\PaymentGatewayInterface;
+use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Exceptions\PaymentBusy;
+use App\Modules\Payments\Exceptions\RefundNotDecidable;
+use App\Modules\Payments\Jobs\ProcessRefund;
+use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\Refund;
+use App\Modules\Users\Models\User;
+use App\Shared\Database\LockTimeoutTransaction;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Maker-checker on cancellation refunds. The decision is made under the payment and refund locks (the order RefundSender uses), so of two
+ * decisions at once exactly one applies. Approval only records and queues; the money is sent after commit. Extra payments and wrong
+ * amounts are not decided here (D-10a).
+ */
+final class RefundDecisions
+{
+    public function __construct(
+        private readonly PaymentGatewayInterface $gateway,
+        private readonly PayableAppointments $appointments,
+        private readonly PaymentNotices $notices,
+        private readonly RecordsAudit $audit,
+    ) {}
+
+    public function approve(string $refundId, User $staff, string $note): Refund
+    {
+        $this->gateway->assertAvailable();
+
+        return $this->decide($refundId, $staff, function (Refund $refund, Payment $payment) use ($staff, $note) {
+            if ($payment->provider !== $this->gateway->key() || $payment->status !== PaymentStatus::Paid
+                || $refund->amount > $payment->amount - $payment->refunded_amount) {
+                throw new RefundNotDecidable('payment_not_refundable', 'The payment can no longer be refunded here.');
+            }
+            $refund->forceFill(['status' => 'APPROVED', 'approved_by' => $staff->id, 'approved_at' => CarbonImmutable::now(), 'decision_note' => $note])->save();
+            $this->audit->record('refunds.approved', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount, 'reason' => $note]);
+            $this->notices->refundApproved($payment);
+            DB::afterCommit(function () use ($refund) {
+                ProcessRefund::dispatch($refund->id);
+            });
+        });
+    }
+
+    public function reject(string $refundId, User $staff, string $note): Refund
+    {
+        return $this->decide($refundId, $staff, function (Refund $refund, Payment $payment) use ($staff, $note) {
+            $refund->forceFill(['status' => 'REJECTED', 'rejected_by' => $staff->id, 'rejected_at' => CarbonImmutable::now(), 'decision_note' => $note])->save();
+            $this->audit->record('refunds.rejected', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $note]);
+            $this->notices->refundRejected($payment);
+        });
+    }
+
+    /**
+     * The requester made the cancellation; the payer and the patient's accounts receive the money; the doctor and the clinic keep it if
+     * the refund is rejected. None of them may decide.
+     */
+    public function conflicted(Refund $refund, Payment $payment, User $staff): bool
+    {
+        return in_array($staff->id, [$refund->requested_by, $payment->payer_user_id, ...$this->appointments->patientUserIds($payment->payable_id)], true)
+            || $this->appointments->isProvider($staff, $payment->payable_id);
+    }
+
+    /** @param callable(Refund, Payment): void $apply */
+    private function decide(string $refundId, User $staff, callable $apply): Refund
+    {
+        $paymentId = Refund::query()->whereKey($refundId)->value('payment_id');
+        abort_if($paymentId === null, 404, 'Refund not found.');
+
+        try {
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($refundId, $paymentId, $staff, $apply) {
+                $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
+                $refund = Refund::query()->whereKey($refundId)->lockForUpdate()->firstOrFail();
+                if (! in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)) {
+                    throw new RefundNotDecidable('manual_only', 'This refund is handled manually and cannot be decided here.');
+                }
+                abort_if($this->conflicted($refund, $payment, $staff), 403, 'Someone else must decide this refund: you are part of the cancellation, the appointment or the money.');
+                if ($refund->status !== 'REQUESTED') {
+                    throw new RefundNotDecidable('already_decided', 'This refund was already decided.');
+                }
+                $apply($refund, $payment);
+
+                return $refund;
+            });
+        } catch (QueryException $e) {
+            if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
+                throw new PaymentBusy;
+            }
+            throw $e;
+        }
+    }
+}

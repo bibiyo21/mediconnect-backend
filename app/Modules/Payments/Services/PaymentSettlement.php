@@ -112,10 +112,10 @@ final class PaymentSettlement
 
             return;
         }
-        // Another payment of this booking already holds usable money (captured, and nothing set aside to return it).
+        // Another payment of this booking already took usable money. Its own cancellation refund does not change that, sent or not (D-10a).
         $duplicate = Payment::query()->where('payable_type', $payment->payable_type)->where('payable_id', $payment->payable_id)
-            ->whereKeyNot($payment->id)->where('status', PaymentStatus::Paid->value)
-            ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id'))->exists();
+            ->whereKeyNot($payment->id)->whereNotNull('paid_at')
+            ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id')->whereNotIn('reason_code', Refund::CANCELLATION_REASONS))->exists();
         $outcome = $duplicate ? PaidOutcome::AlreadyConfirmed : $this->appointments->confirmPaid($payment->payable_id);
 
         $from = $payment->status;

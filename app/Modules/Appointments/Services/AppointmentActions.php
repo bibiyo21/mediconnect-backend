@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Services;
 
+use App\Modules\Appointments\Contracts\CancellationRefunds;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Enums\CancellationReason;
@@ -30,6 +31,7 @@ final class AppointmentActions
         private readonly AppointmentStateMachine $states,
         private readonly AppointmentNotices $notices,
         private readonly BookableSlots $slots,
+        private readonly CancellationRefunds $refunds,
     ) {}
 
     public function cancel(string $appointmentId, User $actor, CancellationReason $reason): Appointment
@@ -45,11 +47,16 @@ final class AppointmentActions
                 throw new InvalidAppointmentTransition('This appointment has started or you are checked in. Please speak to the clinic.', 'patient_cancel_closed');
             }
 
+            $eligibility = $this->refundEligibility($appointment, $party, $reason);
             $this->states->apply($appointment, AppointmentStatus::Cancelled, $actor, $this->actorType($party), $reason->value, [
                 'cancelled_by_party' => $party->value,
                 'cancellation_reason' => $reason->value,
-                'refund_eligibility' => $this->refundEligibility($appointment, $party, $reason)?->value,
+                'refund_eligibility' => $eligibility?->value,
             ]);
+            // Same transaction: a recorded entitlement and its request for staff to decide exist together or not at all.
+            if ($eligibility !== null) {
+                $this->refunds->request($appointment->id, $eligibility, $party === CancellationParty::Patient || $reason === CancellationReason::PatientRequest, $actor->id);
+            }
             $this->releaseTime($appointment);
             $this->notices->cancelled($appointment);
 

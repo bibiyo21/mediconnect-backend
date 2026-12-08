@@ -8,7 +8,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
-/** Sends one system refund (§24). Idempotent; ReconcilePayments dispatches it again if the job is lost. */
+/** Sends one system or approved refund (§24). Idempotent; ReconcilePayments dispatches it again if the job is lost. */
 final class ProcessRefund implements ShouldQueue
 {
     use Queueable;
@@ -36,6 +36,6 @@ final class ProcessRefund implements ShouldQueue
 
     public function failed(?Throwable $e): void
     {
-        Log::error('System refund attempt failed', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $this->refundId]);
+        Log::error('Refund attempt failed', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $this->refundId]);
     }
 }

@@ -14,10 +14,10 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Sends a system refund and follows it until the gateway confirms or refuses it. Safe to repeat: the gateway is asked what it already
- * has before anything is submitted and is idempotent on the refund id; the ledger takes one posting per refund. Nothing says
- * SUCCEEDED (state, ledger or notice) before the gateway does. A refund that is refused, cannot be sent or stays unconfirmed past the
- * deadline is flagged for a person and no longer retried by reconciliation.
+ * Sends a refund that may leave (a system one, or one a person approved) and follows it until the gateway confirms or refuses it. Safe to
+ * repeat: the gateway is asked what it already has before anything is submitted and is idempotent on the refund id; the ledger takes one
+ * posting per refund. Nothing says SUCCEEDED (state, ledger or notice) before the gateway does. A refund that is refused, cannot be sent
+ * or stays unconfirmed past the deadline is flagged for a person and no longer retried by reconciliation.
  */
 final class SystemRefunds
 {
@@ -30,8 +30,7 @@ final class SystemRefunds
 
     public function send(string $refundId): void
     {
-        // Only system refunds leave without a person approving them.
-        $mine = fn () => Refund::query()->whereKey($refundId)->whereIn('reason_code', Refund::SYSTEM_REASONS);
+        $mine = fn () => Refund::query()->whereKey($refundId)->sendable();
         if ($mine()->where('status', 'APPROVED')->update(['status' => 'PROCESSING', 'updated_at' => now()]) === 1) {
             $this->audit->record('refunds.processing', 'refund', $refundId, system: true);
         } elseif ($mine()->where('status', 'PROCESSING')->update(['updated_at' => now()]) === 0) {
@@ -44,7 +43,7 @@ final class SystemRefunds
 
             return;
         }
-        $overdue = $refund->created_at->lte(CarbonImmutable::now()->subHours((int) config('payments.refund_review_after_hours')));
+        $overdue = ($refund->approved_at ?? $refund->created_at)->lte(CarbonImmutable::now()->subHours((int) config('payments.refund_review_after_hours')));
         try {
             $answer = $this->gateway->refundStatus((string) $payment->provider_payment_id, $refund->id)
                 ?? $this->gateway->refundPayment((string) $payment->provider_payment_id, $refund->id, $refund->amount, $refund->currency);
@@ -76,7 +75,8 @@ final class SystemRefunds
             if ($answer->status === 'FAILED') {
                 $refund->forceFill(['status' => 'FAILED', 'provider_refund_id' => $reference, 'needs_review_at' => CarbonImmutable::now()])->save();
                 $this->audit->record('refunds.failed', 'refund', $refund->id, ['payment_id' => $payment->id], system: true);
-                Log::critical('The gateway refused a system refund', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refund->id]);
+                Log::critical('The gateway refused a refund', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refund->id]);
+                $this->notices->refundFailed($payment);
 
                 return;
             }
@@ -92,6 +92,9 @@ final class SystemRefunds
             $total = $payment->refunded_amount + $refund->amount;
             $payment->forceFill(['refunded_amount' => $total, 'version' => $payment->version + 1,
                 'status' => $total >= $payment->amount ? PaymentStatus::Refunded : PaymentStatus::PartiallyRefunded])->save();
+            if (in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)) {
+                $this->ledger->releaseDoctorShare($refund, (string) $reference);
+            }
             $this->ledger->refund($refund, (string) $reference);
             $this->audit->record('refunds.succeeded', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount], system: true);
             $this->notices->refunded($payment);
@@ -105,6 +108,6 @@ final class SystemRefunds
             return;
         }
         $this->audit->record('refunds.needs_review', 'refund', $refundId, ['why' => $why], system: true);
-        Log::critical('A system refund needs manual reconciliation', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refundId, 'why' => $why]);
+        Log::critical('A refund needs manual reconciliation', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refundId, 'why' => $why]);
     }
 }

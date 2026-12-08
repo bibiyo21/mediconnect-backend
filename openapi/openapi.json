@@ -1121,6 +1121,436 @@
                 ]
             }
         },
+        "/admin/refunds": {
+            "get": {
+                "operationId": "adminRefunds.index",
+                "summary": "List refunds of one status (default REQUESTED), oldest first",
+                "tags": [
+                    "AdminRefunds"
+                ],
+                "parameters": [
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "REQUESTED",
+                                "APPROVED",
+                                "PROCESSING",
+                                "SUCCEEDED",
+                                "FAILED",
+                                "REJECTED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/RefundResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/refunds/{refundId}/approve": {
+            "post": {
+                "operationId": "adminRefunds.approve",
+                "description": "Needs a fresh step-up, a `reason` and an `Idempotency-Key`. Not for your own cancellation or money, or an appointment you or your clinic provide. The refund is then sent\nto the payment provider; it is `SUCCEEDED` only when the provider says so.",
+                "summary": "Approve a cancellation refund",
+                "tags": [
+                    "AdminRefunds"
+                ],
+                "parameters": [
+                    {
+                        "name": "refundId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DecideRefundRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/RefundResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks refunds.approve, or made the cancellation, receives the money, or provides the appointment as its doctor or clinic (maker-checker). IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such refund.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code already_decided, manual_only or payment_not_refundable) or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/refunds/{refundId}/reject": {
+            "post": {
+                "operationId": "adminRefunds.reject",
+                "summary": "Reject a cancellation refund. Final: no money moves. Same conditions as approving",
+                "tags": [
+                    "AdminRefunds"
+                ],
+                "parameters": [
+                    {
+                        "name": "refundId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DecideRefundRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/RefundResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks refunds.approve, or made the cancellation, receives the money, or provides the appointment as its doctor or clinic (maker-checker). IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such refund.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code already_decided, manual_only or payment_not_refundable) or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/admin/search/overview": {
             "get": {
                 "operationId": "adminSearch.overview",
@@ -19912,6 +20342,21 @@
                 ],
                 "title": "CredentialType"
             },
+            "DecideRefundRequest": {
+                "type": "object",
+                "description": "Approve or reject: sensitive, so a reason is required (rbac-permissions.md \u00a77). The patient never sees it.",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "minLength": 5,
+                        "maxLength": 500
+                    }
+                },
+                "required": [
+                    "reason"
+                ],
+                "title": "DecideRefundRequest"
+            },
             "DependentRelationship": {
                 "type": "string",
                 "description": "How the dependent is related to the guardian (from the guardian's side: \"my CHILD\").\n",
@@ -20558,6 +21003,7 @@
                             "INVALID_STATE_TRANSITION",
                             "CONCURRENT_MODIFICATION",
                             "IDEMPOTENCY_IN_PROGRESS",
+                            "IDEMPOTENCY_AUTHORITY_CHANGED",
                             "ACTIVE_CONSULTATION",
                             "QUEUE_CLOSED",
                             "QUEUE_FULL",
@@ -22427,6 +22873,198 @@
                     "refresh_token"
                 ],
                 "title": "RefreshRequest"
+            },
+            "RefundResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "payment_id": {
+                        "type": "string"
+                    },
+                    "appointment_id": {
+                        "type": "string"
+                    },
+                    "amount": {
+                        "type": "object",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "reason_code": {
+                        "type": "string",
+                        "enum": [
+                            "PATIENT_CANCELLATION",
+                            "DOCTOR_CANCELLATION",
+                            "LATE_PAYMENT_SLOT_LOST",
+                            "CAPTURE_ON_CANCELLED_BOOKING",
+                            "SERVICE_ISSUE",
+                            "ADMIN"
+                        ]
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "REQUESTED",
+                            "APPROVED",
+                            "PROCESSING",
+                            "SUCCEEDED",
+                            "FAILED",
+                            "REJECTED"
+                        ]
+                    },
+                    "requested_by": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The account that made the cancellation."
+                    },
+                    "requested_at": {
+                        "type": "string"
+                    },
+                    "approved_by": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "approved_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "rejected_by": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "rejected_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "decision_note": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "needs_review_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Set when the platform stopped by itself and a person must reconcile it."
+                    },
+                    "cancellation": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Codes and times of the cancelled booking; null when the booking is not cancelled.",
+                        "properties": {
+                            "cancelled_by": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ],
+                                "enum": [
+                                    "PATIENT",
+                                    "DOCTOR",
+                                    "CLINIC",
+                                    "SYSTEM",
+                                    null
+                                ]
+                            },
+                            "reason": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ],
+                                "enum": [
+                                    "SCHEDULE_CONFLICT",
+                                    "NO_LONGER_NEEDED",
+                                    "BOOKED_BY_MISTAKE",
+                                    "DOCTOR_UNAVAILABLE",
+                                    "CLINIC_CLOSED",
+                                    "PATIENT_REQUEST",
+                                    "OTHER",
+                                    null
+                                ]
+                            },
+                            "cancelled_at": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            },
+                            "starts_at": {
+                                "type": "string"
+                            },
+                            "timezone": {
+                                "type": "string",
+                                "description": "The clinic's time zone, to show the times in."
+                            },
+                            "refund_eligibility": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ],
+                                "enum": [
+                                    "FULL",
+                                    "PARTIAL",
+                                    "NONE",
+                                    null
+                                ]
+                            }
+                        },
+                        "required": [
+                            "cancelled_by",
+                            "reason",
+                            "cancelled_at",
+                            "starts_at",
+                            "timezone",
+                            "refund_eligibility"
+                        ]
+                    },
+                    "can_decide": {
+                        "type": "boolean",
+                        "description": "Whether you may approve or reject it now."
+                    }
+                },
+                "required": [
+                    "id",
+                    "payment_id",
+                    "appointment_id",
+                    "amount",
+                    "reason_code",
+                    "status",
+                    "requested_by",
+                    "requested_at",
+                    "approved_by",
+                    "approved_at",
+                    "rejected_by",
+                    "rejected_at",
+                    "decision_note",
+                    "needs_review_at",
+                    "cancellation",
+                    "can_decide"
+                ],
+                "title": "RefundResource"
             },
             "RegisterRequest": {
                 "type": "object",

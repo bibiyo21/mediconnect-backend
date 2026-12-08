@@ -3,11 +3,18 @@
 namespace App\Modules\Appointments\Services;
 
 use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Appointments\DTOs\CancellationFacts;
 use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Enums\CancellationParty;
+use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Enums\PaidOutcome;
+use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Appointments\Models\AppointmentStatusHistory;
+use App\Modules\Clinics\Contracts\ClinicAccess;
+use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
@@ -21,6 +28,7 @@ final class PayableAppointmentsService implements PayableAppointments
         private readonly AppointmentAccess $access,
         private readonly AppointmentNotices $notices,
         private readonly BookableSlots $slots,
+        private readonly ClinicAccess $clinics,
     ) {}
 
     public function lock(string $appointmentId): ?PayableAppointment
@@ -100,6 +108,39 @@ final class PayableAppointmentsService implements PayableAppointments
         $profile = Appointment::query()->whereKey($appointmentId)->value('patient_profile_id');
 
         return is_string($profile) ? $this->access->patientUserIds($profile) : [];
+    }
+
+    public function isProvider(User $user, string $appointmentId): bool
+    {
+        $appointment = Appointment::query()->find($appointmentId);
+        if ($appointment === null) {
+            return false;
+        }
+
+        // Every clinic role holds appointments.view, so this is "any active member at the location".
+        return DoctorProfile::query()->whereKey($appointment->doctor_profile_id)->where('user_id', $user->id)->exists()
+            || ($appointment->clinic_location_id !== null && $this->clinics->memberAllowsAtLocation($user, 'appointments.view', $appointment->clinic_location_id));
+    }
+
+    public function cancellationFacts(array $appointmentIds): array
+    {
+        $cancelledAt = AppointmentStatusHistory::query()->whereIn('appointment_id', $appointmentIds)
+            ->where('to_status', AppointmentStatus::Cancelled->value)->pluck('occurred_at', 'appointment_id');
+        $facts = [];
+        foreach (Appointment::query()->whereIn('id', $appointmentIds)->where('status', AppointmentStatus::Cancelled->value)->get() as $appointment) {
+            $at = $cancelledAt->get($appointment->id);
+            $facts[$appointment->id] = new CancellationFacts(
+                CancellationParty::tryFrom((string) $appointment->getAttribute('cancelled_by_party')),
+                // The column is text: only a known code goes out.
+                CancellationReason::tryFrom((string) $appointment->getAttribute('cancellation_reason')),
+                $at === null ? null : CarbonImmutable::parse($at),
+                $appointment->starts_at,
+                (string) $appointment->getAttribute('timezone'),
+                RefundEligibility::tryFrom((string) $appointment->getAttribute('refund_eligibility')),
+            );
+        }
+
+        return $facts;
     }
 
     private function payable(Appointment $appointment, ?AppointmentSlotReservation $hold): PayableAppointment

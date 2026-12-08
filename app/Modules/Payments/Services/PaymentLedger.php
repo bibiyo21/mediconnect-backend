@@ -22,6 +22,21 @@ final class PaymentLedger
         ]);
     }
 
+    /** A cancelled booking's money stops being the doctor's and is owed to the payer, so the refund posting that follows clears it. */
+    public function releaseDoctorShare(Refund $refund, string $providerRefundId): void
+    {
+        $doctor = DB::table('financial_ledger as l')->join('payment_transactions as t', 't.id', '=', 'l.payment_transaction_id')
+            ->where('t.payment_id', $refund->payment_id)->where('t.transaction_type', 'PAYMENT_CAPTURE')->where('l.account_type', 'DOCTOR_PAYABLE')
+            ->value('l.account_owner_id');
+        if ($doctor === null) {
+            return;
+        }
+        $this->post('ADJUSTMENT', $refund->payment_id, $refund->id, $refund->amount, $refund->currency, $providerRefundId, [
+            ['DOCTOR_PAYABLE', 'D', 'DOCTOR', (string) $doctor],
+            ['REFUND_PAYABLE', 'C', null, null],
+        ]);
+    }
+
     public function refund(Refund $refund, string $providerRefundId): void
     {
         $this->post('REFUND', $refund->payment_id, $refund->id, $refund->amount, $refund->currency, $providerRefundId, [

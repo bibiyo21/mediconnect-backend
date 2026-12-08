@@ -61,7 +61,7 @@ final class RecordSuperAdminActivity
     }
 
     /** Route parameter that names the target, and its type. The first present one wins. */
-    private const TARGETS = ['userId' => 'user', 'settingKey' => 'system_setting', 'doctorId' => 'doctor_profile', 'clinicId' => 'clinic', 'specialtyId' => 'specialty'];
+    private const TARGETS = ['refundId' => 'refund', 'userId' => 'user', 'settingKey' => 'system_setting', 'doctorId' => 'doctor_profile', 'clinicId' => 'clinic', 'specialtyId' => 'specialty'];
 
     /** @return array{0: string|null, 1: string|null} */
     private function routeTarget(Request $request): array

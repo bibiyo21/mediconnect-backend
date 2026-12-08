@@ -36,7 +36,7 @@ final class PaymentReader
         abort_if($standing !== 'PAYER', 403, 'Only the patient or their guardian can see this payment.');
         // A captured payment is the one that matters (the one not being returned first); otherwise the newest try.
         $payment = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)
-            ->orderByRaw('(paid_at IS NULL), EXISTS (SELECT 1 FROM refunds WHERE refunds.payment_id = payments.id), created_at DESC, id DESC')->first();
+            ->orderByRaw('(paid_at IS NULL), EXISTS (SELECT 1 FROM refunds WHERE refunds.payment_id = payments.id AND refunds.reason_code NOT IN (\'PATIENT_CANCELLATION\', \'DOCTOR_CANCELLATION\')), created_at DESC, id DESC')->first();
         abort_if($payment === null, 404, 'No payment has been started for this appointment.');
 
         return $this->refreshed($payment);

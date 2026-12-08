@@ -7,9 +7,12 @@ use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentMethod;
 use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Exceptions\RefundNotDecidable;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
 use App\Modules\Payments\Services\PaymentCheckout;
 use App\Modules\Payments\Services\PaymentSettlement;
+use App\Modules\Payments\Services\RefundDecisions;
+use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Exceptions\SlotBusy;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
@@ -183,7 +186,7 @@ it('refunds exactly when the cancel wins against the capture (two sessions)', fu
         ->and(DB::table('payments')->value('status'))->toBe('PAID');
     // Either order is legal; the history says which happened, and the money follows it.
     $confirmedFirst = DB::table('appointment_status_history')->where('to_status', 'CONFIRMED')->exists();
-    expect(DB::table('refunds')->pluck('reason_code')->all())->toBe($confirmedFirst ? [] : ['CAPTURE_ON_CANCELLED_BOOKING'])
+    expect(DB::table('refunds')->pluck('reason_code')->all())->toBe($confirmedFirst ? ['PATIENT_CANCELLATION'] : ['CAPTURE_ON_CANCELLED_BOOKING'])
         ->and(DB::table('financial_ledger')->where('direction', 'C')->value('account_type'))->toBe($confirmedFirst ? 'DOCTOR_PAYABLE' : 'REFUND_PAYABLE');
 });
 
@@ -222,3 +225,27 @@ it('opens one refund when two workers process the capture of a cancelled booking
         ->and(DB::table('refunds')->count())->toBe(1)
         ->and(DB::table('payment_transactions')->count())->toBe(1);
 });
+
+it('applies exactly one of two decisions made on a refund at once', function (string $second) {
+    app(PaymentSettlement::class)->sync($this->payment->id, ConfirmedVia::Webhook);
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+    $refund = (string) DB::table('refunds')->value('id');
+    $decision = function (string $how, User $staff) use ($refund) {
+        return function () use ($how, $staff, $refund) {
+            try {
+                app(RefundDecisions::class)->{$how}($refund, $staff, 'Checked the cancellation');
+
+                return true;
+            } catch (RefundNotDecidable) {
+                return false;
+            }
+        };
+    };
+
+    $results = wi_race([$decision('approve', account(Role::FinanceOfficer)), $decision($second, account(Role::FinanceOfficer))]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(DB::table('refunds')->count())->toBe(1)
+        ->and(DB::table('audit_logs')->whereIn('action', ['refunds.approved', 'refunds.rejected'])->count())->toBe(1)
+        ->and(DB::table('refunds')->value('status'))->toBeIn($second === 'approve' ? ['APPROVED'] : ['APPROVED', 'REJECTED']);
+})->with(['approve', 'reject']);
