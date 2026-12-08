@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, history: list<AppointmentStatusHistory>, allowed_actions: list<string>} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -35,8 +35,16 @@ final class AppointmentDetailResource extends AppointmentResource
                 'reason' => $h->getAttribute('reason'),
                 'occurred_at' => $h->getAttribute('occurred_at')->utc()->toIso8601ZuluString(),
             ], $history),
-            /** @var list<'pay'|'cancel'|'reschedule'|'check_in'|'no_show'> */
+            /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'> */
             'allowed_actions' => $actions,
+            /**
+             * A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.
+             * `free_cancel_until_if_accepted` is null for a free appointment; a past value means no free cancel at the new time (also when the
+             * current free-cancel cutoff has already passed: accepting does not reopen it). Judged at the time of this read.
+             *
+             * @var array{id: string, proposed_by: 'DOCTOR'|'CLINIC', starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null
+             */
+            'reschedule_proposal' => $this->resource['reschedule_proposal'],
             /** The service mode this booking is for; a move must offer a time of the same mode. */
             'doctor_service_mode_id' => (string) $this->resource['appointment']->getAttribute('doctor_service_mode_id'),
         ];

@@ -5,7 +5,10 @@ namespace App\Modules\Appointments\Services;
 use App\Modules\Appointments\Enums\AppointmentStatus as S;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
+use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Appointments\Models\RescheduleProposal;
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
@@ -61,6 +64,8 @@ final class AppointmentStateMachine
             throw new InvalidAppointmentTransition("An appointment that is {$from->value} cannot become {$to->value}.");
         }
         $now = CarbonImmutable::now();
+        // A proposed new time only stands while the appointment stays CONFIRMED where it is.
+        $this->supersedeProposal($appointment->id, $actor);
         if (in_array($to, [S::Cancelled, S::Expired, S::NoShow], true)) {
             // Nothing is left to move: close any open rescheduling task of this appointment.
             $columns['needs_rescheduling'] = false;
@@ -81,6 +86,7 @@ final class AppointmentStateMachine
     {
         $now = CarbonImmutable::now();
         $from = $appointment->starts_at;
+        $this->supersedeProposal($appointment->id, $actor);
         DB::table('rescheduling_tasks')->where('appointment_id', $appointment->id)->where('status', '<>', 'RESOLVED')
             ->update(['status' => 'RESOLVED', 'resolution' => 'APPOINTMENT_RESCHEDULED', 'resolved_at' => $now, 'updated_at' => $now]);
         $appointment->forceFill([
@@ -93,6 +99,36 @@ final class AppointmentStateMachine
         $this->history($appointment->id, $appointment->status, $appointment->status, $actor, 'PATIENT', 'RESCHEDULED', $now, $from, $slot->startsAt);
         $this->audit->record('appointments.rescheduled', 'appointment', $appointment->id,
             ['from_starts_at' => $from->utc()->toIso8601ZuluString(), 'to_starts_at' => $slot->startsAt->utc()->toIso8601ZuluString()]);
+    }
+
+    /**
+     * Ends an open reschedule proposal and gives up the time it held (D-22b). The caller holds the appointment row lock; the appointment
+     * itself, its flag and its refund rules are not touched.
+     */
+    public function closeProposal(RescheduleProposal $proposal, string $status, ?User $actor): void
+    {
+        $now = CarbonImmutable::now();
+        $proposal->forceFill(['status' => $status, 'resolved_by_user_id' => $actor?->id, 'resolved_at' => $now, 'updated_at' => $now])->save();
+        if ($status !== 'ACCEPTED') {
+            $hold = AppointmentSlotReservation::query()->whereKey($proposal->reservation_id)->lockForUpdate()->firstOrFail();
+            if ($hold->status === 'ACTIVE') {
+                $hold->forceFill(['status' => 'RELEASED', 'updated_at' => $now])->save();
+            }
+            if ($hold->doctor_availability_slot_id !== null) {
+                // Resolved here: BookableSlots needs UnpaidAppointments, which needs this class.
+                app(BookableSlots::class)->release([$hold->doctor_availability_slot_id]);
+            }
+        }
+        $this->audit->record('appointments.reschedule_proposal_'.strtolower($status), 'appointment', $proposal->appointment_id,
+            ['proposal_id' => $proposal->id], system: $actor === null);
+    }
+
+    private function supersedeProposal(string $appointmentId, ?User $actor): void
+    {
+        $proposal = RescheduleProposal::query()->where('appointment_id', $appointmentId)->where('status', 'PENDING')->lockForUpdate()->first();
+        if ($proposal !== null) {
+            $this->closeProposal($proposal, 'SUPERSEDED', $actor);
+        }
     }
 
     /**

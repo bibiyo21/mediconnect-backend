@@ -3412,6 +3412,458 @@
                 ]
             }
         },
+        "/appointments/{id}/reschedule-proposals": {
+            "post": {
+                "operationId": "appointments.propose",
+                "description": "Needs an `Idempotency-Key`. Nothing moves until the patient or guardian accepts. The time is held up to 24 hours, less for a near\ntime, so that others can still book it if there is no answer. CONFIRMED appointments before their start; the same doctor, service and fee; one open proposal per\nappointment (reason_code `proposal_open`).",
+                "summary": "Propose a new time (clinic or doctor)",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ProposeRescheduleRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentDetailResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/reschedule-proposals/{proposalId}/accept": {
+            "post": {
+                "operationId": "appointments.acceptProposal",
+                "description": "Needs an `Idempotency-Key`. Moves the appointment as a reschedule does, also inside the free-cancel window. A cutoff that had already\npassed on an unflagged paid appointment stays passed after the move; otherwise the new time follows the normal cancel rules. `409 SLOT_UNAVAILABLE` when the time can no longer be given; reason_code `proposal_closed` when it was\nwithdrawn, declined, replaced or has expired, or the proposer no longer has access. Any refusal leaves the appointment as it was.",
+                "summary": "Accept a proposed time (patient or guardian)",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "proposalId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentDetailResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/reschedule-proposals/{proposalId}/decline": {
+            "post": {
+                "operationId": "appointments.declineProposal",
+                "summary": "Decline a proposed time (patient or guardian). Needs an `Idempotency-Key`. The appointment does not change",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "proposalId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentDetailResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/reschedule-proposals/{proposalId}/withdraw": {
+            "post": {
+                "operationId": "appointments.withdrawProposal",
+                "summary": "Withdraw a proposed time (clinic or doctor). Needs an `Idempotency-Key`. The appointment does not change",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "proposalId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentDetailResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/appointments/{id}/check-in": {
             "post": {
                 "operationId": "appointments.checkIn",
@@ -17174,10 +17626,56 @@
                                 "pay",
                                 "cancel",
                                 "reschedule",
+                                "accept_reschedule",
+                                "decline_reschedule",
+                                "propose_reschedule",
+                                "withdraw_reschedule",
                                 "check_in",
                                 "no_show"
                             ]
                         }
+                    },
+                    "reschedule_proposal": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.\n`free_cancel_until_if_accepted` is null for a free appointment; a past value means no free cancel at the new time (also when the\ncurrent free-cancel cutoff has already passed: accepting does not reopen it). Judged at the time of this read.",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "proposed_by": {
+                                "type": "string",
+                                "enum": [
+                                    "DOCTOR",
+                                    "CLINIC"
+                                ]
+                            },
+                            "starts_at": {
+                                "type": "string"
+                            },
+                            "ends_at": {
+                                "type": "string"
+                            },
+                            "expires_at": {
+                                "type": "string"
+                            },
+                            "free_cancel_until_if_accepted": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "proposed_by",
+                            "starts_at",
+                            "ends_at",
+                            "expires_at",
+                            "free_cancel_until_if_accepted"
+                        ]
                     },
                     "doctor_service_mode_id": {
                         "type": "string",
@@ -17206,6 +17704,7 @@
                     "checked_in_at",
                     "history",
                     "allowed_actions",
+                    "reschedule_proposal",
                     "doctor_service_mode_id"
                 ],
                 "title": "AppointmentDetailResource"
@@ -21105,6 +21604,21 @@
                     "OTHER"
                 ],
                 "title": "PriorityReason"
+            },
+            "ProposeRescheduleRequest": {
+                "type": "object",
+                "description": "A clinic or doctor proposes a new time. Who the caller is to this appointment is judged on the locked row.",
+                "properties": {
+                    "slot_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "A time of the same doctor and service, from GET /doctors/{id}/availability."
+                    }
+                },
+                "required": [
+                    "slot_id"
+                ],
+                "title": "ProposeRescheduleRequest"
             },
             "PublicClinicDetailResource": {
                 "type": "object",

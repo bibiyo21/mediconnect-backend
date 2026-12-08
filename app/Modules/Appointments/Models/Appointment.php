@@ -24,12 +24,37 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $consultation_type
  * @property int $version
  * @property array<string, int>|null $policy_snapshot
+ * @property CarbonImmutable|null $free_cancel_until
  */
 class Appointment extends Model
 {
     use HasUuids;
 
     protected $guarded = ['*'];
+
+    public function freeCancellationHours(): int
+    {
+        return (int) ($this->policy_snapshot['free_cancellation_hours'] ?? config('appointments.policy_defaults.free_cancellation_hours'));
+    }
+
+    /**
+     * The last moment of a patient's free cancel or paid move at this start (D-22), never later than a cutoff kept by an acceptance made
+     * after it had passed (D-22b). The `needs_rescheduling` right (D-22a) is separate and not limited by this.
+     */
+    public function freeCancelUntil(?CarbonImmutable $startsAt = null): CarbonImmutable
+    {
+        $until = ($startsAt ?? $this->starts_at)->subHours($this->freeCancellationHours());
+
+        return $this->free_cancel_until === null ? $until : $until->min($this->free_cancel_until);
+    }
+
+    /** What `free_cancel_until` becomes if a proposed time is accepted now (D-22b): a passed cutoff of an unflagged paid booking stays. */
+    public function freeCancelUntilKeptOnAccept(): ?CarbonImmutable
+    {
+        $closed = $this->fee_amount > 0 && ! $this->getAttribute('needs_rescheduling') && CarbonImmutable::now()->gt($this->freeCancelUntil());
+
+        return $closed ? $this->freeCancelUntil() : $this->free_cancel_until;
+    }
 
     /** @return array<string, string> */
     protected function casts(): array
@@ -38,6 +63,7 @@ class Appointment extends Model
             'starts_at' => 'immutable_datetime',
             'ends_at' => 'immutable_datetime',
             'checked_in_at' => 'immutable_datetime',
+            'free_cancel_until' => 'immutable_datetime',
             'rescheduled_from_starts_at' => 'immutable_datetime',
             'policy_snapshot' => 'array',
             'needs_rescheduling' => 'boolean',

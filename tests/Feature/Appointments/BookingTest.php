@@ -1,7 +1,9 @@
 <?php
 
 use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Jobs\ExpireRescheduleProposals;
 use App\Modules\Appointments\Services\AppointmentStateMachine;
+use App\Modules\Appointments\Services\RescheduleProposals;
 use App\Modules\Patients\Models\Dependent;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Services\SlotHolds;
@@ -591,3 +593,369 @@ it('lets only the patient or guardian reschedule', function () {
     move_to($this->headers, $id, 'not-a-uuid')->assertStatus(422);
     expect(DB::table('appointments')->where('id', $id)->value('reschedule_count'))->toBe(0);
 });
+
+/*
+ * D-22b: a doctor or clinic proposes a new time; only the patient or guardian can move the booking onto it.
+ */
+
+function propose(array $headers, string $appointmentId, string $slotId, ?string $key = null): TestResponse
+{
+    return act($headers, $appointmentId, 'reschedule-proposals', ['slot_id' => $slotId], $key);
+}
+
+function answer(array $headers, string $appointmentId, string $proposalId, string $answer): TestResponse
+{
+    return act($headers, $appointmentId, "reschedule-proposals/{$proposalId}/{$answer}");
+}
+
+function starts_of(string $appointmentId): string
+{
+    return (string) DB::table('appointments')->where('id', $appointmentId)->value('starts_at');
+}
+
+it('moves nothing on a proposal, and moves on the patient\'s acceptance', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $old = starts_of($id);
+    expect(read($staff, "/{$id}")->json('data.allowed_actions'))->toContain('propose_reschedule')->not->toContain('reschedule');
+
+    $key = (string) Str::uuid7();
+    $data = propose($staff, $id, $this->slots[2], $key)->assertCreated()->assertJsonPath('data.reschedule_proposal.proposed_by', 'CLINIC')->json('data');
+    $proposal = $data['reschedule_proposal'];
+    propose($staff, $id, $this->slots[2], $key)->assertCreated()->assertHeader('Idempotency-Replayed', 'true');
+
+    expect(starts_of($id))->toBe($old)
+        ->and($data['allowed_actions'])->toContain('withdraw_reschedule')->not->toContain('propose_reschedule')
+        ->and($data['hold_expires_at'])->toBeNull()
+        ->and($proposal['expires_at'])->toBe(CarbonImmutable::now()->addDay()->utc()->toIso8601ZuluString())
+        ->and($proposal['free_cancel_until_if_accepted'])->toBe(CarbonImmutable::parse($proposal['starts_at'])->subDay()->toIso8601ZuluString())
+        ->and(slot_status($this->slots[2]))->toBe('HELD')
+        ->and(DB::table('appointment_reschedule_proposals')->count())->toBe(1)
+        ->and(DB::table('notifications')->where('type', 'appointments.reschedule_proposed')->pluck('notifiable_id')->all())->toBe([$this->patient->id])
+        ->and(DB::table('audit_logs')->where('action', 'appointments.reschedule_proposed')->where('subject_id', $id)->exists())->toBeTrue();
+    // The proposed time does not use up the patient's own two holds.
+    take_hold($this->headers, $this->freeSlots[0]);
+    take_hold($this->headers, $this->freeSlots[1]);
+    expect(read($this->headers, "/{$id}")->json('data.allowed_actions'))->toBe(['cancel', 'reschedule', 'accept_reschedule', 'decline_reschedule']);
+
+    $moved = answer($this->headers, $id, $proposal['id'], 'accept')->assertOk()->assertJsonPath('data.starts_at', $proposal['starts_at'])
+        ->assertJsonPath('data.reschedule_proposal', null)->json('data');
+
+    expect($moved['status'])->toBe('CONFIRMED')
+        ->and(slot_status($this->slots[0]))->toBe('OPEN')->and(slot_status($this->slots[2]))->toBe('BOOKED')
+        ->and(DB::table('appointments')->where('id', $id)->value('reschedule_count'))->toBe(1)
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe('ACCEPTED')
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->where('reason', 'RESCHEDULED')->value('actor_type'))->toBe('PATIENT')
+        ->and(DB::table('notifications')->where('type', 'appointments.rescheduled')->count())->toBe(2)
+        ->and(DB::table('audit_logs')->where('action', 'appointments.reschedule_proposal_accepted')->exists())->toBeTrue();
+    answer($this->headers, $id, $proposal['id'], 'accept')->assertStatus(409)->assertJsonPath('reason_code', 'proposal_closed');
+});
+
+it('keeps proposing with the provider and answering with the patient', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $doctor = session_for(User::findOrFail($this->doctor->user_id));
+    $proposalId = propose($doctor, $id, $this->slots[2])->assertCreated()->assertJsonPath('data.reschedule_proposal.proposed_by', 'DOCTOR')->json('data.reschedule_proposal.id');
+    $reservation = (string) DB::table('appointment_reschedule_proposals')->value('reservation_id');
+    $old = starts_of($id);
+
+    foreach (['accept', 'decline'] as $answer) {
+        answer($doctor, $id, $proposalId, $answer)->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_patient_only');
+    }
+    // The held time cannot be turned into a booking, a move or a release by the one who holds it.
+    book($doctor, $reservation)->assertNotFound();
+    app('auth')->forgetGuards();
+    $this->deleteJson("/api/v1/availability/holds/{$reservation}", [], $doctor)->assertStatus(422);
+    propose($this->headers, $id, $this->slots[3])->assertStatus(409)->assertJsonPath('reason_code', 'proposal_provider_only');
+    answer($this->headers, $id, $proposalId, 'withdraw')->assertStatus(409)->assertJsonPath('reason_code', 'proposal_provider_only');
+    expect(starts_of($id))->toBe($old)->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe('PENDING');
+});
+
+it('scopes proposals to the appointment\'s doctor and clinic location', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    app('auth')->forgetGuards();
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    $elsewhere = clinic_member($this->clinicId, Role::ClinicStaff, add_location($this->clinicId, $manager))[1];
+    [$otherClinic] = clinic_with_manager('Reyes Clinic');
+    $foreign = clinic_member($otherClinic, Role::ClinicManager)[1];
+    $otherDoctor = session_for(User::findOrFail(verified_doctor('7654321', 'ACTIVE')[0]->user_id));
+    $strangers = [$elsewhere, $foreign, $otherDoctor, session_for(patient_account())];
+
+    foreach ($strangers as $who) {
+        propose($who, $id, $this->slots[2])->assertNotFound();
+    }
+    $finance = bearer(enroll_mfa(account(Role::FinanceOfficer))[2]);
+    propose($finance, $id, $this->slots[2])->assertForbidden();
+    expect(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(0);
+
+    $proposalId = propose($manager, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal.id');
+    foreach ($strangers as $who) {
+        foreach (['accept', 'decline', 'withdraw'] as $answer) {
+            answer($who, $id, $proposalId, $answer)->assertNotFound();
+        }
+    }
+    // A proposal belongs to its own appointment only.
+    $other = paid_booking(session_for($second = patient_account()), $this->slots[4]);
+    answer(session_for($second), $other, $proposalId, 'accept')->assertNotFound();
+    // A doctor who no longer works there cannot offer times there.
+    answer($manager, $id, $proposalId, 'withdraw')->assertOk();
+    DB::table('doctor_clinic_assignments')->where('doctor_profile_id', $this->doctor->id)->update(['status' => 'ENDED', 'effective_until' => now()]);
+    $doctor = session_for(User::findOrFail($this->doctor->user_id));
+    propose($doctor, $id, $this->slots[3])->assertForbidden();
+    expect(read($doctor, "/{$id}")->json('data.allowed_actions'))->not->toContain('propose_reschedule');
+});
+
+it('lets a guardian answer for a dependant, never the same person as both sides', function () {
+    app('auth')->forgetGuards();
+    $childId = $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Lia', 'last_name' => 'Santos', 'date_of_birth' => '2020-01-01', 'sex' => 'FEMALE', 'relationship' => 'CHILD',
+        'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], keyed($this->headers))->assertCreated()->json('data.id');
+    $id = book($this->headers, take_hold($this->headers, $this->freeSlots[0], ['patient_profile_id' => $childId]))->assertCreated()->json('data.id');
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+
+    $first = propose($staff, $id, $this->freeSlots[2])->assertCreated()->assertJsonPath('data.reschedule_proposal.free_cancel_until_if_accepted', null)->json('data.reschedule_proposal.id');
+    answer($this->headers, $id, $first, 'accept')->assertOk();
+
+    $second = propose($staff, $id, $this->freeSlots[3])->assertCreated()->json('data.reschedule_proposal.id');
+    Dependent::query()->where('dependent_patient_profile_id', $childId)->update(['authorization_status' => 'REVOKED', 'revoked_at' => now()]);
+    answer($this->headers, $id, $second, 'accept')->assertNotFound();
+
+    // A clinic member booked at their own clinic moves it as the patient, under the patient's rules.
+    [$member, $memberHeaders] = clinic_member($this->clinicId, Role::ClinicStaff);
+    DB::table('model_has_roles')->insert(['role_id' => DB::table('roles')->where('name', 'PATIENT')->value('id'), 'model_type' => (new User)->getMorphClass(), 'model_id' => $member->id]);
+    DB::table('patient_profiles')->where('id', DB::table('appointments')->where('id', $id)->value('patient_profile_id'))->update(['user_id' => $member->id]);
+    propose($memberHeaders, $id, $this->freeSlots[4])->assertStatus(409)->assertJsonPath('reason_code', 'proposal_provider_only');
+});
+
+it('allows one open proposal, for the same service and fee, on a confirmed appointment before its start', function () {
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $unpaid = book($this->headers, take_hold($this->headers, $this->slots[1]))->assertCreated()->json('data.id');
+    propose($staff, $unpaid, $this->slots[5])->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_not_confirmed');
+    $id = paid_booking($this->headers, $this->slots[0]);
+
+    propose($staff, $id, $this->freeSlots[0])->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_other_service');
+    propose($staff, $id, $this->slots[1])->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+    propose($staff, $id, (string) Str::uuid7())->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+    expect(DB::table('appointment_reschedule_proposals')->count())->toBe(0)->and(slot_status($this->freeSlots[0]))->toBe('OPEN');
+
+    propose($staff, $id, $this->slots[2])->assertCreated();
+    propose($staff, $id, $this->slots[3])->assertStatus(409)->assertJsonPath('reason_code', 'proposal_open');
+    expect(slot_status($this->slots[3]))->toBe('OPEN');
+
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 09:00', 'Asia/Manila'));
+    propose(clinic_member($this->clinicId, Role::ClinicStaff)[1], $id, $this->slots[3])->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_started');
+});
+
+it('changes nothing when a proposal is declined or withdrawn, and frees the time', function (string $answer, string $status) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    [$staffUser, $staff] = clinic_member($this->clinicId, Role::ClinicStaff);
+    $before = DB::table('appointments')->where('id', $id)->first();
+    $proposalId = propose($staff, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal.id');
+
+    answer($answer === 'decline' ? $this->headers : $staff, $id, $proposalId, $answer)->assertOk()->assertJsonPath('data.reschedule_proposal', null);
+
+    expect(DB::table('appointments')->where('id', $id)->first())->toEqual($before)
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe($status)
+        ->and(slot_status($this->slots[2]))->toBe('OPEN')->and(slot_status($this->slots[0]))->toBe('BOOKED')
+        ->and(DB::table('notifications')->where('type', 'appointments.reschedule_'.strtolower($status))->pluck('notifiable_id')->all())->toBe([$answer === 'decline' ? $staffUser->id : $this->patient->id])
+        ->and(DB::table('audit_logs')->where('action', 'appointments.reschedule_proposal_'.strtolower($status))->exists())->toBeTrue();
+    answer($this->headers, $id, $proposalId, 'accept')->assertStatus(409)->assertJsonPath('reason_code', 'proposal_closed');
+})->with([['decline', 'DECLINED'], ['withdraw', 'WITHDRAWN']]);
+
+it('expires an unanswered proposal after 24 hours, never past the current or the new start', function () {
+    $id = paid_booking($this->headers, $this->slots[2]);
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $proposalId = propose($staff, $id, $this->slots[4])->assertCreated()->json('data.reschedule_proposal.id');
+    $old = starts_of($id);
+
+    $this->travel(25)->hours();
+    // Closed from the moment it expires, whether or not a job has run.
+    answer(session_for($this->patient), $id, $proposalId, 'accept')->assertStatus(409)->assertJsonPath('reason_code', 'proposal_closed');
+    read(session_for($this->patient), "/{$id}")->assertJsonPath('data.reschedule_proposal', null);
+    app(SlotHolds::class)->expireDue();
+    (new ExpireRescheduleProposals)->handle(app(RescheduleProposals::class));
+
+    expect(starts_of($id))->toBe($old)
+        ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CONFIRMED')
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe('EXPIRED')
+        ->and(slot_status($this->slots[4]))->toBe('OPEN')
+        ->and(DB::table('notifications')->where('type', 'appointments.reschedule_expired')->count())->toBe(2)
+        ->and(app(RescheduleProposals::class)->expireDue())->toBe(0);
+
+    // Six hours before the visit: half way to the last moment the new time could still be booked (its start less the 60 minute notice).
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 03:00', 'Asia/Manila'));
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $later = propose($staff, $id, $this->slots[4])->assertCreated()->json('data.reschedule_proposal');
+    $halfway = fn (array $p) => CarbonImmutable::now()->addSeconds(intdiv((int) CarbonImmutable::now()->diffInSeconds(CarbonImmutable::parse($p['starts_at'])->subHour()), 2))->utc()->toIso8601ZuluString();
+    expect($later['expires_at'])->toBe($halfway($later));
+    answer($staff, $id, $later['id'], 'withdraw')->assertOk();
+    $earlier = propose($staff, $id, $this->slots[0])->assertCreated()->json('data.reschedule_proposal');
+    expect($earlier['expires_at'])->toBe($halfway($earlier));
+
+    // A stale proposal does not block a new one before the job has run.
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 09:05', 'Asia/Manila'));
+    propose(clinic_member($this->clinicId, Role::ClinicStaff)[1], $id, $this->slots[4])->assertCreated();
+    expect(DB::table('appointment_reschedule_proposals')->where('status', 'EXPIRED')->count())->toBe(2);
+});
+
+it('creates and removes no refund right by proposing, and keeps the D-22a right until the patient accepts', function (bool $flagged) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => $flagged]);
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 00:00', 'Asia/Manila')); // inside the free-cancel window
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $patient = session_for($this->patient);
+    $declined = propose($staff, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal.id');
+    answer($patient, $id, $declined, 'decline')->assertOk()->assertJsonPath('data.needs_rescheduling', $flagged);
+    propose($staff, $id, $this->slots[2])->assertCreated();
+
+    act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', $flagged ? 'FULL' : 'NONE');
+})->with([true, false]);
+
+it('lets the patient accept inside the window, and applies the normal rules to the new time', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 00:00', 'Asia/Manila'));
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $patient = session_for($this->patient);
+    $proposal = propose($staff, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal');
+    expect(read($patient, "/{$id}")->json('data.allowed_actions'))->toBe(['cancel', 'accept_reschedule', 'decline_reschedule'])
+        ->and(CarbonImmutable::parse($proposal['free_cancel_until_if_accepted'])->isPast())->toBeTrue();
+
+    answer($patient, $id, $proposal['id'], 'accept')->assertOk();
+
+    act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+});
+
+it('closes the proposal when the appointment is cancelled, moved or checked in', function (string $change) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    if ($change === 'check_in') {
+        $this->travelTo(CarbonImmutable::parse($this->monday.' 08:00', 'Asia/Manila'));
+    }
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $patient = session_for($this->patient);
+    $proposalId = propose($staff, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal.id');
+
+    match ($change) {
+        'cancel' => act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk(),
+        'move' => move_to($patient, $id, take_hold($patient, $this->slots[4]))->assertOk(),
+        'check_in' => act($staff, $id, 'check-in')->assertOk(),
+    };
+
+    expect(DB::table('appointment_reschedule_proposals')->value('status'))->toBe('SUPERSEDED')
+        ->and(slot_status($this->slots[2]))->toBe('OPEN')
+        ->and(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(0);
+    answer($patient, $id, $proposalId, 'accept')->assertStatus(409)->assertJsonPath('reason_code', 'proposal_closed');
+})->with(['cancel', 'move', 'check_in']);
+
+it('refuses acceptance when the proposed time or its price changed, leaving the old time', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $proposalId = propose($staff, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal.id');
+    $old = starts_of($id);
+
+    DB::table('doctor_services')->where('doctor_profile_id', $this->doctor->id)->where('fee_amount', 65000)->update(['fee_amount' => 70000]);
+    answer($this->headers, $id, $proposalId, 'accept')->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_price_differs');
+    DB::table('doctor_services')->where('doctor_profile_id', $this->doctor->id)->where('fee_amount', 70000)->update(['fee_amount' => 65000]);
+    DB::table('doctor_schedule_exceptions')->insert(['id' => (string) Str::uuid7(), 'doctor_profile_id' => $this->doctor->id, 'exception_type' => 'SICK_LEAVE', 'effect' => 'BLOCK', 'priority' => 2,
+        'starts_at' => $this->monday.' 00:00:00+08', 'ends_at' => $this->monday.' 23:59:00+08', 'requested_by' => $this->doctor->user_id, 'status' => 'ACTIVE']);
+    answer($this->headers, $id, $proposalId, 'accept')->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+
+    expect(starts_of($id))->toBe($old)->and(slot_status($this->slots[0]))->toBe('BOOKED')
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe('PENDING');
+});
+
+function next_monday_slots(object $test): array
+{
+    return DB::table('doctor_availability_slots')->where('local_date', '2027-03-15')->where('doctor_service_mode_id', $test->paidMode)->orderBy('starts_at')->pluck('id')->all();
+}
+
+/** A paid booking on Monday 09:00, accepted onto the following Monday after the free-cancel cutoff passed. */
+function accepted_late(object $test): array
+{
+    $id = paid_booking($test->headers, $test->slots[0]);
+    $cutoff = CarbonImmutable::parse(starts_of($id))->subDay();
+    $test->travelTo(CarbonImmutable::parse($test->monday.' 00:00', 'Asia/Manila'));
+    $staff = clinic_member($test->clinicId, Role::ClinicStaff)[1];
+    $patient = session_for($test->patient);
+    $proposal = propose($staff, $id, next_monday_slots($test)[0])->assertCreated()->json('data.reschedule_proposal');
+    expect($proposal['free_cancel_until_if_accepted'])->toBe($cutoff->utc()->toIso8601ZuluString());
+    answer($patient, $id, $proposal['id'], 'accept')->assertOk();
+
+    return [$id, $patient, $staff, $cutoff];
+}
+
+it('does not reopen a passed free-cancel cutoff through an acceptance, also after further moves', function (string $recordedBy) {
+    [$id, $patient, $staff, $cutoff] = accepted_late($this);
+
+    expect(read($patient, "/{$id}")->json('data.allowed_actions'))->toBe(['cancel']);
+    move_to($patient, $id, take_hold($patient, next_monday_slots($this)[2]))->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_window_closed');
+    $again = propose($staff, $id, next_monday_slots($this)[4])->assertCreated()->json('data.reschedule_proposal');
+    expect($again['free_cancel_until_if_accepted'])->toBe($cutoff->utc()->toIso8601ZuluString());
+    answer($patient, $id, $again['id'], 'accept')->assertOk();
+
+    act($recordedBy === 'patient' ? $patient : $staff, $id, 'cancel', ['reason' => $recordedBy === 'patient' ? 'OTHER' : 'PATIENT_REQUEST'])
+        ->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+})->with(['patient', 'staff for the patient']);
+
+it('keeps the provider cancel and the needs_rescheduling rights after a late acceptance', function () {
+    [$id, $patient, $staff, $cutoff] = accepted_late($this);
+    $other = DB::table('appointments')->where('id', $id)->value('free_cancel_until');
+    expect(CarbonImmutable::parse((string) $other)->equalTo($cutoff))->toBeTrue();
+
+    // Flagged again: move or cancel in full; the D-22a move does not reopen the old cutoff either.
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    expect(read($patient, "/{$id}")->json('data.allowed_actions'))->toBe(['cancel', 'reschedule']);
+    move_to($patient, $id, take_hold($patient, next_monday_slots($this)[2]))->assertOk();
+    expect(read($patient, "/{$id}")->json('data.allowed_actions'))->toBe(['cancel']);
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+
+    $second = paid_booking($patient, $this->slots[2]);
+    DB::table('appointments')->where('id', $second)->update(['free_cancel_until' => $cutoff]);
+    act($staff, $second, 'cancel', ['reason' => 'DOCTOR_UNAVAILABLE'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+});
+
+it('keeps the normal rules when the acceptance is before the cutoff, or the booking is flagged', function (bool $flagged) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => $flagged]);
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 00:00', 'Asia/Manila')->subDays($flagged ? 0 : 2));
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    $patient = session_for($this->patient);
+    $proposal = propose($staff, $id, next_monday_slots($this)[0])->assertCreated()->json('data.reschedule_proposal');
+    expect($proposal['free_cancel_until_if_accepted'])->toBe(CarbonImmutable::parse($proposal['starts_at'])->subDay()->toIso8601ZuluString());
+    answer($patient, $id, $proposal['id'], 'accept')->assertOk();
+
+    expect(DB::table('appointments')->where('id', $id)->value('free_cancel_until'))->toBeNull();
+    act($patient, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', 'FULL');
+})->with([true, false]);
+
+it('reopens an unanswered same-day time while it can still be booked', function () {
+    $id = paid_booking($this->headers, next_monday_slots($this)[0]);
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 07:00', 'Asia/Manila'));
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    // 11:30 today, 60 minute notice: bookable until 10:30, so held from 07:00 until 08:45.
+    $proposal = propose($staff, $id, $this->slots[6])->assertCreated()->json('data.reschedule_proposal');
+    expect($proposal['expires_at'])->toBe(CarbonImmutable::parse($this->monday.' 08:45', 'Asia/Manila')->utc()->toIso8601ZuluString());
+
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 09:00', 'Asia/Manila'));
+    take_hold(session_for(patient_account()), $this->slots[6]);
+});
+
+it('refuses acceptance once the proposer lost standing, and gives the time back', function (string $lost) {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    [$staffUser, $staff] = clinic_member($this->clinicId, Role::ClinicStaff);
+    $proposer = $lost === 'assignment' ? session_for(User::findOrFail($this->doctor->user_id)) : $staff;
+    $proposalId = propose($proposer, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal.id');
+    $old = starts_of($id);
+
+    match ($lost) {
+        'membership' => DB::table('clinic_members')->where('user_id', $staffUser->id)->delete(),
+        'account' => DB::table('users')->where('id', $staffUser->id)->update(['status' => 'SUSPENDED']),
+        'assignment' => DB::table('doctor_clinic_assignments')->where('doctor_profile_id', $this->doctor->id)->update(['status' => 'ENDED', 'effective_until' => now()]),
+    };
+    app('auth')->forgetGuards();
+    expect(read($this->headers, "/{$id}")->json('data.allowed_actions'))->toContain('decline_reschedule')->not->toContain('accept_reschedule');
+    answer($this->headers, $id, $proposalId, 'accept')->assertStatus(409)->assertJsonPath('reason_code', 'proposal_closed');
+
+    expect(starts_of($id))->toBe($old)
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe('SUPERSEDED')
+        ->and(slot_status($this->slots[2]))->toBe('OPEN')
+        ->and(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(0);
+})->with(['membership', 'account', 'assignment']);

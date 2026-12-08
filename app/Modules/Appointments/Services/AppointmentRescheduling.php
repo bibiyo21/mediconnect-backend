@@ -22,6 +22,8 @@ use Illuminate\Support\Facades\Log;
  * booking rules; no money moves. One transaction takes the new time and gives up the old one, so a refusal leaves the old time in place.
  * Lock order: hold, appointment, slot. appointments_doctor_no_overlap has the last word.
  *
+ * A doctor or clinic never moves a booking: they propose, and the patient's acceptance runs this same move (D-22b, RescheduleProposals).
+ *
  * Deliberately narrow, because the rules for the rest are not decided: the patient or guardian only, the same doctor and service, the same
  * price, and a paid booking only while it could still be cancelled for free, or while the clinic's or doctor's own change has it flagged
  * `needs_rescheduling` (D-22a). A move clears the flag, so the new time follows the normal rules.
@@ -38,9 +40,10 @@ final class AppointmentRescheduling
     /**
      * Whether this appointment, as it is now, may be moved by its patient. The new time is judged separately.
      *
+     * @param  bool  $window  whether the paid free-cancel window applies; not to a time the clinic or doctor proposed (D-22b)
      * @return array{0: string, 1: string}|null reason code and message when it may not
      */
-    public static function refusal(Appointment $appointment): ?array
+    public static function refusal(Appointment $appointment, bool $window = true): ?array
     {
         if ($appointment->status !== AppointmentStatus::Confirmed->value) {
             return ['reschedule_not_confirmed', 'Only a confirmed appointment can be moved.'];
@@ -51,9 +54,12 @@ final class AppointmentRescheduling
         }
         // Without this, a paid booking could be moved far ahead and then cancelled for a full refund (D-22). A flagged one already earns
         // that refund (D-22a); only provider and platform changes set the flag.
-        $hours = (int) ($appointment->policy_snapshot['free_cancellation_hours'] ?? config('appointments.policy_defaults.free_cancellation_hours'));
-        if ($appointment->fee_amount > 0 && ! $appointment->getAttribute('needs_rescheduling') && $now->gt($appointment->starts_at->subHours($hours))) {
-            return ['reschedule_window_closed', "A paid appointment can be moved up to {$hours} hours before it starts. Please speak to the clinic."];
+        if ($window && $appointment->fee_amount > 0 && ! $appointment->getAttribute('needs_rescheduling') && $now->gt($appointment->freeCancelUntil())) {
+            $message = $appointment->free_cancel_until === null
+                ? "A paid appointment can be moved up to {$appointment->freeCancellationHours()} hours before it starts. Please speak to the clinic."
+                : 'The time for changing this paid appointment yourself has passed. Please speak to the clinic.';
+
+            return ['reschedule_window_closed', $message];
         }
 
         return null;
@@ -78,7 +84,12 @@ final class AppointmentRescheduling
     private function move(string $appointmentId, string $reservationId, User $actor): Appointment
     {
         // Locked first (lock order), judged only after the caller's standing on the appointment.
-        $hold = AppointmentSlotReservation::query()->whereKey($reservationId)->where('booked_by_user_id', $actor->id)->lockForUpdate()->first();
+        // With the appointment's own holds (an open proposal's), which the move releases.
+        $hold = AppointmentSlotReservation::query()
+            ->where(fn ($q) => $q->where(fn ($own) => $own->whereKey($reservationId)->where('booked_by_user_id', $actor->id))
+                ->orWhere(fn ($open) => $open->where('appointment_id', $appointmentId)->where('status', 'ACTIVE')))
+            ->orderBy('id')->lockForUpdate()->get()
+            ->first(fn (AppointmentSlotReservation $h) => $h->id === strtolower($reservationId) && $h->booked_by_user_id === $actor->id);
         $appointment = Appointment::query()->whereKey($appointmentId)->lockForUpdate()->first();
         abort_if($appointment === null, 404, 'Appointment not found.');
         $this->assertPatient($actor, $appointment);
@@ -92,9 +103,22 @@ final class AppointmentRescheduling
         if ($hold->patient_profile_id !== $appointment->patient_profile_id) {
             throw new InvalidAppointmentTransition('The held time is for another patient.', 'reschedule_other_patient');
         }
+        $this->moveOnto($appointment, $hold, $actor, null, 'Your hold on this time has ended or was already used. Please choose a time again.');
+
+        return $appointment;
+    }
+
+    /**
+     * The move itself, for the patient's own hold and for a proposed one. The caller holds the hold and appointment row locks and has
+     * judged who may do this and whether the appointment may move.
+     *
+     * @param  string|null  $holdFor  the appointment the hold must belong to: none for the patient's own hold
+     */
+    public function moveOnto(Appointment $appointment, AppointmentSlotReservation $hold, User $actor, ?string $holdFor, string $gone): void
+    {
         $expiresAt = CarbonImmutable::parse((string) $hold->getAttribute('expires_at'));
-        if ($hold->status !== 'ACTIVE' || $expiresAt->lte(CarbonImmutable::now()) || $hold->appointment_id !== null || $hold->doctor_availability_slot_id === null) {
-            throw new SlotUnavailable('Your hold on this time has ended or was already used. Please choose a time again.');
+        if ($hold->status !== 'ACTIVE' || $expiresAt->lte(CarbonImmutable::now()) || $hold->appointment_id !== $holdFor || $hold->doctor_availability_slot_id === null) {
+            throw new SlotUnavailable($gone);
         }
 
         $slot = $this->slots->lockForBooking($hold->doctor_availability_slot_id);
@@ -108,12 +132,10 @@ final class AppointmentRescheduling
             $this->slots->release([$oldSlotId]);
         }
         $this->notices->rescheduled($appointment);
-
-        return $appointment;
     }
 
-    /** 404 without any standing, 403 for someone who may only read it; a doctor or clinic who may reschedule is told it is not offered yet. */
-    private function assertPatient(User $actor, Appointment $appointment): void
+    /** 404 without any standing, 403 for someone who may only read it; a doctor or clinic who may reschedule is told to propose instead. */
+    public function assertPatient(User $actor, Appointment $appointment): void
     {
         $party = $this->access->party($actor, $appointment, 'appointments.reschedule');
         if ($party === null) {
@@ -121,11 +143,11 @@ final class AppointmentRescheduling
             abort($sees ? 403 : 404, $sees ? 'You are not allowed to do this.' : 'Appointment not found.');
         }
         if ($party !== CancellationParty::Patient) {
-            throw new InvalidAppointmentTransition('Only the patient or their guardian can move an appointment for now.', 'reschedule_patient_only');
+            throw new InvalidAppointmentTransition('Only the patient or their guardian can do this. A clinic or doctor proposes a new time instead.', 'reschedule_patient_only');
         }
     }
 
-    private function assertSameTerms(Appointment $appointment, BookableSlot $slot): void
+    public function assertSameTerms(Appointment $appointment, BookableSlot $slot): void
     {
         // The mode, not the service row: editing a service replaces its row and repoints the mode (DoctorServices::change).
         if ($slot->doctorProfileId !== $appointment->doctor_profile_id || $slot->serviceModeId !== $appointment->getAttribute('doctor_service_mode_id')) {

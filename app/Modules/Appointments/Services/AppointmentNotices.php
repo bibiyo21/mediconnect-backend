@@ -31,6 +31,42 @@ final class AppointmentNotices
         $this->send($appointment, 'appointments.rescheduled', 'Appointment moved', 'Your appointment was moved to a new time. Open the app for details.', 'An appointment in your calendar was moved.');
     }
 
+    public function rescheduleProposed(Appointment $appointment): void
+    {
+        $this->patients($appointment, 'appointments.reschedule_proposed', 'New time proposed',
+            'A new time was proposed for your appointment. Open the app to accept or decline. Nothing changes unless you accept.');
+    }
+
+    public function rescheduleWithdrawn(Appointment $appointment): void
+    {
+        $this->patients($appointment, 'appointments.reschedule_withdrawn', 'Proposed time withdrawn', 'A proposed new time was withdrawn. Your appointment has not changed.');
+    }
+
+    /** To the person who proposed the time; null when they no longer have access to the appointment. */
+    public function rescheduleDeclined(Appointment $appointment, ?string $proposerId): void
+    {
+        if ($proposerId !== null) {
+            $this->notifications->notify($proposerId, 'appointments.reschedule_declined', 'Proposed time declined',
+                'A proposed new time was declined. The appointment has not changed.', ['appointment_id' => $appointment->id], false);
+        }
+    }
+
+    public function rescheduleExpired(Appointment $appointment, ?string $proposerId): void
+    {
+        if ($proposerId !== null) {
+            $this->notifications->notify($proposerId, 'appointments.reschedule_expired', 'Proposed time expired',
+                'A proposed new time was not answered. The appointment has not changed.', ['appointment_id' => $appointment->id], false);
+        }
+        $this->patients($appointment, 'appointments.reschedule_expired', 'Proposed time expired', 'A proposed new time has expired. Your appointment has not changed.');
+    }
+
+    private function patients(Appointment $appointment, string $type, string $title, string $body): void
+    {
+        foreach ($this->access->patientUserIds($appointment->patient_profile_id) as $userId) {
+            $this->notifications->notify($userId, $type, $title, $body, ['appointment_id' => $appointment->id], false);
+        }
+    }
+
     public function cancelled(Appointment $appointment): void
     {
         // The patient must be able to dispute a cancel that someone recorded as theirs.

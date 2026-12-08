@@ -4,6 +4,7 @@ namespace App\Modules\Scheduling\Contracts;
 
 use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 
 /**
@@ -19,6 +20,18 @@ interface BookableSlots
      * @throws SlotUnavailable
      */
     public function lockForBooking(string $slotId): BookableSlot;
+
+    /**
+     * Holds a time for a new time proposed on a booked appointment (D-22b), with the checks of any hold. The hold ends at the earliest of
+     * $notAfter, half way to the last moment the new time could still be booked (its start less the booking notice), and the current start
+     * less that notice (the current start itself once inside the notice). So an unanswered time reopens while others can still book it.
+     * It does not count towards the patient's own holds.
+     *
+     * @return array{id: string, expires_at: CarbonImmutable}
+     *
+     * @throws SlotUnavailable
+     */
+    public function holdForProposal(string $slotId, string $patientProfileId, string $appointmentId, User $actor, CarbonImmutable $notAfter, CarbonImmutable $currentStartsAt): array;
 
     public function markBooked(string $slotId): void;
 

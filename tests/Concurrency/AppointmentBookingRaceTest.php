@@ -7,7 +7,9 @@ use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Appointments\Services\AppointmentRescheduling;
+use App\Modules\Appointments\Services\RescheduleProposals;
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
 use App\Modules\Scheduling\Services\SlotHolds;
@@ -288,4 +290,136 @@ it('does not flag an appointment that left a removed time while availability was
     expect($results[0])->toHaveKey('ok')
         ->and((bool) DB::table('appointments')->where('id', $id)->value('needs_rescheduling'))->toBeFalse()
         ->and(DB::table('rescheduling_tasks')->where('appointment_id', $id)->count())->toBe(0);
+});
+
+/** A free CONFIRMED booking on the first Monday time, a proposal for the third one, and the clinic member who made it. */
+function proposed_move(object $test): array
+{
+    DB::table('doctor_services')->where('doctor_profile_id', $test->doctor->id)->update(['fee_amount' => 0]);
+    $id = app(AppointmentBooking::class)->book($test->hold, $test->userA)->id;
+    $slots = DB::table('doctor_availability_slots')->where('local_date', $test->slot->local_date)->orderBy('starts_at')->get();
+    $staff = clinic_member((string) $test->location->clinic_id, Role::ClinicStaff)[0];
+    app(RescheduleProposals::class)->propose($id, $slots[2]->id, $staff);
+
+    return [$id, (string) DB::table('appointment_reschedule_proposals')->value('id'), $slots, $staff];
+}
+
+function expect_one_consistent_end(string $id): void
+{
+    $appointment = DB::table('appointments')->where('id', $id)->first();
+    $live = $appointment->status === 'CANCELLED' ? [] : [$appointment->doctor_availability_slot_id];
+    expect(DB::table('appointment_reschedule_proposals')->where('status', 'PENDING')->count())->toBe(0)
+        ->and(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(0)
+        ->and(DB::table('doctor_availability_slots')->where('status', '<>', 'OPEN')->pluck('id')->all())->toBe($live);
+}
+
+it('ends in one consistent state when acceptance races a cancel', function () {
+    [$id, $proposal] = proposed_move($this);
+
+    $results = wi_race([
+        fn () => app(RescheduleProposals::class)->accept($id, $proposal, User::findOrFail($this->userA->id))->status,
+        fn () => app(AppointmentActions::class)->cancel($id, User::findOrFail($this->userA->id), CancellationReason::Other)->status,
+    ]);
+
+    // The cancel always lands; the acceptance lands first or is refused. Nobody deadlocks.
+    expect($results[1])->toHaveKey('ok')
+        ->and($results[0]['error'] ?? 'ok')->toBeIn(['ok', InvalidAppointmentTransition::class])
+        ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CANCELLED');
+    expect_one_consistent_end($id);
+});
+
+it('moves once when acceptance races the patient\'s own move', function () {
+    [$id, $proposal, $slots] = proposed_move($this);
+    $own = app(SlotHolds::class)->hold($slots[4]->id, $this->patientA, $this->userA)['id'];
+
+    $results = wi_race([
+        fn () => app(RescheduleProposals::class)->accept($id, $proposal, User::findOrFail($this->userA->id))->status,
+        fn () => app(AppointmentRescheduling::class)->reschedule($id, $own, User::findOrFail($this->userA->id))->status,
+    ]);
+
+    $accepted = isset($results[0]['ok']);
+    expect($results[1])->toHaveKey('ok')
+        ->and($results[0]['error'] ?? 'ok')->toBeIn(['ok', InvalidAppointmentTransition::class])
+        ->and(DB::table('appointments')->where('id', $id)->value('doctor_availability_slot_id'))->toBe($slots[4]->id)
+        ->and(DB::table('appointments')->where('id', $id)->value('reschedule_count'))->toBe($accepted ? 2 : 1)
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe($accepted ? 'ACCEPTED' : 'SUPERSEDED');
+    expect_one_consistent_end($id);
+});
+
+it('ends in one consistent state when acceptance races check-in', function () {
+    [$id, $proposal, , $staff] = proposed_move($this);
+    // Same day, before the start: both are still possible.
+    $this->travelTo(CarbonImmutable::parse((string) $this->slot->starts_at)->subMinutes(30));
+
+    $results = wi_race([
+        fn () => app(RescheduleProposals::class)->accept($id, $proposal, User::findOrFail($this->userA->id))->status,
+        fn () => app(AppointmentActions::class)->checkIn($id, User::findOrFail($staff->id))->status,
+    ]);
+
+    $appointment = DB::table('appointments')->where('id', $id)->first();
+    expect($results[0]['error'] ?? 'ok')->toBeIn(['ok', InvalidAppointmentTransition::class])
+        // Accepted first: the new time is still today, so check-in lands on it. Checked in first: nothing moves.
+        ->and($results[1])->toHaveKey('ok')
+        ->and($appointment->status)->toBe('CHECKED_IN')
+        ->and((int) $appointment->reschedule_count)->toBe(isset($results[0]['ok']) ? 1 : 0);
+    expect_one_consistent_end($id);
+});
+
+it('either accepts or expires at the expiry instant, never both', function () {
+    [$id, $proposal, $slots] = proposed_move($this);
+    $expires = CarbonImmutable::parse((string) DB::table('appointment_reschedule_proposals')->value('expires_at'));
+
+    // One clock just before the expiry, one on it.
+    $results = wi_race([
+        function () use ($id, $proposal, $expires) {
+            CarbonImmutable::setTestNow($expires->subSecond());
+
+            return app(RescheduleProposals::class)->accept($id, $proposal, User::findOrFail($this->userA->id))->status;
+        },
+        function () use ($expires) {
+            CarbonImmutable::setTestNow($expires);
+
+            return app(RescheduleProposals::class)->expireDue();
+        },
+    ]);
+
+    $accepted = isset($results[0]['ok']);
+    expect($results[1])->toHaveKey('ok')
+        ->and($results[0]['error'] ?? 'ok')->toBeIn(['ok', InvalidAppointmentTransition::class])
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe($accepted ? 'ACCEPTED' : 'EXPIRED')
+        ->and(DB::table('appointments')->where('id', $id)->value('doctor_availability_slot_id'))->toBe($slots[$accepted ? 2 : 0]->id);
+    expect_one_consistent_end($id);
+});
+
+it('keeps one open proposal when two are made at once', function () {
+    DB::table('doctor_services')->where('doctor_profile_id', $this->doctor->id)->update(['fee_amount' => 0]);
+    $id = app(AppointmentBooking::class)->book($this->hold, $this->userA)->id;
+    $slots = DB::table('doctor_availability_slots')->where('local_date', $this->slot->local_date)->orderBy('starts_at')->get();
+    $staff = [clinic_member((string) $this->location->clinic_id, Role::ClinicStaff)[0], clinic_member((string) $this->location->clinic_id, Role::ClinicStaff)[0]];
+
+    $results = wi_race([
+        fn () => app(RescheduleProposals::class)->propose($id, $slots[2]->id, User::findOrFail($staff[0]->id))->status,
+        fn () => app(RescheduleProposals::class)->propose($id, $slots[4]->id, User::findOrFail($staff[1]->id))->status,
+    ]);
+
+    expect(array_filter($results, fn (array $r) => isset($r['ok'])))->toHaveCount(1)
+        ->and(array_values(array_filter(array_column($results, 'error'))))->toBe([InvalidAppointmentTransition::class])
+        ->and(DB::table('appointment_reschedule_proposals')->where('status', 'PENDING')->count())->toBe(1)
+        ->and(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(1);
+});
+
+it('ends in one consistent state when acceptance races a withdrawal', function () {
+    [$id, $proposal, $slots, $staff] = proposed_move($this);
+
+    $results = wi_race([
+        fn () => app(RescheduleProposals::class)->accept($id, $proposal, User::findOrFail($this->userA->id))->status,
+        fn () => app(RescheduleProposals::class)->withdraw($id, $proposal, User::findOrFail($staff->id))->status,
+    ]);
+
+    $accepted = isset($results[0]['ok']);
+    expect(isset($results[1]['ok']))->toBe(! $accepted)
+        ->and($results[$accepted ? 1 : 0]['error'])->toBe(InvalidAppointmentTransition::class)
+        ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe($accepted ? 'ACCEPTED' : 'WITHDRAWN')
+        ->and(DB::table('appointments')->where('id', $id)->value('doctor_availability_slot_id'))->toBe($slots[$accepted ? 2 : 0]->id);
+    expect_one_consistent_end($id);
 });

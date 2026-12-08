@@ -43,7 +43,8 @@ final class PayableAppointmentsService implements PayableAppointments
     {
         $hold = $this->lockHold($appointmentId);
         $appointment = Appointment::query()->find($appointmentId);
-        if ($hold === null || $appointment === null) {
+        // Only a booking awaiting payment: a CONFIRMED one's live hold is a proposed new time (D-22b).
+        if ($hold === null || $appointment === null || $appointment->status !== AppointmentStatus::PendingPayment->value) {
             return null;
         }
         /** @var CarbonImmutable $expires */

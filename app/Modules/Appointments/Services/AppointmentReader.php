@@ -8,20 +8,27 @@ use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Models\AppointmentStatusHistory;
+use App\Modules\Appointments\Models\RescheduleProposal;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Users\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 
 /** Reads are scoped in the query itself, so rows the caller has no standing for are never loaded (rbac-permissions.md §1). */
 final class AppointmentReader
 {
     private const PAGE = 20;
 
-    public function __construct(private readonly AppointmentAccess $access, private readonly AppointmentPaymentOffer $payments) {}
+    public function __construct(
+        private readonly AppointmentAccess $access,
+        private readonly AppointmentPaymentOffer $payments,
+        private readonly RescheduleProposals $proposals,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $filters
@@ -68,7 +75,9 @@ final class AppointmentReader
         $doctors = DoctorProfile::query()->whereIn('id', $ids('doctor_profile_id'))->get(['id', 'display_name'])->keyBy('id');
         $locations = ClinicLocation::query()->with('clinic')->whereIn('id', $ids('clinic_location_id'))->get()->keyBy('id');
         $services = DoctorService::query()->whereIn('id', $ids('doctor_service_id'))->get(['id', 'name'])->keyBy('id');
-        $holds = AppointmentSlotReservation::query()->whereIn('appointment_id', array_map(fn (Appointment $a) => $a->id, $appointments))->where('status', 'ACTIVE')->get()->keyBy('appointment_id');
+        $holds = AppointmentSlotReservation::query()->whereIn('appointment_id', array_map(fn (Appointment $a) => $a->id, $appointments))->where('status', 'ACTIVE')
+            // hold_expires_at is about payment; a proposed new time's hold is not that.
+            ->whereNotIn('id', DB::table('appointment_reschedule_proposals')->select('reservation_id'))->get()->keyBy('appointment_id');
 
         return array_map(fn (Appointment $a) => [
             'appointment' => $a,
@@ -87,15 +96,39 @@ final class AppointmentReader
      */
     public function detail(User $user, Appointment $appointment): array
     {
+        $proposal = RescheduleProposal::openFor($appointment->id);
+
         return [
             ...$this->present([$appointment])[0],
+            'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal),
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
-            'allowed_actions' => $this->allowedActions($user, $appointment),
+            'allowed_actions' => $this->allowedActions($user, $appointment, $proposal),
+        ];
+    }
+
+    /** @return array<string, string|null> */
+    private function presentProposal(Appointment $appointment, RescheduleProposal $proposal): array
+    {
+        $hold = AppointmentSlotReservation::query()->findOrFail($proposal->reservation_id);
+        /** @var CarbonImmutable $starts */
+        $starts = $hold->getAttribute('starts_at');
+        /** @var CarbonImmutable $ends */
+        $ends = $hold->getAttribute('ends_at');
+        $after = clone $appointment;
+        $after->setAttribute('free_cancel_until', $appointment->freeCancelUntilKeptOnAccept());
+
+        return [
+            'id' => $proposal->id,
+            'proposed_by' => $proposal->proposed_by_party,
+            'starts_at' => $starts->utc()->toIso8601ZuluString(),
+            'ends_at' => $ends->utc()->toIso8601ZuluString(),
+            'expires_at' => $proposal->expires_at->utc()->toIso8601ZuluString(),
+            'free_cancel_until_if_accepted' => $appointment->fee_amount === 0 ? null : $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
         ];
     }
 
     /** @return list<string> */
-    private function allowedActions(User $user, Appointment $appointment): array
+    private function allowedActions(User $user, Appointment $appointment, ?RescheduleProposal $proposal): array
     {
         $from = AppointmentStatus::from($appointment->status);
         $actions = $this->payments->offered($user, $appointment->id) ? ['pay'] : [];
@@ -106,6 +139,18 @@ final class AppointmentReader
         }
         if ($this->access->party($user, $appointment, 'appointments.reschedule') === CancellationParty::Patient && AppointmentRescheduling::refusal($appointment) === null) {
             $actions[] = 'reschedule';
+        }
+        if ($proposal !== null && $this->access->party($user, $appointment, 'appointments.reschedule') === CancellationParty::Patient) {
+            if ($this->proposals->proposerStillStands($appointment, $proposal)) {
+                $actions[] = 'accept_reschedule';
+            }
+            $actions[] = 'decline_reschedule';
+        }
+        $provider = $this->proposals->providerParty($user, $appointment);
+        if ($provider !== null && $proposal !== null) {
+            $actions[] = 'withdraw_reschedule';
+        } elseif ($provider !== null && $this->proposals->mayPropose($provider, $appointment) && AppointmentRescheduling::refusal($appointment, window: false) === null) {
+            $actions[] = 'propose_reschedule';
         }
         $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
         if ($desk === CancellationParty::Clinic || ($desk === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment))) {

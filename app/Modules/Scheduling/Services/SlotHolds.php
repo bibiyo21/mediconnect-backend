@@ -44,8 +44,12 @@ final class SlotHolds
         private readonly UnpaidAppointments $unpaid,
     ) {}
 
-    /** @return array{id: string, slot_id: string, starts_at: CarbonImmutable, ends_at: CarbonImmutable, expires_at: CarbonImmutable} */
-    public function hold(string $slotId, string $patientProfileId, User $actor, ?string $idempotencyKey = null): array
+    /**
+     * @param  string|null  $appointmentId  set only for a time proposed on a booked appointment (D-22b), with $notAfter as the latest expiry
+     *                                      and $currentStartsAt as that appointment's start (see BookableSlots::holdForProposal)
+     * @return array{id: string, slot_id: string, starts_at: CarbonImmutable, ends_at: CarbonImmutable, expires_at: CarbonImmutable}
+     */
+    public function hold(string $slotId, string $patientProfileId, User $actor, ?string $idempotencyKey = null, ?string $appointmentId = null, ?CarbonImmutable $notAfter = null, ?CarbonImmutable $currentStartsAt = null): array
     {
         $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->first(['doctor_profile_id', 'starts_at', 'ends_at']) ?? throw new SlotUnavailable;
         $lock = Cache::lock("appointment:lock:{$slot->doctor_profile_id}:{$slotId}", 10);
@@ -55,7 +59,7 @@ final class SlotHolds
         }
 
         try {
-            $result = DB::transaction(function () use ($slot, $slotId, $patientProfileId, $actor, $idempotencyKey) {
+            $result = DB::transaction(function () use ($slot, $slotId, $patientProfileId, $actor, $idempotencyKey, $appointmentId, $notAfter, $currentStartsAt) {
                 DB::statement("SET LOCAL lock_timeout = '".(int) config('scheduling.hold_lock_timeout_ms', 3000)."ms'");
                 $now = CarbonImmutable::now();
 
@@ -76,18 +80,21 @@ final class SlotHolds
                     throw new SlotUnavailable;
                 }
 
-                $live = DB::table('appointment_slot_reservations')->where('patient_profile_id', $patientProfileId)->where('status', 'ACTIVE')->where('expires_at', '>', $now)->count();
-                if ($live >= self::MAX_LIVE_HOLDS_PER_PATIENT) {
+                // Times a clinic or doctor proposed are not the patient's own holds.
+                $live = DB::table('appointment_slot_reservations')->where('patient_profile_id', $patientProfileId)->where('status', 'ACTIVE')->where('expires_at', '>', $now)
+                    ->whereNotIn('id', DB::table('appointment_reschedule_proposals')->select('reservation_id'))->count();
+                if ($appointmentId === null && $live >= self::MAX_LIVE_HOLDS_PER_PATIENT) {
                     throw ValidationException::withMessages(['slot_id' => ['You already have '.self::MAX_LIVE_HOLDS_PER_PATIENT.' times on hold. Release one or let it expire first.']]);
                 }
 
                 $policy = $this->policies->resolve((string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id);
                 $id = (string) Str::uuid7();
-                $expires = $now->addMinutes((int) $policy['reservation_hold_minutes']);
+                $expires = $notAfter === null || $currentStartsAt === null ? $now->addMinutes((int) $policy['reservation_hold_minutes'])
+                    : $this->proposalExpiry($now, $notAfter, CarbonImmutable::parse((string) $slot->starts_at), $currentStartsAt, (int) $policy['min_booking_notice_minutes']);
                 DB::table('appointment_slot_reservations')->insert([
                     'id' => $id, 'doctor_availability_slot_id' => $slotId, 'doctor_profile_id' => $slot->doctor_profile_id,
                     'starts_at' => $slot->starts_at, 'ends_at' => $slot->ends_at, 'patient_profile_id' => $patientProfileId,
-                    'booked_by_user_id' => $actor->id, 'status' => 'ACTIVE', 'expires_at' => $expires, 'idempotency_key' => $idempotencyKey,
+                    'booked_by_user_id' => $actor->id, 'appointment_id' => $appointmentId, 'status' => 'ACTIVE', 'expires_at' => $expires, 'idempotency_key' => $idempotencyKey,
                     'created_at' => $now, 'updated_at' => $now,
                 ]);
                 DB::table('doctor_availability_slots')->where('id', $slotId)->update(['status' => 'HELD', 'updated_at' => $now]);
@@ -111,10 +118,25 @@ final class SlotHolds
             $lock->release();
         }
 
-        AvailabilityCache::bump($result['doctor_id']);
+        // After the caller's transaction too, when there is one.
+        DB::afterCommit(fn () => AvailabilityCache::bump($result['doctor_id']));
         unset($result['doctor_id']);
 
         return $result;
+    }
+
+    private function proposalExpiry(CarbonImmutable $now, CarbonImmutable $notAfter, CarbonImmutable $newStart, CarbonImmutable $currentStart, int $notice): CarbonImmutable
+    {
+        // revalidate() has checked that the new start is at least the notice away.
+        $bookable = (int) $now->diffInSeconds($newStart->subMinutes($notice));
+        $current = $currentStart->subMinutes($notice);
+        $expires = $notAfter->min($now->addSeconds(intdiv($bookable, 2)))->min($current->gt($now) ? $current : $currentStart);
+        if ($expires->lte($now)) {
+            $this->rejected('policy');
+            throw new SlotUnavailable('This time is too close to be proposed. Please choose a later time.');
+        }
+
+        return $expires;
     }
 
     /** Releases the caller's own hold early. */

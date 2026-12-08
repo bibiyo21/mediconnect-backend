@@ -6,6 +6,7 @@ use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -35,6 +36,13 @@ final class BookableSlotsService implements BookableSlots
             CarbonImmutable::parse((string) $slot->starts_at)->utc(), CarbonImmutable::parse((string) $slot->ends_at)->utc(),
             (string) ($row->timezone ?? config('mediconnect.timezone')), (int) $row->fee_amount, (string) $row->currency, $rules,
         );
+    }
+
+    public function holdForProposal(string $slotId, string $patientProfileId, string $appointmentId, User $actor, CarbonImmutable $notAfter, CarbonImmutable $currentStartsAt): array
+    {
+        $hold = $this->holds->hold($slotId, $patientProfileId, $actor, appointmentId: $appointmentId, notAfter: $notAfter, currentStartsAt: $currentStartsAt);
+
+        return ['id' => $hold['id'], 'expires_at' => $hold['expires_at']];
     }
 
     public function markBooked(string $slotId): void

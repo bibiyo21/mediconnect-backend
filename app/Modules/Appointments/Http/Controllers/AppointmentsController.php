@@ -3,10 +3,12 @@
 namespace App\Modules\Appointments\Http\Controllers;
 
 use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Http\Requests\AnswerRescheduleProposalRequest;
 use App\Modules\Appointments\Http\Requests\BookAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\CancelAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\HandleAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\ListAppointmentsRequest;
+use App\Modules\Appointments\Http\Requests\ProposeRescheduleRequest;
 use App\Modules\Appointments\Http\Requests\RescheduleAppointmentRequest;
 use App\Modules\Appointments\Http\Resources\AppointmentDetailResource;
 use App\Modules\Appointments\Http\Resources\AppointmentResource;
@@ -15,6 +17,7 @@ use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Appointments\Services\AppointmentReader;
 use App\Modules\Appointments\Services\AppointmentRescheduling;
+use App\Modules\Appointments\Services\RescheduleProposals;
 use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Http\JsonResponse;
@@ -31,6 +34,7 @@ final class AppointmentsController
         private readonly AppointmentActions $actions,
         private readonly AppointmentReader $reader,
         private readonly AppointmentRescheduling $rescheduling,
+        private readonly RescheduleProposals $proposals,
     ) {}
 
     /**
@@ -98,6 +102,42 @@ final class AppointmentsController
         return $this->respond($this->rescheduling->reschedule($id, (string) $request->validated('reservation_id'), $this->user($request)));
     }
 
+    /**
+     * Propose a new time (clinic or doctor).
+     *
+     * Needs an `Idempotency-Key`. Nothing moves until the patient or guardian accepts. The time is held up to 24 hours, less for a near
+     * time, so that others can still book it if there is no answer. CONFIRMED appointments before their start; the same doctor, service and fee; one open proposal per
+     * appointment (reason_code `proposal_open`).
+     */
+    public function propose(ProposeRescheduleRequest $request, string $id): JsonResponse
+    {
+        return $this->detail($request, $this->proposals->propose($id, (string) $request->validated('slot_id'), $this->user($request)), 201);
+    }
+
+    /**
+     * Accept a proposed time (patient or guardian).
+     *
+     * Needs an `Idempotency-Key`. Moves the appointment as a reschedule does, also inside the free-cancel window. A cutoff that had already
+     * passed on an unflagged paid appointment stays passed after the move; otherwise the new time follows the normal cancel rules. `409 SLOT_UNAVAILABLE` when the time can no longer be given; reason_code `proposal_closed` when it was
+     * withdrawn, declined, replaced or has expired, or the proposer no longer has access. Any refusal leaves the appointment as it was.
+     */
+    public function acceptProposal(AnswerRescheduleProposalRequest $request, string $id, string $proposalId): JsonResponse
+    {
+        return $this->detail($request, $this->proposals->accept($id, $proposalId, $this->user($request)));
+    }
+
+    /** Decline a proposed time (patient or guardian). Needs an `Idempotency-Key`. The appointment does not change. */
+    public function declineProposal(AnswerRescheduleProposalRequest $request, string $id, string $proposalId): JsonResponse
+    {
+        return $this->detail($request, $this->proposals->decline($id, $proposalId, $this->user($request)));
+    }
+
+    /** Withdraw a proposed time (clinic or doctor). Needs an `Idempotency-Key`. The appointment does not change. */
+    public function withdrawProposal(AnswerRescheduleProposalRequest $request, string $id, string $proposalId): JsonResponse
+    {
+        return $this->detail($request, $this->proposals->withdraw($id, $proposalId, $this->user($request)));
+    }
+
     /** Record that the patient has arrived (clinic or doctor, on the day). Needs an `Idempotency-Key`. */
     public function checkIn(HandleAppointmentRequest $request, string $id): JsonResponse
     {
@@ -108,6 +148,11 @@ final class AppointmentsController
     public function noShow(HandleAppointmentRequest $request, string $id): JsonResponse
     {
         return $this->respond($this->actions->noShow($id, $this->user($request)));
+    }
+
+    private function detail(Request $request, Appointment $appointment, int $status = 200): JsonResponse
+    {
+        return ApiResponse::success(new AppointmentDetailResource($this->reader->detail($this->user($request), $appointment->refresh())), status: $status);
     }
 
     private function respond(Appointment $appointment, int $status = 200): JsonResponse
