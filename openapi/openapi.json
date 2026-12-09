@@ -23529,7 +23529,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "Null means withheld (no `payments.view` for this scope), not zero. Amounts are integer minor units.",
+                        "description": "Null means withheld (no `payments.view` for this scope), not zero. `amount` is integer minor units (D-18); `formatted` is the display string from the shared Money object.",
                         "properties": {
                             "captured": {
                                 "type": "array",
@@ -23545,12 +23545,16 @@
                                         },
                                         "amount": {
                                             "type": "integer"
+                                        },
+                                        "formatted": {
+                                            "type": "string"
                                         }
                                     },
                                     "required": [
                                         "currency",
                                         "count",
-                                        "amount"
+                                        "amount",
+                                        "formatted"
                                     ]
                                 }
                             },
@@ -23579,13 +23583,17 @@
                                         },
                                         "amount": {
                                             "type": "integer"
+                                        },
+                                        "formatted": {
+                                            "type": "string"
                                         }
                                     },
                                     "required": [
                                         "status",
                                         "currency",
                                         "count",
-                                        "amount"
+                                        "amount",
+                                        "formatted"
                                     ]
                                 }
                             }

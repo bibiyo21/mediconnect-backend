@@ -4,6 +4,7 @@ namespace App\Modules\Reporting\Services;
 
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Users\Models\User;
+use App\Shared\ValueObjects\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -23,7 +24,7 @@ final class OperationalReport
      * @return array{
      *   global: bool,
      *   bookings: array{total: int, reached_confirmed: int, by_status: array<string, int>},
-     *   money: array{captured: list<array{currency: string, count: int, amount: int}>, refunds: list<array{status: string, currency: string, count: int, amount: int}>}|null
+     *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>}|null
      * }
      */
     public function for(User $user, CarbonImmutable $start, CarbonImmutable $end): array
@@ -78,7 +79,7 @@ final class OperationalReport
 
     /**
      * @param  callable(Builder): Builder  $narrow
-     * @return array{captured: list<array{currency: string, count: int, amount: int}>, refunds: list<array{status: string, currency: string, count: int, amount: int}>}
+     * @return array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>}
      */
     private function money(callable $narrow, CarbonImmutable $start, CarbonImmutable $end): array
     {
@@ -98,9 +99,11 @@ final class OperationalReport
         return [
             'captured' => array_values($captured->map(fn (stdClass $r) => [
                 'currency' => (string) $r->currency, 'count' => (int) $r->total, 'amount' => (int) $r->amount,
+                'formatted' => Money::of((int) $r->amount, (string) $r->currency)->format(),
             ])->all()),
             'refunds' => array_values($refunds->map(fn (stdClass $r) => [
                 'status' => (string) $r->status, 'currency' => (string) $r->currency, 'count' => (int) $r->total, 'amount' => (int) $r->amount,
+                'formatted' => Money::of((int) $r->amount, (string) $r->currency)->format(),
             ])->all()),
         ];
     }

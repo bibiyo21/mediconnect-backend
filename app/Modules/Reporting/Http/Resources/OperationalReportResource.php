@@ -14,7 +14,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *   timezone: string,
  *   global: bool,
  *   bookings: array{total: int, reached_confirmed: int, by_status: array<string, int>},
- *   money: array{captured: list<array{currency: string, count: int, amount: int}>, refunds: list<array{status: string, currency: string, count: int, amount: int}>}|null
+ *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>}|null
  * } $resource
  */
 final class OperationalReportResource extends JsonResource
@@ -40,11 +40,11 @@ final class OperationalReportResource extends JsonResource
                 /** @var array{PENDING_PAYMENT: int, PENDING_CONFIRMATION: int, CONFIRMED: int, CHECKED_IN: int, IN_PROGRESS: int, COMPLETED: int, CANCELLED: int, EXPIRED: int, NO_SHOW: int, INTERRUPTED: int} */
                 'by_status' => $this->resource['bookings']['by_status'],
             ],
-            /** Null means withheld (no `payments.view` for this scope), not zero. Amounts are integer minor units. */
+            /** Null means withheld (no `payments.view` for this scope), not zero. `amount` is integer minor units (D-18); `formatted` is the display string from the shared Money object. */
             'money' => $money === null ? null : [
-                /** @var list<array{currency: string, count: int, amount: int}> Payments captured in the period, before refunds. */
+                /** @var list<array{currency: string, count: int, amount: int, formatted: string}> Payments captured in the period, before refunds. */
                 'captured' => $money['captured'],
-                /** @var list<array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED', currency: string, count: int, amount: int}> Refunds requested in the period, by their state now. */
+                /** @var list<array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED', currency: string, count: int, amount: int, formatted: string}> Refunds requested in the period, by their state now. */
                 'refunds' => $money['refunds'],
             ],
         ];

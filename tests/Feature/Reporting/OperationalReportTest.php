@@ -106,10 +106,10 @@ it('gives platform finance and admin roles everything, with money', function (Ro
         ->and($data['bookings']['reached_confirmed'])->toBe(3)
         ->and($data['bookings']['by_status'])->toMatchArray(['COMPLETED' => 1, 'CANCELLED' => 1, 'CONFIRMED' => 1, 'EXPIRED' => 1, 'NO_SHOW' => 0])
         ->and($data['money'])->toBe([
-            'captured' => [['currency' => 'PHP', 'count' => 3, 'amount' => 11100]],
+            'captured' => [['currency' => 'PHP', 'count' => 3, 'amount' => 11100, 'formatted' => '₱111.00']],
             'refunds' => [
-                ['status' => 'REQUESTED', 'currency' => 'PHP', 'count' => 1, 'amount' => 4000],
-                ['status' => 'SUCCEEDED', 'currency' => 'PHP', 'count' => 1, 'amount' => 400],
+                ['status' => 'REQUESTED', 'currency' => 'PHP', 'count' => 1, 'amount' => 4000, 'formatted' => '₱40.00'],
+                ['status' => 'SUCCEEDED', 'currency' => 'PHP', 'count' => 1, 'amount' => 400, 'formatted' => '₱4.00'],
             ],
         ]);
 })->with([Role::SuperAdmin, Role::Admin, Role::FinanceOfficer]);
@@ -137,8 +137,8 @@ it('gives a doctor only their own bookings and money', function () {
 
     expect($data['scope'])->toBe('OWN')
         ->and($data['bookings']['total'])->toBe(2)
-        ->and($data['money']['captured'])->toBe([['currency' => 'PHP', 'count' => 2, 'amount' => 1100]])
-        ->and($data['money']['refunds'])->toBe([['status' => 'SUCCEEDED', 'currency' => 'PHP', 'count' => 1, 'amount' => 400]]);
+        ->and($data['money']['captured'])->toBe([['currency' => 'PHP', 'count' => 2, 'amount' => 1100, 'formatted' => '₱11.00']])
+        ->and($data['money']['refunds'])->toBe([['status' => 'SUCCEEDED', 'currency' => 'PHP', 'count' => 1, 'amount' => 400, 'formatted' => '₱4.00']]);
 });
 
 it('gives a clinic manager only the locations their membership covers, never online bookings', function () {
@@ -203,7 +203,7 @@ it('dates every figure by Asia/Manila days', function () {
     $data = get_report(session_for(account(Role::FinanceOfficer)), '2027-03-01', '2027-03-01')->assertOk()->json('data');
 
     expect($data['bookings']['total'])->toBe(2)
-        ->and($data['money']['captured'])->toBe([['currency' => 'PHP', 'count' => 2, 'amount' => 110]])
+        ->and($data['money']['captured'])->toBe([['currency' => 'PHP', 'count' => 2, 'amount' => 110, 'formatted' => '₱1.10']])
         ->and($data['money']['refunds'][0]['amount'])->toBe(110);
 });
 
@@ -217,6 +217,114 @@ it('accepts 92 days and refuses longer, reversed or malformed periods', function
     app('auth')->forgetGuards();
     $this->getJson('/api/v1/admin/reports', $headers)->assertUnprocessable()->assertJsonValidationErrorFor('from');
     get_report($headers, 'x', 'y')->assertUnprocessable();
+});
+
+it('refuses dates that do not exist', function (string $from, string $to) {
+    get_report(session_for(account(Role::Admin)), $from, $to)->assertUnprocessable()->assertJsonValidationErrors(['from', 'to']);
+})->with([
+    'no 30 February' => ['2027-02-30', '2027-02-30'],
+    'no 29 February in a common year' => ['2027-02-29', '2027-02-29'],
+    'no 31 April' => ['2027-04-31', '2027-04-31'],
+    'no month 13' => ['2027-13-01', '2027-13-01'],
+    'no day 0' => ['2027-03-00', '2027-03-00'],
+]);
+
+it('accepts 29 February in a leap year', function () {
+    get_report(session_for(account(Role::Admin)), '2028-02-29', '2028-02-29')->assertOk();
+});
+
+it('answers an empty period with zeros and empty money lists, not null', function () {
+    report_world();
+
+    $data = get_report(session_for(account(Role::FinanceOfficer)), '2027-01-01', '2027-01-07')->assertOk()->json('data');
+
+    expect($data['bookings']['total'])->toBe(0)
+        ->and($data['bookings']['reached_confirmed'])->toBe(0)
+        ->and(array_sum($data['bookings']['by_status']))->toBe(0)
+        ->and(count($data['bookings']['by_status']))->toBe(10)
+        ->and($data['money'])->toBe(['captured' => [], 'refunds' => []]);
+});
+
+it('counts a booking made exactly at the start of the period and not one at its end', function () {
+    report_booking($this->doctor->id, $this->locationA, 'CONFIRMED', '2027-03-01 00:00:00');   // first instant: in
+    report_booking($this->doctor->id, $this->locationA, 'CONFIRMED', '2027-03-04 00:00:00');   // first instant after `to`: out
+
+    get_report(session_for(account(Role::Admin)), '2027-03-01', '2027-03-03')->assertOk()->assertJsonPath('data.bookings.total', 1);
+    get_report(session_for(account(Role::Admin)), '2027-03-04', '2027-03-04')->assertOk()->assertJsonPath('data.bookings.total', 1);
+});
+
+it('groups money by currency and keeps each currency apart', function () {
+    $usd = report_booking($this->doctor->id, $this->locationA, 'COMPLETED');
+    $php = report_booking($this->doctor->id, $this->locationA, 'COMPLETED');
+    report_payment($php, 150000);
+    $paymentId = report_payment($usd, 2500);
+    DB::table('payments')->where('id', $paymentId)->update(['currency' => 'USD']);
+
+    $money = get_report(session_for(account(Role::FinanceOfficer)))->assertOk()->json('data.money');
+
+    expect($money['captured'])->toBe([
+        ['currency' => 'PHP', 'count' => 1, 'amount' => 150000, 'formatted' => '₱1,500.00'],
+        ['currency' => 'USD', 'count' => 1, 'amount' => 2500, 'formatted' => 'USD 25.00'],
+    ]);
+});
+
+it('sums large amounts as integers without overflow into floats', function () {
+    $a = report_booking($this->doctor->id, $this->locationA, 'COMPLETED');
+    $b = report_booking($this->doctor->id, $this->locationA, 'COMPLETED');
+    report_payment($a, 4_000_000_000_000);
+    report_payment($b, 4_000_000_000_001);
+
+    $row = get_report(session_for(account(Role::Admin)))->assertOk()->json('data.money.captured.0');
+
+    expect($row['amount'])->toBe(8_000_000_000_001)->and($row['count'])->toBe(2);
+});
+
+it('reports a full 92-day range with data spread across it', function () {
+    foreach ([0, 30, 60, 91] as $offset) {
+        $at = CarbonImmutable::parse('2027-01-01 09:00', 'Asia/Manila')->addDays($offset)->format('Y-m-d H:i:s');
+        report_payment(report_booking($this->doctor->id, $this->locationA, 'COMPLETED', $at), 100, $at);
+    }
+
+    $data = get_report(session_for(account(Role::Admin)), '2027-01-01', '2027-04-02')->assertOk()->json('data');
+
+    expect($data['bookings']['total'])->toBe(4)->and($data['money']['captured'][0]['amount'])->toBe(400);
+});
+
+it('does not add the clinic and doctor scopes of a caller with both twice, nor widen either', function () {
+    report_world();
+    $user = $this->doctor->user;
+    app(AssignsRoles::class)->assign($user, Role::ClinicManager);
+    DB::table('clinic_members')->insert(['id' => (string) Str::uuid7(), 'clinic_id' => $this->clinicId, 'user_id' => $user->id, 'member_role' => 'CLINIC_MANAGER', 'status' => 'ACTIVE', 'joined_at' => now()]);
+
+    // Own doctor bookings (A, online) plus location A and B of the clinic: the other doctor's booking at B joins, their online one does not.
+    $data = get_report(session_for($user->refresh()))->assertOk()->json('data');
+
+    expect($data['scope'])->toBe('OWN')->and($data['bookings']['total'])->toBe(3);
+});
+
+it('withholds money from a patient who also holds a platform reports role', function () {
+    report_world();
+    $user = account(Role::Moderator);
+    app(AssignsRoles::class)->assign($user, Role::Patient);
+
+    get_report(session_for($user->refresh()))->assertOk()->assertJsonPath('data.scope', 'GLOBAL')->assertJsonPath('data.money', null);
+});
+
+it('keeps a support agent who is also a clinic manager inside the clinic scope', function () {
+    report_world();
+    $user = account(Role::SupportAgent);
+    app(AssignsRoles::class)->assign($user, Role::ClinicManager);
+    DB::table('clinic_members')->insert(['id' => (string) Str::uuid7(), 'clinic_id' => $this->clinicId, 'user_id' => $user->id, 'member_role' => 'CLINIC_MANAGER', 'status' => 'ACTIVE', 'joined_at' => now()]);
+
+    $data = get_report(session_for($user->refresh()))->assertOk()->json('data');
+
+    expect($data['scope'])->toBe('OWN')->and($data['bookings']['total'])->toBe(2)->and($data['money']['captured'][0]['amount'])->toBe(10100);
+});
+
+it('has the indexes the report filters on', function () {
+    $names = DB::table('pg_indexes')->whereIn('indexname', ['ix_appointments_created_at', 'ix_payments_paid_at', 'ix_refunds_created_at'])->pluck('indexname')->all();
+
+    expect($names)->toHaveCount(3);
 });
 
 it('returns no identifiers', function () {
