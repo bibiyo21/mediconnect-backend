@@ -199,7 +199,8 @@ return new class extends Migration
             $table->char('membership_number_hash', 64);
             // Null when the number is too short to show any of it safely (MaskedIdentifier).
             $table->string('membership_number_last4', 4)->nullable();
-            $table->string('member_name', 200);
+            // The member's name as printed on the card, application-encrypted (Laravel encrypted cast) as walk-in guest_name_encrypted.
+            $table->text('member_name_encrypted');
             $table->uuid('principal_member_id')->nullable();
             $table->string('relationship_to_principal', 10)->nullable();
             $table->date('valid_from')->nullable();
@@ -217,7 +218,7 @@ return new class extends Migration
             AND verification_status IN ('UNVERIFIED', 'PENDING', 'VERIFIED', 'REJECTED', 'EXPIRED')
             AND membership_number_hash ~ '^[0-9a-f]{64}$'
             AND (membership_number_last4 IS NULL OR membership_number_last4 ~ '^[A-Z0-9]{4}$')
-            AND btrim(member_name) <> ''
+            AND member_name_encrypted <> ''
             AND (relationship_to_principal IS NULL OR relationship_to_principal IN ('SELF', 'SPOUSE', 'CHILD', 'PARENT', 'OTHER'))
             AND (principal_member_id IS NULL OR (principal_member_id <> id AND relationship_to_principal IN ('SPOUSE', 'CHILD', 'PARENT', 'OTHER')))
             AND (valid_until IS NULL OR valid_from IS NULL OR valid_until >= valid_from))");
@@ -226,6 +227,8 @@ return new class extends Migration
             verification_status <> 'VERIFIED' OR (verified_at IS NOT NULL AND hmo_id IS NOT NULL))");
         DB::statement('CREATE UNIQUE INDEX uq_membership ON hmo_memberships (patient_profile_id, hmo_id, membership_number_hash) WHERE hmo_id IS NOT NULL');
         DB::statement('CREATE INDEX ix_membership_hmo ON hmo_memberships (hmo_id) WHERE hmo_id IS NOT NULL');
+        // Target of the composite keys below: a booking or queue entry may name only a membership of its own patient.
+        DB::statement('ALTER TABLE hmo_memberships ADD CONSTRAINT uq_membership_patient UNIQUE (id, patient_profile_id)');
 
         Schema::create('hmo_duplicate_candidates', function (Blueprint $table) {
             $table->uuid('id')->primary();
@@ -424,24 +427,31 @@ return new class extends Migration
         DB::statement('CREATE TRIGGER hmo_accreditation_events_append_only BEFORE UPDATE OR DELETE ON hmo_accreditation_events FOR EACH ROW EXECUTE FUNCTION forbid_mutation()');
         $this->revoke('hmo_accreditation_events', 'UPDATE, DELETE, TRUNCATE');
 
-        // The keys promised since Phases 5 and 6 (database-schema.md §6): both columns are null in every row so far.
-        Schema::table('appointments', fn (Blueprint $table) => $table->foreign('hmo_membership_id')->references('id')->on('hmo_memberships')->restrictOnDelete());
-        Schema::table('walkin_queue_entries', fn (Blueprint $table) => $table->foreign('hmo_membership_id')->references('id')->on('hmo_memberships')->restrictOnDelete());
+        // The keys promised since Phases 5 and 6 (database-schema.md §6): both columns are null in every row so far. Composite with the
+        // patient, so one patient can never be booked or queued against another patient's membership (an IDOR the database itself refuses).
+        DB::statement('ALTER TABLE appointments ADD CONSTRAINT appointments_hmo_membership_patient_fk FOREIGN KEY (hmo_membership_id, patient_profile_id)
+            REFERENCES hmo_memberships (id, patient_profile_id) ON DELETE RESTRICT');
+        DB::statement('ALTER TABLE walkin_queue_entries ADD CONSTRAINT walkin_queue_entries_hmo_membership_patient_fk FOREIGN KEY (hmo_membership_id, patient_profile_id)
+            REFERENCES hmo_memberships (id, patient_profile_id) ON DELETE RESTRICT');
+        // A guest entry has no patient, and MATCH SIMPLE skips a key with a null column: a guest never names a membership.
+        DB::statement('ALTER TABLE walkin_queue_entries ADD CONSTRAINT walkin_queue_entries_hmo_membership_patient_check CHECK (hmo_membership_id IS NULL OR patient_profile_id IS NOT NULL)');
     }
 
     /**
-     * Development only. Refuses once any membership or merge exists: memberships hold encrypted member numbers and the merge history is an
-     * audit record. Never roll this back on a database that holds real HMO data; restore from a backup instead.
+     * Development only. Refuses once any membership, submission, merge, accreditation document or accreditation event exists: they hold
+     * encrypted member data, patient-typed text linked to a user, or audit records (DROP bypasses the append-only trigger). Never roll this
+     * back on a database that holds real HMO data; restore from a backup instead.
      */
     public function down(): void
     {
-        foreach (['hmo_memberships', 'hmo_merge_history'] as $guarded) {
+        foreach (['hmo_memberships', 'hmo_submissions', 'hmo_merge_history', 'hmo_accreditation_documents', 'hmo_accreditation_events'] as $guarded) {
             if (Schema::hasTable($guarded) && DB::table($guarded)->exists()) {
                 throw new RuntimeException("Refusing to roll back: {$guarded} holds rows.");
             }
         }
-        Schema::table('walkin_queue_entries', fn (Blueprint $table) => $table->dropForeign(['hmo_membership_id']));
-        Schema::table('appointments', fn (Blueprint $table) => $table->dropForeign(['hmo_membership_id']));
+        DB::statement('ALTER TABLE walkin_queue_entries DROP CONSTRAINT IF EXISTS walkin_queue_entries_hmo_membership_patient_check');
+        DB::statement('ALTER TABLE walkin_queue_entries DROP CONSTRAINT IF EXISTS walkin_queue_entries_hmo_membership_patient_fk');
+        DB::statement('ALTER TABLE appointments DROP CONSTRAINT IF EXISTS appointments_hmo_membership_patient_fk');
         foreach ([
             'hmo_accreditation_events', 'hmo_accreditation_documents', 'hmo_clinic_accreditations', 'hmo_doctor_acceptance',
             'hmo_import_records', 'hmo_import_batches', 'hmo_data_sources', 'hmo_redirects', 'hmo_merge_history',

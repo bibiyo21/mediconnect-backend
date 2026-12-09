@@ -362,6 +362,27 @@ it('takes an HMO membership only as a real membership (foreign key since Phase 7
     expect($foreignKeys)->toContain('hmo_membership');
 });
 
+it('ties an appointment or walk-in membership to that same patient (sec-hmo7a1 M-2)', function () {
+    $hmo = (string) Str::uuid7();
+    DB::table('hmos')->insert([
+        'id' => $hmo, 'canonical_name' => 'Bituin Health', 'legal_name' => 'Bituin Health Plans, Inc.', 'slug' => 'bituin-health',
+        'normalized_name' => 'bituin health plans inc', 'match_key' => 'bituinhealthplans', 'created_by' => $this->user,
+    ]);
+    $membership = (string) Str::uuid7(); // patient2's, synthetic
+    DB::table('hmo_memberships')->insert([
+        'id' => $membership, 'patient_profile_id' => $this->patient2, 'hmo_id' => $hmo, 'membership_number_encrypted' => 'cipher',
+        'membership_number_hash' => str_repeat('a', 64), 'member_name_encrypted' => 'cipher',
+    ]);
+    $queue = ($this->queue)();
+    $hmoPayer = ['payer_type' => 'HMO', 'hmo_membership_id' => $membership];
+
+    expect(schema_rejects(fn () => ($this->entry)($queue, 1, $this->patient, 'WAITING', $hmoPayer)))->toBe('23503') // another patient's membership
+        ->and(schema_rejects(fn () => ($this->entry)($queue, 2, null, 'WAITING', $hmoPayer)))->toBe('23514') // a guest never names one
+        ->and(schema_rejects(fn () => ($this->entry)($queue, 3, $this->patient2, 'WAITING', $hmoPayer)))->toBeNull()
+        ->and(schema_rejects(fn () => ($this->appointment)($hmoPayer)))->toBe('23503') // booked for $this->patient
+        ->and(schema_rejects(fn () => ($this->appointment)([...$hmoPayer, 'patient_profile_id' => $this->patient2])))->toBeNull();
+});
+
 it('pairs walk-in events with their entry and queue, and limits statuses to entry statuses', function () {
     $queue = ($this->queue)();
     $other = ($this->queue)(['local_date' => '2026-12-02']);

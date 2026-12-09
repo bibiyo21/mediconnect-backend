@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * A patient's (or dependent's) HMO membership (§12.7). Names exactly one of an organization or a pending submission. The number is
  * application-encrypted; membership_number_hash is its blind index and membership_number_last4 the only part ever shown. Never log or
- * return the number or its stored forms (CLAUDE.md §32.6).
+ * return the number or its stored forms, or the member's name (CLAUDE.md §32.6).
  *
  * @property string $id
  * @property string $patient_profile_id
@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $membership_number_encrypted
  * @property string $membership_number_hash
  * @property string|null $membership_number_last4
+ * @property string $member_name_encrypted
  * @property string $verification_status
  */
 class HmoMembership extends Model
@@ -28,7 +29,7 @@ class HmoMembership extends Model
 
     protected $guarded = ['*'];
 
-    protected $hidden = ['membership_number_encrypted', 'membership_number_hash'];
+    protected $hidden = ['membership_number_encrypted', 'membership_number_hash', 'member_name_encrypted'];
 
     /** Sets the encrypted number, its blind index and its last four together, so they cannot drift apart. */
     public function setMembershipNumber(MembershipNumber $number): static
@@ -44,7 +45,7 @@ class HmoMembership extends Model
     protected function casts(): array
     {
         return [
-            'membership_number_encrypted' => 'encrypted', 'valid_from' => 'immutable_date', 'valid_until' => 'immutable_date',
+            'membership_number_encrypted' => 'encrypted', 'member_name_encrypted' => 'encrypted', 'valid_from' => 'immutable_date', 'valid_until' => 'immutable_date',
             'verified_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime', 'updated_at' => 'immutable_datetime',
         ];
     }

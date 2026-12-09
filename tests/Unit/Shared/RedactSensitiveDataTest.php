@@ -19,6 +19,7 @@ it('redacts sensitive keys at any depth, ignoring case and separators', function
         'membership_number' => 'M-0099887766',
         'hmo_membership_number' => 'M-0099887766',
         'diagnosis' => 'clinical text',
+        'hmo' => ['member_name_encrypted' => 'cipher', 'submitted_name' => 'Bituin ZX9012', 'original_input' => 'bituin ana', 'review_note' => 'note'],
     ]));
 
     expect($record->context['Password'])->toBe(R)
@@ -29,7 +30,8 @@ it('redacts sensitive keys at any depth, ignoring case and separators', function
         ->and($record->context['headers']['X-XSRF-TOKEN'])->toBe(R)
         ->and($record->context['membership_number'])->toBe(R)
         ->and($record->context['hmo_membership_number'])->toBe(R)
-        ->and($record->context['diagnosis'])->toBe(R);
+        ->and($record->context['diagnosis'])->toBe(R)
+        ->and(array_unique(array_values($record->context['hmo'])))->toBe([R]);
 });
 
 it('redacts generic words only as whole keys', function () {

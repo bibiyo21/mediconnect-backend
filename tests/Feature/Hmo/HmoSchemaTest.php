@@ -56,7 +56,7 @@ beforeEach(function () {
         $id = (string) Str::uuid7();
         DB::table('hmo_memberships')->insert([
             'id' => $id, 'patient_profile_id' => $this->patient, 'membership_number_encrypted' => 'x',
-            'membership_number_hash' => str_repeat('a', 64), 'member_name' => 'Ana Santos', ...$extra,
+            'membership_number_hash' => str_repeat('a', 64), 'member_name_encrypted' => 'cipher', ...$extra,
         ]);
 
         return $id;
@@ -131,19 +131,21 @@ it('links a dependent to a principal only with a dependent relationship', functi
         ->and(hmo_rejects(fn () => $dependent('CHILD')))->toBeNull();
 });
 
-it('stores the membership number encrypted with its blind index and never serializes it', function () {
+it('stores the membership number and member name encrypted, the number with its blind index, and never serializes them', function () {
     $hmo = ($this->hmo)();
-    $membership = (new HmoMembership)->forceFill(['patient_profile_id' => $this->patient, 'hmo_id' => $hmo, 'member_name' => 'Ana Santos'])
+    $membership = (new HmoMembership)->forceFill(['patient_profile_id' => $this->patient, 'hmo_id' => $hmo, 'member_name_encrypted' => 'Ana Santos'])
         ->setMembershipNumber(MembershipNumber::from('ZX-9012-3456'));
     $membership->save();
 
     $raw = DB::table('hmo_memberships')->where('id', $membership->id)->first();
 
     expect($raw->membership_number_encrypted)->not->toContain('ZX90123456')
+        ->and($raw->member_name_encrypted)->not->toContain('Ana Santos')
+        ->and(HmoMembership::findOrFail($membership->id)->member_name_encrypted)->toBe('Ana Santos')
         ->and($raw->membership_number_hash)->toBe(MembershipNumber::from('zx 9012 3456')->blindIndex())
         ->and($raw->membership_number_last4)->toBe('3456')
         ->and(HmoMembership::findOrFail($membership->id)->membership_number_encrypted)->toBe('ZX90123456')
-        ->and(json_encode($membership->fresh()?->toArray()))->not->toContain('ZX90123456')->not->toContain($raw->membership_number_hash);
+        ->and(json_encode($membership->fresh()?->toArray()))->not->toContain('ZX90123456')->not->toContain($raw->membership_number_hash)->not->toContain('Ana Santos');
 });
 
 it('orders duplicate pairs and stores each pair once', function () {
@@ -219,8 +221,17 @@ it('refuses a second applied import of the same file from one source', function 
         ->and(hmo_rejects(fn () => $batch('APPLIED')))->toBe('23505');
 });
 
-it('gives appointments and walk-in entries their HMO membership foreign keys', function () {
-    $keys = collect(DB::select("SELECT conrelid::regclass::text AS tbl FROM pg_constraint WHERE contype = 'f' AND confrelid = 'hmo_memberships'::regclass"))->pluck('tbl');
+it('gives appointments and walk-in entries composite RESTRICT foreign keys to the membership and its patient', function () {
+    $keys = collect(DB::select("SELECT conrelid::regclass::text AS tbl, confdeltype, array_length(conkey, 1) AS cols FROM pg_constraint
+        WHERE contype = 'f' AND confrelid = 'hmo_memberships'::regclass AND conrelid IN ('appointments'::regclass, 'walkin_queue_entries'::regclass)"));
 
-    expect($keys)->toContain('appointments')->toContain('walkin_queue_entries');
+    expect($keys->pluck('tbl')->sort()->values()->all())->toBe(['appointments', 'walkin_queue_entries'])
+        ->and($keys->pluck('confdeltype')->unique()->all())->toBe(['r']) // RESTRICT: a later change to CASCADE fails here
+        ->and($keys->pluck('cols')->unique()->all())->toBe([2]);
+});
+
+it('keeps every key to a membership RESTRICT, including the principal link', function () {
+    $restrict = collect(DB::select("SELECT confdeltype FROM pg_constraint WHERE contype = 'f' AND confrelid = 'hmo_memberships'::regclass"))->pluck('confdeltype');
+
+    expect($restrict)->not->toBeEmpty()->and($restrict->unique()->all())->toBe(['r']);
 });
