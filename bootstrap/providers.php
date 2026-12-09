@@ -13,6 +13,7 @@ use App\Modules\Patients\Providers\PatientsServiceProvider;
 use App\Modules\Payments\Providers\PaymentsServiceProvider;
 use App\Modules\Presence\Providers\PresenceServiceProvider;
 use App\Modules\Rbac\Providers\RbacServiceProvider;
+use App\Modules\Reporting\Providers\ReportingServiceProvider;
 use App\Modules\Scheduling\Providers\SchedulingServiceProvider;
 use App\Modules\Specialties\Providers\SpecialtiesServiceProvider;
 use App\Modules\Users\Providers\UsersServiceProvider;
@@ -40,4 +41,5 @@ return [
     WalkInsServiceProvider::class,
     AppointmentsServiceProvider::class,
     PaymentsServiceProvider::class,
+    ReportingServiceProvider::class,
 ];

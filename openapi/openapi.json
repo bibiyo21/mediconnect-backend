@@ -10509,6 +10509,105 @@
                 ]
             }
         },
+        "/admin/reports": {
+            "get": {
+                "operationId": "reporting.operationalReport",
+                "description": "Needs `reports.view`. Counts of bookings and money totals for a period of at most 92 Asia/Manila days. Platform roles see\neverything; a doctor sees their own appointments; a clinic manager sees their clinic locations (no online bookings).\n`money` is null without `payments.view` for that scope.",
+                "summary": "Operational report",
+                "tags": [
+                    "OperationalReport"
+                ],
+                "parameters": [
+                    {
+                        "name": "from",
+                        "in": "query",
+                        "required": true,
+                        "description": "First and last day of the period, both included, as Asia/Manila calendar days. At most 92 days.",
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    },
+                    {
+                        "name": "to",
+                        "in": "query",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/OperationalReportResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/auth/otp": {
             "post": {
                 "operationId": "otp.request",
@@ -21940,6 +22039,181 @@
                     "ACTIVE"
                 ],
                 "title": "OnboardingStatus"
+            },
+            "OperationalReportResource": {
+                "type": "object",
+                "properties": {
+                    "period": {
+                        "type": "object",
+                        "properties": {
+                            "from": {
+                                "type": "string"
+                            },
+                            "to": {
+                                "type": "string"
+                            },
+                            "timezone": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "from",
+                            "to",
+                            "timezone"
+                        ]
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "`OWN`: only your own appointments as a doctor and those of your clinic locations.",
+                        "enum": [
+                            "GLOBAL",
+                            "OWN"
+                        ]
+                    },
+                    "bookings": {
+                        "type": "object",
+                        "description": "Bookings made in the period, in their status now.",
+                        "properties": {
+                            "total": {
+                                "type": "integer"
+                            },
+                            "reached_confirmed": {
+                                "type": "integer",
+                                "description": "How many of them have been `CONFIRMED` at some time."
+                            },
+                            "by_status": {
+                                "type": "object",
+                                "properties": {
+                                    "PENDING_PAYMENT": {
+                                        "type": "integer"
+                                    },
+                                    "PENDING_CONFIRMATION": {
+                                        "type": "integer"
+                                    },
+                                    "CONFIRMED": {
+                                        "type": "integer"
+                                    },
+                                    "CHECKED_IN": {
+                                        "type": "integer"
+                                    },
+                                    "IN_PROGRESS": {
+                                        "type": "integer"
+                                    },
+                                    "COMPLETED": {
+                                        "type": "integer"
+                                    },
+                                    "CANCELLED": {
+                                        "type": "integer"
+                                    },
+                                    "EXPIRED": {
+                                        "type": "integer"
+                                    },
+                                    "NO_SHOW": {
+                                        "type": "integer"
+                                    },
+                                    "INTERRUPTED": {
+                                        "type": "integer"
+                                    }
+                                },
+                                "required": [
+                                    "PENDING_PAYMENT",
+                                    "PENDING_CONFIRMATION",
+                                    "CONFIRMED",
+                                    "CHECKED_IN",
+                                    "IN_PROGRESS",
+                                    "COMPLETED",
+                                    "CANCELLED",
+                                    "EXPIRED",
+                                    "NO_SHOW",
+                                    "INTERRUPTED"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "total",
+                            "reached_confirmed",
+                            "by_status"
+                        ]
+                    },
+                    "money": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Null means withheld (no `payments.view` for this scope), not zero. Amounts are integer minor units.",
+                        "properties": {
+                            "captured": {
+                                "type": "array",
+                                "description": "Payments captured in the period, before refunds.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "currency": {
+                                            "type": "string"
+                                        },
+                                        "count": {
+                                            "type": "integer"
+                                        },
+                                        "amount": {
+                                            "type": "integer"
+                                        }
+                                    },
+                                    "required": [
+                                        "currency",
+                                        "count",
+                                        "amount"
+                                    ]
+                                }
+                            },
+                            "refunds": {
+                                "type": "array",
+                                "description": "Refunds requested in the period, by their state now.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "enum": [
+                                                "REQUESTED",
+                                                "APPROVED",
+                                                "PROCESSING",
+                                                "SUCCEEDED",
+                                                "FAILED",
+                                                "REJECTED"
+                                            ]
+                                        },
+                                        "currency": {
+                                            "type": "string"
+                                        },
+                                        "count": {
+                                            "type": "integer"
+                                        },
+                                        "amount": {
+                                            "type": "integer"
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "currency",
+                                        "count",
+                                        "amount"
+                                    ]
+                                }
+                            }
+                        },
+                        "required": [
+                            "captured",
+                            "refunds"
+                        ]
+                    }
+                },
+                "required": [
+                    "period",
+                    "scope",
+                    "bookings",
+                    "money"
+                ],
+                "title": "OperationalReportResource"
             },
             "PayerType": {
                 "type": "string",
