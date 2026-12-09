@@ -32,6 +32,11 @@ final class AuthFailure extends DomainException
         return new self('The code is incorrect or has expired.', ErrorCode::ValidationFailed, ['code' => ['The code is incorrect or has expired.']]);
     }
 
+    public static function codesPaused(): self
+    {
+        return new self('Too many attempts, try again later', ErrorCode::RateLimited);
+    }
+
     public static function invalidVerificationToken(): self
     {
         return new self('This verification has expired. Please request a new code.', ErrorCode::ValidationFailed, ['verification_token' => ['This verification has expired. Please request a new code.']]);

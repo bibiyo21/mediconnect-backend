@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Authentication\Services\OtpService;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Models\User;
 use Illuminate\Support\Facades\Cache;
@@ -104,8 +105,10 @@ it('caps wrong codes per destination across challenges and IPs, then recovers af
     guess_wrong($challenge, $code, 1, '10.1.0.2');
 
     // The sixth failure locks the destination: even the right code is refused, and no new code is sent.
-    $this->postJson('/api/v1/auth/otp/verify', ['challenge_id' => $challenge, 'code' => $code])->assertStatus(422);
+    $this->postJson('/api/v1/auth/otp/verify', ['challenge_id' => $challenge, 'code' => $code])
+        ->assertStatus(429)->assertJson(['code' => 'RATE_LIMITED', 'message' => 'Too many attempts, try again later']);
     $this->postJson('/api/v1/auth/forgot-password', ['email' => $user->email])->assertStatus(429);
+    expect($this->messages->notices)->toHaveCount(1);
     expect((int) DB::table('otp_challenges')->sum('attempts'))->toBe(6)
         ->and(DB::table('security_events')->where('event_type', 'OTP_LOCKED')->where('metadata->scope', 'destination')->count())->toBe(1);
 
@@ -123,10 +126,31 @@ it('locks an unknown address exactly like a known one', function () {
         $verify = $this->postJson('/api/v1/auth/otp/verify', ['challenge_id' => $challenge, 'code' => '333333']);
         $again = $this->postJson('/api/v1/auth/forgot-password', ['email' => $email]);
 
-        return [$verify->status(), $verify->json('message'), $verify->json('errors'), $again->status(), $again->json('message')];
+        $notices = array_values(array_filter($this->messages->notices, fn (array $n) => $n['destination'] === $email));
+
+        return [$verify->status(), $verify->json('message'), $verify->json('errors'), $again->status(), $again->json('message'), array_column($notices, 'notice')];
     };
 
-    expect($run('nobody@example.com', '10.2.0.1'))->toBe($run($user->email, '10.2.0.2'));
+    $unknown = $run('nobody@example.com', '10.2.0.1');
+    expect($unknown)->toBe($run($user->email, '10.2.0.2'))
+        ->and($unknown[0])->toBe(429)
+        ->and($unknown[5])->toBe([OtpService::LOCK_NOTICE]);
+});
+
+it('sends no second lock notice when the rolling cap is reached again inside the window', function () {
+    config(['authentication.otp.per_destination_max_failures' => 2]);
+    $email = 'nobody@example.com';
+
+    guess_wrong(request_reset($email), null, 1);
+    $this->travel(23)->hours();
+    guess_wrong(request_reset($email), null, 1);
+    expect($this->messages->notices)->toHaveCount(1);
+
+    $this->travel(61)->minutes(); // the first failure has aged out, the notice window has not
+    guess_wrong(request_reset($email), null, 1);
+
+    expect($this->messages->notices)->toHaveCount(1)
+        ->and(DB::table('security_events')->where('event_type', 'OTP_LOCKED')->count())->toBe(2);
 });
 
 it('ends a signed-in web session when the password is reset', function () {

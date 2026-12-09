@@ -13,6 +13,7 @@ use App\Shared\Enums\ErrorCode;
 use App\Shared\Exceptions\DomainException;
 use App\Shared\Services\Fingerprint;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
@@ -25,13 +26,16 @@ use Illuminate\Support\Str;
  *
  * Wrong codes are capped per destination as well as per code. Issue and verify
  * take the same advisory lock per destination, so parallel requests cannot
- * overrun the cap or leave two live codes. Nothing here depends on whether an
- * account exists.
+ * overrun the cap or leave two live codes. Reaching the cap sends the address
+ * one notice per window, and verify answers 429 while it holds. Nothing in the
+ * cap depends on whether an account exists.
  */
 final class OtpService
 {
     /** Advisory lock namespace, next to WalkIns LockWait 5501 to 5504. */
     public const DESTINATION_LOCK = 5505;
+
+    public const LOCK_NOTICE = "Several wrong codes were entered for this address or number, so MediConnect codes for it are paused for a while. If this wasn't you, nothing has changed.";
 
     public function __construct(
         private readonly SendsOneTimeMessages $messages,
@@ -70,6 +74,9 @@ final class OtpService
             ]);
         });
 
+        // For the lock notice: the table keeps no address. Stored for every challenge, account or not.
+        Cache::put($this->addressKey($challenge), Crypt::encryptString($destination->value), now()->addMinutes($config['ttl_minutes']));
+
         if ($deliverCode) {
             $code = $this->generateCode((int) $config['length']);
             Cache::put($this->cacheKey($challenge), $this->codeHash($challenge, $code), now()->addMinutes($config['ttl_minutes']));
@@ -88,7 +95,8 @@ final class OtpService
     {
         $config = config('authentication.otp');
 
-        $result = DB::transaction(function () use ($challengeId, $code, $config) {
+        $lockedBy = null;
+        $result = DB::transaction(function () use ($challengeId, $code, $config, &$lockedBy) {
             // Destination lock before the row lock: issue() takes them in this order too.
             $destinationHash = OtpChallenge::where('public_id', $challengeId)->value('destination_hash');
 
@@ -97,10 +105,15 @@ final class OtpService
             }
 
             $this->lockDestination($destinationHash);
+
+            // Same answer for every code of a locked destination, account or not.
+            if ($this->tooManyFailures($destinationHash)) {
+                throw AuthFailure::codesPaused();
+            }
+
             $challenge = OtpChallenge::where('public_id', $challengeId)->lockForUpdate()->first();
 
-            if ($challenge === null || $challenge->status !== OtpStatus::Pending || $challenge->expires_at->isPast()
-                || $this->tooManyFailures($destinationHash)) {
+            if ($challenge === null || $challenge->status !== OtpStatus::Pending || $challenge->expires_at->isPast()) {
                 return null;
             }
 
@@ -120,6 +133,7 @@ final class OtpService
                 // Reached once: further guesses are refused above without being counted.
                 if ($this->tooManyFailures($destinationHash)) {
                     $this->securityEvents->record(SecurityEventType::OtpLocked, $challenge->user_id, ['purpose' => $challenge->purpose->value, 'scope' => 'destination']);
+                    $lockedBy = $challenge;
                 }
 
                 return null;
@@ -136,6 +150,10 @@ final class OtpService
 
             return $token;
         });
+
+        if ($lockedBy !== null) {
+            $this->sendLockNotice($lockedBy);
+        }
 
         return $result ?? throw AuthFailure::invalidCode();
     }
@@ -162,6 +180,17 @@ final class OtpService
         $challenge->forceFill(['status' => OtpStatus::Consumed, 'consumed_at' => now()])->save();
 
         return $challenge;
+    }
+
+    /** At most one per destination per window: the rolling cap can be reached again as old failures age out. */
+    private function sendLockNotice(OtpChallenge $challenge): void
+    {
+        $address = Cache::get($this->addressKey($challenge));
+        $window = now()->addHours((int) config('authentication.otp.per_destination_failure_window_hours'));
+
+        if (is_string($address) && Cache::add('otp-lock-notice:'.$challenge->destination_hash, true, $window)) {
+            $this->messages->sendNotice($challenge->channel, Crypt::decryptString($address), self::LOCK_NOTICE);
+        }
     }
 
     private function throttleDestination(Destination $destination): void
@@ -211,6 +240,11 @@ final class OtpService
     private function cacheKey(OtpChallenge $challenge): string
     {
         return 'otp:'.$challenge->public_id;
+    }
+
+    private function addressKey(OtpChallenge $challenge): string
+    {
+        return 'otp-address:'.$challenge->public_id;
     }
 
     private function codeHash(OtpChallenge $challenge, string $code): string

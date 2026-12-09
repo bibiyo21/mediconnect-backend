@@ -244,6 +244,9 @@ final class DocumentsErrorEnvelope
             $operation->responses = array_values(array_filter($operation->responses ?? [], fn ($r) => ! ($r instanceof Response && (int) $r->code === $code)));
             $operation->addResponse(Response::make($code)->setContent('application/json', $ref)->setDescription($description));
         };
+        if ($key === 'POST auth/otp/verify') {
+            $add(429, 'RATE_LIMITED: too many attempts. Either the per-IP limit, or the destination is paused after too many wrong codes ("Too many attempts, try again later"; the same whether or not an account exists). Try again later; a new code will not help while paused.');
+        }
         if ($key === 'POST availability/holds') {
             $add(409, 'SLOT_UNAVAILABLE: the time is taken, held or no longer offered. CONCURRENT_MODIFICATION: someone is working on this time (retry with the same key: it is released).');
         }

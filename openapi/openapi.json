@@ -10761,27 +10761,18 @@
                             }
                         }
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
                     "429": {
-                        "description": "Too many requests",
+                        "description": "RATE_LIMITED: too many attempts. Either the per-IP limit, or the destination is paused after too many wrong codes (\"Too many attempts, try again later\"; the same whether or not an account exists). Try again later; a new code will not help while paused.",
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "message": {
-                                            "type": "string",
-                                            "description": "Error overview."
-                                        }
-                                    },
-                                    "required": [
-                                        "message"
-                                    ]
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
                                 }
                             }
                         }
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationException"
                     }
                 }
             }
