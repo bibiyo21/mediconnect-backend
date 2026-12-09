@@ -1513,3 +1513,25 @@ it('refuses to roll the commission tables back once a commission has been posted
     expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'COMMISSION postings exist')
         ->and(Schema::hasTable('payment_commission_snapshots'))->toBeTrue();
 });
+
+it('writes no money record when an unsigned webhook is refused, and none when a refund is decided without the right (exit tests)', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $id = pay($this->headers, $booking['appointment'])->assertCreated()->json('data.id');
+    fake_gateway()->settle(provider_id($id), PaymentStatus::Paid);
+    [$body] = fake_gateway()->webhook(provider_id($id), 'payment.paid', 'evt_1');
+
+    post_webhook($body, 'forged')->assertUnauthorized();
+    expect(DB::table('financial_ledger')->count())->toBe(0)
+        ->and(DB::table('payment_transactions')->count())->toBe(0)
+        ->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT');
+
+    post_webhook(...fake_gateway()->webhook(provider_id($id), 'payment.paid', 'evt_1'))->assertOk();
+    $case = paid_then_cancelled($this->headers, $this->slots[1] ?? $this->slots[0]);
+    $before = [DB::table('financial_ledger')->count(), DB::table('refunds')->where('status', '!=', 'REQUESTED')->count()];
+    foreach ([$this->headers, $this->doctorHeaders, admin_session(Role::SupportAgent)[1]] as $headers) {
+        app('auth')->forgetGuards();
+        decide($headers, $case['refund'])->assertForbidden();
+    }
+    expect([DB::table('financial_ledger')->count(), DB::table('refunds')->where('status', '!=', 'REQUESTED')->count()])->toBe($before)
+        ->and(refund_row($case['refund'])->status)->toBe('REQUESTED');
+});
