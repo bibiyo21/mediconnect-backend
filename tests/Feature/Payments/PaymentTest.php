@@ -1623,6 +1623,39 @@ it('pays the remainder after a partial refund once the refund has settled and th
     expect(account_balance('DOCTOR_PAYABLE', $doctorId))->toBe(0)->and(withdrawable($maker, $doctorId))->toBe(0)->and(ledger_balances()['TOTAL'])->toBe(0);
 });
 
+it('pays the whole amount of a rejected cancellation refund exactly 72 hours after the cancellation, and not a second before (real path)', function () {
+    set_platform_rate(0);
+    $case = paid_then_cancelled($this->headers, $this->slots[0], $this->managerHeaders, 'DOCTOR_UNAVAILABLE');
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
+    $cancelledAt = CarbonImmutable::now();
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    decide($staff, $case['refund'], 'reject')->assertOk()->assertJsonPath('data.status', 'REJECTED');
+    $doctorId = $this->doctor->id;
+
+    // Signing in moves the clock (a step-up waits 31 s), so both Finance sessions are made a minute and a half early, then the clock is set exactly.
+    $this->travelTo($cancelledAt->addDays(3)->subSeconds(90));
+    [$maker, $checker] = finance_pair();
+    $this->travelTo($cancelledAt->addDays(3)->subSecond()); // the hold counts from the cancellation, not from the rejection
+    expect(withdrawable($maker, $doctorId))->toBe(0);
+    $this->travelTo($cancelledAt->addDays(3)); // exactly 72 hours: payable (inclusive)
+    expect(po_read("admin/doctors/{$doctorId}/payout-account", $maker)->json('data.withdrawable'))->toBe(['amount' => 65000, 'currency' => 'PHP', 'completed' => 0, 'kept' => 65000]);
+    config(['payouts.account_change_hold_hours' => 0]);
+    pay_out_all($maker, $checker, $doctorId, 65000, 'BDO-REJECTED-0001');
+    expect(withdrawable($maker, $doctorId))->toBe(0)->and(account_balance('DOCTOR_PAYABLE', $doctorId))->toBe(0)->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+it('never pays the doctor while a cancellation refund the gateway refused stays FAILED, however long it has been (real path)', function () {
+    $case = paid_then_cancelled($this->headers, $this->slots[0], $this->managerHeaders, 'DOCTOR_UNAVAILABLE');
+    fake_gateway()->settleRefunds(provider_id($case['payment']), 'FAILED');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    decide($staff, $case['refund'])->assertOk()->assertJsonPath('data.status', 'FAILED');
+
+    $this->travelTo(CarbonImmutable::now()->addDays(30));
+    [$maker] = finance_pair();
+    expect(withdrawable($maker, $this->doctor->id))->toBe(0)
+        ->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBe(65000); // the doctor's share is still held, not released and not payable
+});
+
 it('pays a late cancellation and a no-show after their own holds, each counted once', function () {
     config(['payouts.account_change_hold_hours' => 0]);
     set_platform_rate(1000);

@@ -29,6 +29,15 @@ enum Role: string
     }
 
     /**
+     * Roles that one SUPER_ADMIN cannot grant alone: a second SUPER_ADMIN must approve (HAG-87, sec-p6 M-1). Revoking stays single-step.
+     * Keep this in step with the `role` CHECK of role_grant_requests.
+     */
+    public function needsSecondApproval(): bool
+    {
+        return $this === self::FinanceOfficer;
+    }
+
+    /**
      * Roles that may not be held together with this one (D-32: the grant
      * reviewer cannot also be a grant requester).
      *

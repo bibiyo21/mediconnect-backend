@@ -3,6 +3,7 @@
 namespace App\Modules\Payments\Services;
 
 use App\Modules\Payments\Contracts\DoctorPayable;
+use App\Modules\Payments\Models\Refund;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -46,13 +47,15 @@ final class DoctorPayableLedger implements DoctorPayable
                   -- An entitlement with no refund row (not opened yet, or needing a person) is held, never paid out.
                   AND (a.status = 'COMPLETED'
                        OR COALESCE(a.refund_eligibility, 'NONE') = 'NONE'
-                       OR EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id))
+                       -- Only a cancellation refund posts the release of the doctor's share (SystemRefunds::apply); a SERVICE_ISSUE or ADMIN refund does not,
+                       -- so it never unlocks a payment whose entitlement still needs a person (review m-1).
+                       OR EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id AND r.reason_code IN (?, ?)))
             )
             SELECT COALESCE((SELECT SUM(net) FROM eligible WHERE completed), 0)::bigint AS completed,
                    COALESCE((SELECT SUM(net) FROM eligible WHERE NOT completed), 0)::bigint AS kept,
                    COALESCE((SELECT -SUM(signed) FROM doctor_lines WHERE payment_id IS NULL), 0)::bigint AS reserved,
                    COALESCE((SELECT SUM(signed) FROM doctor_lines), 0)::bigint AS balance
-        SQL, [$doctorProfileId, $currency, $heldBefore->utc()->format('Y-m-d H:i:s.uP')]);
+        SQL, [$doctorProfileId, $currency, $heldBefore->utc()->format('Y-m-d H:i:s.uP'), ...Refund::CANCELLATION_REASONS]);
 
         // Reserved money is taken off the completed part first, then the kept part (a payout does not say which payments it covers).
         $completed = (int) $row->completed;

@@ -97,15 +97,15 @@ function withdrawable_parts(array $headers, string $doctorId): array
 }
 
 /** An open cancellation refund request on a payment, which holds its money back from payouts. */
-function open_refund(string $paymentId, string $status = 'REQUESTED'): string
+function open_refund(string $paymentId, string $status = 'REQUESTED', string $reason = 'PATIENT_CANCELLATION'): string
 {
     $id = (string) Str::uuid7();
     $staff = (string) DB::table('users')->where('id', '<>', (string) DB::table('payments')->where('id', $paymentId)->value('payer_user_id'))->value('id');
     DB::table('refunds')->insert([
-        'id' => $id, 'payment_id' => $paymentId, 'amount' => 1000, 'currency' => 'PHP', 'reason_code' => 'PATIENT_CANCELLATION', 'status' => $status,
+        'id' => $id, 'payment_id' => $paymentId, 'amount' => 1000, 'currency' => 'PHP', 'reason_code' => $reason, 'status' => $status,
         'requested_by' => (string) DB::table('payments')->where('id', $paymentId)->value('payer_user_id'), 'created_at' => now(), 'updated_at' => now(),
         ...($status === 'REJECTED' ? ['rejected_by' => $staff, 'rejected_at' => now()] : []),
-        ...(in_array($status, ['APPROVED', 'PROCESSING', 'FAILED'], true) ? ['approved_by' => $staff, 'approved_at' => now()] : []),
+        ...(in_array($status, ['APPROVED', 'PROCESSING', 'FAILED', 'SUCCEEDED'], true) ? ['approved_by' => $staff, 'approved_at' => now()] : []),
     ]);
 
     return $id;

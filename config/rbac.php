@@ -110,6 +110,15 @@ return [
         'payouts.process',
     ],
 
+    /*
+     | Two-person grant of FINANCE_OFFICER (HAG-87). A request waits `expiry_hours` for a different SUPER_ADMIN; after that it is EXPIRED and
+     | a new one must be made. With only one active SUPER_ADMIN a request simply stays pending until it expires: there is no bypass.
+     */
+    'grant_requests' => [
+        'expiry_hours' => 72,
+        'limits' => ['write_per_minute' => 20, 'read_per_minute' => 60],
+    ],
+
     'grants' => [
         'ADMIN' => [
             'users.view' => 'G',

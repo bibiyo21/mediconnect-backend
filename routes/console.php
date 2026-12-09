@@ -26,6 +26,8 @@ Schedule::command('availability:generate')->dailyAt('02:30')->withoutOverlapping
 Schedule::job(new ExpireSlotReservations)->everyMinute();
 // Reschedule proposals nobody answered (D-22b).
 Schedule::job(new ExpireRescheduleProposals)->everyMinute();
+// Role grant requests nobody decided within 72 hours (HAG-87): closed and audited. Every decision also checks the time itself.
+Schedule::command('rbac:expire-grant-requests')->everyMinute()->withoutOverlapping();
 // Unfinished payments, and webhook or refund work whose job was lost (6.2, §14.4).
 Schedule::job(new ReconcilePayments)->everyFiveMinutes();
 // Guest walk-in data (A5, plan Q6): names, phones, typed HMO names and priority notes are cleared after the retention period.

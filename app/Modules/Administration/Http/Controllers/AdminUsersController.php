@@ -109,6 +109,12 @@ final class AdminUsersController
         $wanted = collect($request->roles())->map->value;
         $held = $target->getRoleNames();
 
+        // A sensitive role is not granted here: it needs a second SUPER_ADMIN's approval (HAG-87). Removing one stays a single step.
+        $gated = $wanted->diff($held)->filter(fn (string $role) => Role::from($role)->needsSecondApproval());
+        if ($gated->isNotEmpty()) {
+            throw ValidationException::withMessages(['roles' => [$gated->implode(', ').' needs a second SUPER_ADMIN to approve it. Make a request with POST /admin/role-grant-requests.']]);
+        }
+
         // Never leave the platform without a SUPER_ADMIN.
         if ($held->contains(Role::SuperAdmin->value) && ! $wanted->contains(Role::SuperAdmin->value)
             && User::role(Role::SuperAdmin->value)->count() <= 1) {

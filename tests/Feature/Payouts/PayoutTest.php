@@ -1082,6 +1082,46 @@ describe('kept money (HAG-86): the doctor keeps it after a cancellation or a no-
         expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(70000);
     });
 
+    it('does not let a service-issue or admin refund release money that is held for a cancellation refund (review m-1)', function () {
+        $case = earn($this->doctor, 60000, 'CONFIRMED');
+        end_appointment($case['appointment'], 'CANCELLED', CarbonImmutable::now()->subDays(10), 'FULL'); // entitled, no cancellation refund yet
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(0);
+
+        foreach (['SERVICE_ISSUE', 'ADMIN'] as $reason) {
+            foreach (['SUCCEEDED', 'REJECTED'] as $status) {
+                $refund = open_refund($case['payment'], $status, $reason);
+                expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(0, "{$reason} {$status} refund must not unlock the payment");
+                DB::table('refunds')->where('id', $refund)->delete();
+            }
+        }
+
+        open_refund($case['payment'], 'REJECTED', 'DOCTOR_CANCELLATION'); // a decided cancellation refund does
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(60000);
+    });
+
+    it('pays money exactly at the hold, and not a moment before (inclusive 72 hours)', function () {
+        $at = CarbonImmutable::now()->subDays(3); // the frozen clock: exactly 72 hours ago
+        earn($this->doctor, 10000, completedAt: $at);
+        $keptCancel = earn($this->doctor, 20000, 'CONFIRMED');
+        end_appointment($keptCancel['appointment'], 'CANCELLED', $at, 'NONE');
+        $keptNoShow = earn($this->doctor, 30000, 'CONFIRMED');
+        end_appointment($keptNoShow['appointment'], 'NO_SHOW', $at);
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 60000, 'completed' => 10000, 'kept' => 50000]);
+
+        // The history is append-only, so the same three cases are built again one second inside the hold: none of them is payable yet.
+        $later = $at->addSecond();
+        earn($this->doctor, 10000, completedAt: $later);
+        $c = earn($this->doctor, 20000, 'CONFIRMED');
+        end_appointment($c['appointment'], 'CANCELLED', $later, 'NONE');
+        $n = earn($this->doctor, 30000, 'CONFIRMED');
+        end_appointment($n['appointment'], 'NO_SHOW', $later);
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 60000, 'completed' => 10000, 'kept' => 50000]);
+
+        $this->travelTo(CarbonImmutable::now()->addSeconds(2)); // two seconds on: the hold of the later three has now passed too
+        [, $maker] = admin_session(Role::FinanceOfficer);
+        expect(withdrawable_parts($maker, $this->doctor->id))->toBe(['amount' => 120000, 'completed' => 20000, 'kept' => 100000]);
+    });
+
     it('counts completed and kept money once each, and a payout draws from the sum without ever exceeding the ledger', function () {
         set_account($this->makerHeaders, $this->doctor->id)->assertOk();
         verify_account($this->checkerHeaders, $this->doctor->id)->assertOk();
