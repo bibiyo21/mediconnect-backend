@@ -425,6 +425,18 @@
                 "tags": [
                     "AdminCommissionRules"
                 ],
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
                 "requestBody": {
                     "required": true,
                     "content": {
@@ -493,6 +505,26 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_after_latest_rule, overlaps_rule or no_platform_rule), or CONCURRENT_MODIFICATION (retry with the same key: it is released).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -2454,7 +2486,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code already_decided, manual_only or payment_not_refundable) or CONCURRENT_MODIFICATION (retry).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code already_decided, manual_only, payment_not_refundable or doctor_already_paid: the doctor may already be inside a payout, so Finance handles it by hand) or CONCURRENT_MODIFICATION (retry).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -2598,7 +2630,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code already_decided, manual_only or payment_not_refundable) or CONCURRENT_MODIFICATION (retry).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code already_decided, manual_only, payment_not_refundable or doctor_already_paid: the doctor may already be inside a payout, so Finance handles it by hand) or CONCURRENT_MODIFICATION (retry).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -10116,6 +10148,18 @@
                 "tags": [
                     "Holds"
                 ],
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
                 "requestBody": {
                     "required": true,
                     "content": {
@@ -10212,6 +10256,16 @@
                     },
                     "409": {
                         "description": "SLOT_UNAVAILABLE: the time is taken, held or no longer offered. CONCURRENT_MODIFICATION: someone is working on this time (retry with the same key: it is released).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
                         "content": {
                             "application/json": {
                                 "schema": {

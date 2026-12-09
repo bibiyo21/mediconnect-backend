@@ -6,6 +6,7 @@ use App\Modules\Users\Models\User;
 use Database\Seeders\RbacSeeder;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 beforeEach(fn () => $this->seed(RbacSeeder::class));
 
@@ -100,4 +101,26 @@ it('checks permissions through the Laravel gate', function () {
     expect($doctor->can('presence.check_in'))->toBeTrue()
         ->and($doctor->can('payouts.process'))->toBeFalse()
         ->and($doctor->can('not.a.permission'))->toBeFalse();
+});
+
+it('removes a stale payouts.process grant from SUPER_ADMIN in place, and puts it back on rollback', function () {
+    $migration = require database_path('migrations/2026_12_18_004500_remove_payouts_process_from_super_admin.php');
+    $role = Role::findByName(RoleName::SuperAdmin->value);
+    $role->givePermissionTo('payouts.process'); // the state of a database migrated before the exclusion
+    $finance = Role::findByName(RoleName::FinanceOfficer->value);
+    $before = $role->permissions()->count() - 1;
+
+    $migration->up();
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+    expect($role->fresh()->hasPermissionTo('payouts.process'))->toBeFalse()
+        ->and($role->permissions()->count())->toBe($before)
+        ->and($finance->fresh()->hasPermissionTo('payouts.process'))->toBeTrue();
+
+    $migration->up(); // safe to run twice
+    expect($role->permissions()->count())->toBe($before);
+
+    $migration->down();
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    expect($role->fresh()->hasPermissionTo('payouts.process'))->toBeTrue()->and($role->permissions()->count())->toBe($before + 1);
 });

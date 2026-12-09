@@ -16,6 +16,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
@@ -205,7 +206,8 @@ final class OtpService
         try {
             $this->messages->sendNotice($challenge->channel, Crypt::decryptString($address), self::lockNotice($minutes));
         } catch (\Throwable $e) {
-            report($e);
+            // Provider exceptions can carry the recipient; log the class only, never the message.
+            Log::warning('otp.lock_notice_failed', ['channel' => $challenge->channel->value, 'exception' => $e::class]);
         }
     }
 

@@ -29,6 +29,7 @@ final class RefundDecisions
         private readonly PayableAppointments $appointments,
         private readonly PaymentNotices $notices,
         private readonly RecordsAudit $audit,
+        private readonly PayoutCoverage $payouts,
     ) {}
 
     public function approve(string $refundId, User $staff, string $note): Refund
@@ -39,6 +40,9 @@ final class RefundDecisions
             if ($payment->provider !== $this->gateway->key() || $payment->status !== PaymentStatus::Paid
                 || $refund->amount > $payment->amount - $payment->refunded_amount) {
                 throw new RefundNotDecidable('payment_not_refundable', 'The payment can no longer be refunded here.');
+            }
+            if ($this->payouts->mayBeInPayout($payment->id)) {
+                throw new RefundNotDecidable('doctor_already_paid', 'The doctor may already have been paid this money. It cannot be refunded here; Finance handles it by hand.');
             }
             $refund->forceFill(['status' => 'APPROVED', 'approved_by' => $staff->id, 'approved_at' => CarbonImmutable::now(), 'decision_note' => $note])->save();
             $this->audit->record('refunds.approved', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount, 'reason' => $note]);

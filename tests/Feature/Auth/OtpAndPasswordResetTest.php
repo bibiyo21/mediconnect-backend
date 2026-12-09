@@ -6,6 +6,7 @@ use App\Modules\Users\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 
 beforeEach(function () {
     seed_roles();
@@ -235,10 +236,13 @@ it('still locks and answers 429 when the notice cannot be sent', function () {
     $email = 'nobody@example.com';
     $this->messages->failNotices = true;
 
+    Log::spy();
     trip_lock($email);
 
     expect(lock_state()->strikes)->toBe(1)->and($this->messages->notices)->toBe([]);
     $this->postJson('/api/v1/auth/forgot-password', ['email' => $email])->assertStatus(429);
+    // The failure is logged by class only: the exception message could carry the address.
+    Log::shouldHaveReceived('warning')->with('otp.lock_notice_failed', ['channel' => 'EMAIL', 'exception' => RuntimeException::class])->atLeast()->once();
 });
 
 it('escalates a known address exactly like an unknown one', function () {

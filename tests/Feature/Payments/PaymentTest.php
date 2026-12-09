@@ -4,6 +4,7 @@ use App\Modules\Appointments\Contracts\CancellationRefunds;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Patients\Models\Dependent;
 use App\Modules\Patients\Models\PatientProfile;
@@ -1534,4 +1535,92 @@ it('writes no money record when an unsigned webhook is refused, and none when a 
     }
     expect([DB::table('financial_ledger')->count(), DB::table('refunds')->where('status', '!=', 'REQUESTED')->count()])->toBe($before)
         ->and(refund_row($case['refund'])->status)->toBe('REQUESTED');
+});
+
+/*
+ * Phase 6 gate. Nothing in the code moves an appointment to COMPLETED yet (Phase 7 consultations will), so the tests below set it directly:
+ * that single UPDATE plus its history row is a FIXTURE standing in for the missing transition. Everything else runs through the real HTTP paths.
+ */
+function complete_by_fixture(string $appointmentId, CarbonImmutable $at): void
+{
+    DB::table('appointments')->where('id', $appointmentId)->update(['status' => 'COMPLETED']);
+    DB::table('appointment_status_history')->insert(['appointment_id' => $appointmentId, 'from_status' => 'IN_PROGRESS', 'to_status' => 'COMPLETED', 'actor_type' => 'SYSTEM', 'occurred_at' => $at]);
+}
+
+it('pays a doctor end to end: book, pay, complete (fixture), payout create, approve, verify, mark paid, with the ledger balanced', function () {
+    config(['payouts.account_change_hold_hours' => 0]);
+    set_platform_rate(1000); // 10% of 65,000
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $payment = pay($this->headers, $booking['appointment'])->assertCreated()->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid)->assertOk();
+    $doctorId = $this->doctor->id;
+    [, $maker] = admin_session(Role::FinanceOfficer);
+    [, $checker] = admin_session(Role::FinanceOfficer);
+
+    expect(DB::table('payments')->where('id', $payment)->value('status'))->toBe('PAID');
+    expect(withdrawable($maker, $doctorId))->toBe(0); // not completed: nothing to pay out yet
+
+    complete_by_fixture($booking['appointment'], CarbonImmutable::now()->subDays(10));
+    expect(withdrawable($maker, $doctorId))->toBe(58500); // 65,000 less the 10% commission
+
+    set_account($maker, $doctorId)->assertOk();
+    verify_account($checker, $doctorId)->assertOk();
+    $payout = po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $doctorId, 'amount' => 58500])->assertCreated()->json('data.id');
+    expect(withdrawable($maker, $doctorId))->toBe(0); // reserved at creation
+    po('POST', "admin/payouts/{$payout}/approve", $checker, ['reason' => 'Checked the amount and account'])->assertOk()->assertJsonPath('data.status', 'APPROVED');
+    po('POST', "admin/payouts/{$payout}/mark-paid", $maker, ['bank_reference' => 'BDO-E2E-0001'])->assertOk()->assertJsonPath('data.status', 'PAID');
+
+    expect(account_balance('DOCTOR_PAYABLE', $doctorId))->toBe(0)
+        ->and(account_balance('PAYOUT_CLEARING', $doctorId))->toBe(0)
+        ->and(payout_lines())->toBe(['PAYOUT DOCTOR_PAYABLE D 58500', 'PAYOUT PAYOUT_CLEARING C 58500', 'PAYOUT_SETTLEMENT PAYOUT_CLEARING D 58500', 'PAYOUT_SETTLEMENT GATEWAY_CLEARING C 58500'])
+        ->and(withdrawable($maker, $doctorId))->toBe(0)
+        ->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+/** A booking paid, completed (fixture) and with a DRAFT payout of the doctor's money; returns the payment, appointment, payout and Finance sessions. */
+function paid_out_booking(object $test): array
+{
+    config(['payouts.account_change_hold_hours' => 0]);
+    $booking = pay_booking($test->headers, $test->slots[0]);
+    $payment = pay($test->headers, $booking['appointment'])->assertCreated()->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid)->assertOk();
+    [, $maker] = admin_session(Role::FinanceOfficer);
+    [, $checker] = admin_session(Role::FinanceOfficer);
+    complete_by_fixture($booking['appointment'], CarbonImmutable::now()->subDays(10));
+    set_account($maker, $test->doctor->id)->assertOk();
+    verify_account($checker, $test->doctor->id)->assertOk();
+    $payout = po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $test->doctor->id, 'amount' => 60000])->assertCreated()->json('data.id');
+
+    return ['appointment' => $booking['appointment'], 'payment' => $payment, 'payout' => $payout, 'maker' => $maker];
+}
+
+function requested_refund(string $paymentId, string $requestedBy): string
+{
+    $id = (string) Str::uuid7();
+    DB::table('refunds')->insert(['id' => $id, 'payment_id' => $paymentId, 'amount' => 1000, 'currency' => 'PHP', 'reason_code' => 'PATIENT_CANCELLATION', 'status' => 'REQUESTED',
+        'requested_by' => $requestedBy, 'created_at' => now(), 'updated_at' => now()]);
+
+    return $id;
+}
+
+it('refuses to approve a refund once the doctor may already be inside a payout; a cancelled payout lifts it', function () {
+    $paid = paid_out_booking($this);
+    $refund = requested_refund($paid['payment'], $this->patient->id);
+    [, $finance] = admin_session(Role::FinanceOfficer);
+
+    decide($finance, $refund)->assertStatus(409)->assertJsonPath('reason_code', 'doctor_already_paid');
+    expect(refund_row($refund)->status)->toBe('REQUESTED')->and(fake_gateway()->refundsOf(provider_id($paid['payment'])))->toBe([]);
+
+    po('POST', "admin/payouts/{$paid['payout']}/cancel", $paid['maker'], ['reason' => 'Cancelled for the test', 'expected_status' => 'DRAFT'])->assertOk();
+    decide($finance, $refund)->assertOk();
+    expect(refund_row($refund)->approved_by)->not->toBeNull(); // approved (the sync queue then sends it)
+});
+
+it('does not open a cancellation refund request when the doctor may already be paid', function () {
+    $paid = paid_out_booking($this);
+
+    app(CancellationRefunds::class)->request($paid['appointment'], RefundEligibility::Full, true, $this->patient->id, null);
+
+    expect(DB::table('refunds')->count())->toBe(0)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->count())->toBe(1);
 });

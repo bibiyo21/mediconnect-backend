@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\Log;
  */
 final class CancellationRefundRequests implements CancellationRefunds
 {
-    public function __construct(private readonly RecordsAudit $audit) {}
+    public function __construct(private readonly RecordsAudit $audit, private readonly PayoutCoverage $payouts) {}
 
     public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, ?int $providerPercent, bool $system = false): void
     {
@@ -30,6 +30,12 @@ final class CancellationRefundRequests implements CancellationRefunds
         }
         $payment = $this->holding($appointmentId)->lockForUpdate()->first();
         if ($payment === null) {
+            return;
+        }
+        if ($this->payouts->mayBeInPayout($payment->id)) {
+            $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => 'DOCTOR_ALREADY_PAID'], system: $system);
+            Log::warning('A refund entitlement needs manual handling: the doctor may already be paid', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+
             return;
         }
         $amount = $this->amount($payment, $eligibility, $patientSide, $providerPercent);

@@ -296,11 +296,22 @@ final class DocumentsErrorEnvelope
         }
         if ($key === 'POST availability/holds') {
             $add(409, 'SLOT_UNAVAILABLE: the time is taken, held or no longer offered. CONCURRENT_MODIFICATION: someone is working on this time (retry with the same key: it is released).');
+            $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
+            $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+            $parameter->required = true;
+            $operation->addParameters([$parameter]);
+        }
+        if ($key === 'POST admin/commission-rules') {
+            $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
+            $add(409, 'INVALID_STATE_TRANSITION (reason_code not_after_latest_rule, overlaps_rule or no_platform_rule), or CONCURRENT_MODIFICATION (retry with the same key: it is released).');
+            $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+            $parameter->required = true;
+            $operation->addParameters([$parameter]);
         }
         if (in_array($key, ['POST admin/refunds/{refundId}/approve', 'POST admin/refunds/{refundId}/reject'], true)) {
             $add(403, 'FORBIDDEN: the caller lacks refunds.approve, or made the cancellation, receives the money, or provides the appointment as its doctor or clinic (maker-checker). IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.');
             $add(404, 'NOT_FOUND: no such refund.');
-            $add(409, 'INVALID_STATE_TRANSITION (reason_code already_decided, manual_only or payment_not_refundable) or CONCURRENT_MODIFICATION (retry).');
+            $add(409, 'INVALID_STATE_TRANSITION (reason_code already_decided, manual_only, payment_not_refundable or doctor_already_paid: the doctor may already be inside a payout, so Finance handles it by hand) or CONCURRENT_MODIFICATION (retry).');
             $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
             $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
             $parameter->required = true;
