@@ -329,6 +329,11 @@ it('skips a pair whose authorization raises a database error instead of terminat
             throw new RuntimeException('db down');
         }
 
+        public function isMemberAtLocation(User $user, string $locationId): bool
+        {
+            throw new RuntimeException('db down');
+        }
+
         public function allowedLocationIds(User $user, string $permission, string $clinicId): array
         {
             return [];

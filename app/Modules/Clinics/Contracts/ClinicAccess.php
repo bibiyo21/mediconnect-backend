@@ -40,6 +40,12 @@ interface ClinicAccess
     public function memberAllowsAtLocation(User $user, string $permission, string $locationId): bool;
 
     /**
+     * The relationship alone, whatever the user's roles or permissions: an active membership that covers this location.
+     * For conflict-of-interest refusals only; it never grants anything.
+     */
+    public function isMemberAtLocation(User $user, string $locationId): bool;
+
+    /**
      * The locations of the clinic where the permission applies to the user (empty when none).
      * Used to narrow clinic-wide lists for location-restricted staff.
      *

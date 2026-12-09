@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Appointments\Contracts\CancellationRefunds;
+use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Patients\Models\Dependent;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
@@ -1073,6 +1074,8 @@ it('refuses the patient, a guardian, the doctor and the clinic as decider even w
         'doctor' => [DB::table('payments')->where('id', $case['payment'])->update(['payer_user_id' => $this->patient->id]),
             DB::table('doctor_profiles')->where('user_id', $this->doctor->user_id)->update(['user_id' => $finance->id])],
         'clinic' => [$finance->assignRole(Role::ClinicManager->value), DB::table('clinic_members')->where('clinic_id', $this->clinicId)->update(['user_id' => $finance->id])],
+        // Stale: the membership row is still ACTIVE but the account no longer has the clinic role.
+        'stale member' => [DB::table('clinic_members')->where('clinic_id', $this->clinicId)->update(['user_id' => $finance->id])],
     };
 
     decide($staff, $case['refund'])->assertForbidden();
@@ -1081,7 +1084,18 @@ it('refuses the patient, a guardian, the doctor and the clinic as decider even w
     $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('data.0.can_decide', false)->assertJsonPath('data.0.cancellation.cancelled_by', 'CLINIC');
 
     expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
-})->with(['patient', 'guardian', 'doctor', 'clinic']);
+})->with(['patient', 'guardian', 'doctor', 'clinic', 'stale member']);
+
+it('lets a removed clinic member, or one of another location, decide', function (string $how) {
+    $case = paid_then_cancelled($this->headers, $this->slots[0], $this->managerHeaders, 'DOCTOR_UNAVAILABLE');
+    DB::table('refunds')->where('id', $case['refund'])->update(['requested_by' => null]);
+    [$finance, $staff] = admin_session(Role::FinanceOfficer);
+    DB::table('clinic_members')->where('clinic_id', $this->clinicId)->update(['user_id' => $finance->id, ...($how === 'removed'
+        ? ['status' => 'REMOVED', 'removed_at' => now()]
+        : ['clinic_location_id' => tap(ClinicLocation::query()->where('clinic_id', $this->clinicId)->firstOrFail()->replicate()->forceFill(['name' => 'Other branch']))->save()->id])]);
+
+    decide($staff, $case['refund'])->assertOk();
+})->with(['removed', 'other location']);
 
 it('refunds a capture that gave the doctor no share without an adjustment', function () {
     $booking = pay_booking($this->headers, $this->slots[0]);

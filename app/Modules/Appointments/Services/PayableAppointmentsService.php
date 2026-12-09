@@ -117,9 +117,9 @@ final class PayableAppointmentsService implements PayableAppointments
             return false;
         }
 
-        // Every clinic role holds appointments.view, so this is "any active member at the location".
+        // The relationship, not a grant: a member whose clinic role was revoked is still conflicted.
         return DoctorProfile::query()->whereKey($appointment->doctor_profile_id)->where('user_id', $user->id)->exists()
-            || ($appointment->clinic_location_id !== null && $this->clinics->memberAllowsAtLocation($user, 'appointments.view', $appointment->clinic_location_id));
+            || ($appointment->clinic_location_id !== null && $this->clinics->isMemberAtLocation($user, $appointment->clinic_location_id));
     }
 
     public function cancellationFacts(array $appointmentIds): array

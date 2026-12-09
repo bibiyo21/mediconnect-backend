@@ -41,6 +41,13 @@ final class ClinicAccessService implements ClinicAccess
         return $clinicId !== null && $this->grants($user, $permission, $clinicId, $locationId, false, false);
     }
 
+    public function isMemberAtLocation(User $user, string $locationId): bool
+    {
+        $clinicId = $this->clinicOfLocation($locationId);
+
+        return $clinicId !== null && $this->activeMemberships($user, $clinicId)->contains(fn (ClinicMember $m) => $this->covers($m, $locationId));
+    }
+
     private function clinicOfLocation(string $locationId): ?string
     {
         if (! Str::isUuid($locationId)) {
@@ -94,7 +101,7 @@ final class ClinicAccessService implements ClinicAccess
         foreach ($this->activeMemberships($user, $clinicId) as $member) {
             $covers = match (true) {
                 $clinicWide => $member->clinic_location_id === null,
-                $locationId !== null => $member->clinic_location_id === null || $member->clinic_location_id === $locationId,
+                $locationId !== null => $this->covers($member, $locationId),
                 default => true,
             };
             if ($covers && $this->memberGrants($user, $member->member_role, $permission)) {
@@ -103,6 +110,11 @@ final class ClinicAccessService implements ClinicAccess
         }
 
         return false;
+    }
+
+    private function covers(ClinicMember $member, string $locationId): bool
+    {
+        return $member->clinic_location_id === null || $member->clinic_location_id === $locationId;
     }
 
     /**
