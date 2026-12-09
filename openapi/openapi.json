@@ -18132,6 +18132,10 @@
                             "null"
                         ]
                     },
+                    "has_open_reschedule_proposal": {
+                        "type": "boolean",
+                        "description": "A new time the clinic or doctor proposed is open and not expired. The appointment has not moved; details are in `reschedule_proposal` of the single read."
+                    },
                     "history": {
                         "type": "array",
                         "items": {
@@ -18252,6 +18256,7 @@
                     "refund_eligibility",
                     "needs_rescheduling",
                     "checked_in_at",
+                    "has_open_reschedule_proposal",
                     "history",
                     "allowed_actions",
                     "reschedule_proposal",
@@ -18444,6 +18449,10 @@
                             "string",
                             "null"
                         ]
+                    },
+                    "has_open_reschedule_proposal": {
+                        "type": "boolean",
+                        "description": "A new time the clinic or doctor proposed is open and not expired. The appointment has not moved; details are in `reschedule_proposal` of the single read."
                     }
                 },
                 "required": [
@@ -18465,7 +18474,8 @@
                     "cancellation_reason",
                     "refund_eligibility",
                     "needs_rescheduling",
-                    "checked_in_at"
+                    "checked_in_at",
+                    "has_open_reschedule_proposal"
                 ],
                 "title": "AppointmentResource"
             },

@@ -82,6 +82,8 @@ final class AppointmentReader
             // hold_expires_at is about payment; a proposed new time's hold is not that.
             ->whereNotIn('id', DB::table('appointment_reschedule_proposals')->select('reservation_id'))->get()->keyBy('appointment_id');
 
+        $proposed = RescheduleProposal::query()->open()->whereIn('appointment_id', array_map(fn (Appointment $a) => $a->id, $appointments))->pluck('appointment_id')->flip();
+
         $seesPayment = $this->paymentViewer($user);
 
         return array_map(fn (Appointment $a) => [
@@ -92,6 +94,7 @@ final class AppointmentReader
             'location' => $a->clinic_location_id === null ? null : $locations->get($a->clinic_location_id),
             'service' => $services->get($a->getAttribute('doctor_service_id')),
             'hold' => $holds->get($a->id),
+            'has_open_reschedule_proposal' => $proposed->has($a->id),
         ], $appointments);
     }
 
@@ -128,6 +131,8 @@ final class AppointmentReader
 
         return [
             ...$this->present($user, [$appointment])[0],
+            // One read decides both, so the flag cannot disagree with the proposal if it expires in between.
+            'has_open_reschedule_proposal' => $proposal !== null,
             'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal),
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
             'allowed_actions' => $this->allowedActions($user, $appointment, $proposal),

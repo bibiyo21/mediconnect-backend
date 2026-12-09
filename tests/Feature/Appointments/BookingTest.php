@@ -211,7 +211,9 @@ it('records refund eligibility by who cancels and when (D-22)', function (string
     };
 
     act($headers, $id, 'cancel', ['reason' => $reason])->assertOk()
-        ->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.cancelled_by_party', $party);
+        ->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.cancelled_by_party', $party)
+        // The write answer shows it to the patient and doctor, never to clinic staff.
+        ->assertJsonPath('data.refund_eligibility', $who === 'staff' ? null : $expected);
     expect(eligibility_of($id))->toBe($expected);
     expect(DB::table('appointment_slot_reservations')->value('status'))->toBe('RELEASED')
         ->and(DB::table('doctor_availability_slots')->where('id', $this->slots[0])->value('status'))->toBe('OPEN')
@@ -1263,4 +1265,78 @@ it('gives the payment hold and refund eligibility only to callers with payments.
     foreach ([$this->headers, $doctor, $manager] as $entitled) {
         expect(read($entitled, "/{$paid}")->json('data.refund_eligibility'))->toBe($recorded);
     }
+});
+
+it('flags an open reschedule proposal on the list and the single read, for everyone who sees the appointment', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $other = paid_booking($this->headers, $this->slots[1]);
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId)[1];
+    app('auth')->forgetGuards();
+    $doctor = session_for(User::findOrFail($this->doctor->user_id));
+    $viewers = [[$this->headers, ''], [$doctor, '?as=doctor'], [$staff, "?as=clinic&clinic_id={$this->clinicId}"]];
+    $assertFlag = function (bool $expected) use ($viewers, $id, $other) {
+        foreach ($viewers as [$headers, $list]) {
+            expect(collect(read($headers, $list)->assertOk()->json('data'))->pluck('has_open_reschedule_proposal', 'id')->all())->toBe([$id => $expected, $other => false])
+                ->and(read($headers, "/{$id}")->assertOk()->json('data.has_open_reschedule_proposal'))->toBe($expected);
+        }
+    };
+    $assertFlag(false);
+
+    $answer = propose($staff, $id, $this->slots[4])->assertCreated()->json('data');
+    // The write answer to staff carries no payment fields either.
+    expect($answer['has_open_reschedule_proposal'])->toBeTrue()->and($answer['hold_expires_at'])->toBeNull()->and($answer['refund_eligibility'])->toBeNull();
+    $assertFlag(true);
+
+    answer($this->headers, $id, $answer['reschedule_proposal']['id'], 'decline')->assertOk()->assertJsonPath('data.has_open_reschedule_proposal', false);
+    $assertFlag(false);
+
+    // Expired but not yet marked by the job: no longer open.
+    propose($staff, $id, $this->slots[4])->assertCreated();
+    DB::table('appointment_reschedule_proposals')->where('status', 'PENDING')->update(['expires_at' => now()]);
+    $assertFlag(false);
+});
+
+it('reads open proposals once per list page, not per row', function () {
+    paid_booking($this->headers, $this->slots[0]);
+    paid_booking($this->headers, $this->slots[1]);
+    DB::enableQueryLog();
+    read($this->headers, '')->assertOk()->assertJsonCount(2, 'data');
+
+    // The other statement naming the table is the sub-select that leaves proposal holds out of hold_expires_at.
+    expect(collect(DB::getQueryLog())->pluck('query')->filter(fn (string $sql) => str_starts_with($sql, 'select "appointment_id" from "appointment_reschedule_proposals"')))->toHaveCount(1);
+});
+
+it('gives a clinic staff caller exactly these appointment fields (whitelist)', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId)[1];
+    propose($staff, $id, $this->slots[2])->assertCreated();
+    $keys = fn (array $row) => collect($row)->keys()->sort()->values()->all();
+    $sorted = fn (string ...$names) => collect($names)->sort()->values()->all();
+    $fields = ['id', 'reference_code', 'status', 'consultation_type', 'starts_at', 'ends_at', 'timezone', 'patient', 'doctor', 'location', 'service', 'payer_type', 'fee',
+        'hold_expires_at', 'cancelled_by_party', 'cancellation_reason', 'refund_eligibility', 'needs_rescheduling', 'checked_in_at', 'has_open_reschedule_proposal'];
+    $nested = function (array $row) use ($keys, $sorted) {
+        expect($keys($row['patient']))->toBe($sorted('id', 'first_name', 'last_name'))
+            ->and($keys($row['doctor']))->toBe($sorted('id', 'display_name'))
+            ->and($keys($row['location']))->toBe($sorted('id', 'name', 'clinic_id', 'clinic_name'))
+            ->and($keys($row['service']))->toBe($sorted('id', 'name'))
+            ->and($keys($row['fee']))->toBe($sorted('amount', 'currency'));
+    };
+
+    $row = read($staff, "?as=clinic&clinic_id={$this->clinicId}")->assertOk()->json('data.0');
+    expect($keys($row))->toBe($sorted(...$fields));
+    $nested($row);
+
+    $detail = read($staff, "/{$id}")->assertOk()->json('data');
+    expect($keys($detail))->toBe($sorted(...$fields, ...['history', 'allowed_actions', 'reschedule_proposal', 'doctor_service_mode_id']))
+        ->and($keys($detail['reschedule_proposal']))->toBe($sorted('id', 'proposed_by', 'starts_at', 'ends_at', 'expires_at', 'free_cancel_until_if_accepted'));
+    $nested($detail);
+
+    // History carries codes only: no actor identity, no free text.
+    act($staff, $id, 'cancel', ['reason' => 'CLINIC_CLOSED'])->assertOk();
+    $history = read($staff, "/{$id}")->assertOk()->json('data.history');
+    foreach ($history as $entry) {
+        expect($keys($entry))->toBe($sorted('from_status', 'to_status', 'actor_type', 'reason', 'occurred_at'))
+            ->and($entry['reason'] ?? 'NONE')->toMatch('/^[A-Z_]+$/');
+    }
+    expect(collect($history)->last()['reason'])->toBe('CLINIC_CLOSED');
 });

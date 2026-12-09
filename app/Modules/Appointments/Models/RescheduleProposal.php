@@ -3,6 +3,7 @@
 namespace App\Modules\Appointments\Models;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
@@ -28,7 +29,13 @@ class RescheduleProposal extends Model
     /** Still waiting for an answer. One past its expiry is closed, even before the expiry job marks it. */
     public static function openFor(string $appointmentId): ?self
     {
-        return self::query()->where('appointment_id', $appointmentId)->where('status', 'PENDING')->where('expires_at', '>', CarbonImmutable::now())->first();
+        return self::query()->open()->where('appointment_id', $appointmentId)->first();
+    }
+
+    /** @param Builder<self> $query */
+    public function scopeOpen(Builder $query): void
+    {
+        $query->where('status', 'PENDING')->where('expires_at', '>', CarbonImmutable::now());
     }
 
     /** @return array<string, string> */
