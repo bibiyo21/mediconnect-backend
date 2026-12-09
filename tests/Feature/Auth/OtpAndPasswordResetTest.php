@@ -134,23 +134,134 @@ it('locks an unknown address exactly like a known one', function () {
     $unknown = $run('nobody@example.com', '10.2.0.1');
     expect($unknown)->toBe($run($user->email, '10.2.0.2'))
         ->and($unknown[0])->toBe(429)
-        ->and($unknown[5])->toBe([OtpService::LOCK_NOTICE]);
+        ->and($unknown[5])->toBe([OtpService::lockNotice(60)]);
 });
 
-it('sends no second lock notice when the rolling cap is reached again inside the window', function () {
+/** Two wrong codes trip a lock (one guess on each of two fresh codes). Time moves on a little so the per-address limits stay out of the way. */
+function trip_lock(string $email): void
+{
+    foreach ([1, 2] as $_) {
+        guess_wrong(request_reset($email), null, 1);
+        test()->travel(61)->seconds();
+    }
+}
+
+function lock_state(): object
+{
+    return DB::table('otp_destination_locks')->first();
+}
+
+it('raises the lock 1 h, 6 h, 24 h, then keeps 24 h, with one notice per lock naming the pause', function () {
     config(['authentication.otp.per_destination_max_failures' => 2]);
     $email = 'nobody@example.com';
 
-    guess_wrong(request_reset($email), null, 1);
-    $this->travel(23)->hours();
-    guess_wrong(request_reset($email), null, 1);
-    expect($this->messages->notices)->toHaveCount(1);
+    foreach ([[60, 'about 1 hour.'], [360, 'about 6 hours.'], [1440, 'about 24 hours.'], [1440, 'about 24 hours.']] as $i => [$minutes, $words]) {
+        trip_lock($email);
 
-    $this->travel(61)->minutes(); // the first failure has aged out, the notice window has not
-    guess_wrong(request_reset($email), null, 1);
+        expect(lock_state()->strikes)->toBe($i + 1)
+            ->and($this->messages->notices)->toHaveCount($i + 1)
+            ->and(end($this->messages->notices)['notice'])->toBe(OtpService::lockNotice($minutes))->toContain($words);
 
-    expect($this->messages->notices)->toHaveCount(1)
-        ->and(DB::table('security_events')->where('event_type', 'OTP_LOCKED')->count())->toBe(2);
+        // Still locked a minute before the end (429, nothing new sent, no second notice), open a minute after.
+        $this->travel($minutes - 3)->minutes();
+        $this->postJson('/api/v1/auth/forgot-password', ['email' => $email])->assertStatus(429);
+        $this->travel(4)->minutes();
+        request_reset($email);
+        $this->travel(6)->minutes();
+    }
+
+    expect(DB::table('security_events')->where('event_type', 'OTP_LOCKED')->where('metadata->scope', 'destination')->count())->toBe(4)
+        ->and(DB::table('otp_destination_locks')->count())->toBe(1);
+});
+
+it('starts the count again after a lock, so the next lock needs a fresh set of wrong codes', function () {
+    config(['authentication.otp.per_destination_max_failures' => 2]);
+    $email = 'nobody@example.com';
+    trip_lock($email);
+    $this->travel(2)->hours();
+
+    guess_wrong(request_reset($email), null, 1); // one failure: the two before the lock no longer count
+    $this->postJson('/api/v1/auth/forgot-password', ['email' => $email])->assertStatus(202);
+
+    expect(lock_state()->strikes)->toBe(1)->and($this->messages->notices)->toHaveCount(1);
+});
+
+it('goes back to the first lock after a quiet period, and escalates just inside the memory window', function () {
+    config(['authentication.otp.per_destination_max_failures' => 2]);
+    $email = 'nobody@example.com';
+    trip_lock($email);
+    $this->travel(60 + 6 * 24 * 60)->minutes(); // second lock, 6 days after the first ended: inside 7 days
+    trip_lock($email);
+    expect(lock_state()->strikes)->toBe(2);
+
+    $this->travel(360 + 8 * 24 * 60)->minutes(); // quiet for longer than the window
+    trip_lock($email);
+
+    expect(lock_state()->strikes)->toBe(1)
+        ->and(end($this->messages->notices)['notice'])->toBe(OtpService::lockNotice(60));
+});
+
+it('takes the three lengths and the memory window from config', function () {
+    config(['authentication.otp.per_destination_max_failures' => 2, 'authentication.otp.lock_minutes' => [10, 20, 30], 'authentication.otp.lock_memory_days' => 1]);
+    $email = 'nobody@example.com';
+    trip_lock($email);
+    expect(DB::table('otp_destination_locks')->selectRaw('extract(epoch from locked_until - locked_at) / 60 as m')->value('m'))->toEqual(10);
+
+    $this->travel(15)->minutes();
+    trip_lock($email);
+    expect(DB::table('otp_destination_locks')->selectRaw('extract(epoch from locked_until - locked_at) / 60 as m')->value('m'))->toEqual(20);
+
+    $this->travel(30 + 2 * 24 * 60)->minutes();
+    trip_lock($email);
+    expect(lock_state()->strikes)->toBe(1);
+});
+
+it('fails closed when the lock lengths are 0, negative or empty', function (array $steps, int $expected) {
+    config(['authentication.otp.per_destination_max_failures' => 2, 'authentication.otp.lock_minutes' => $steps]);
+    trip_lock('nobody@example.com');
+
+    expect(DB::table('otp_destination_locks')->selectRaw('extract(epoch from locked_until - locked_at) / 60 as m')->value('m'))->toEqual($expected)
+        ->and(lock_state()->strikes)->toBe(1)
+        ->and($this->messages->notices)->toHaveCount(1);
+})->with([
+    'zero' => [[0], 5],
+    'negative' => [[-30, -1], 5],
+    'empty list' => [[], 1440],
+    'non-numeric' => [['', null], 1440],
+]);
+
+it('still locks and answers 429 when the notice cannot be sent', function () {
+    config(['authentication.otp.per_destination_max_failures' => 2]);
+    $email = 'nobody@example.com';
+    $this->messages->failNotices = true;
+
+    trip_lock($email);
+
+    expect(lock_state()->strikes)->toBe(1)->and($this->messages->notices)->toBe([]);
+    $this->postJson('/api/v1/auth/forgot-password', ['email' => $email])->assertStatus(429);
+});
+
+it('escalates a known address exactly like an unknown one', function () {
+    config(['authentication.otp.per_destination_max_failures' => 2]);
+    $user = account(Role::Patient);
+
+    $run = function (string $email) {
+        trip_lock($email);
+        $this->travel(61)->minutes();
+        trip_lock($email);
+        $locked = $this->postJson('/api/v1/auth/forgot-password', ['email' => $email]);
+        $notices = array_column(array_filter($this->messages->notices, fn (array $n) => $n['destination'] === $email), 'notice');
+        $row = lock_state();
+        DB::table('otp_destination_locks')->delete();
+        $this->travelBack();
+
+        return [$locked->status(), $locked->json('message'), $row->strikes, array_values($notices)];
+    };
+
+    $known = $run($user->email);
+
+    expect($known)->toBe($run('nobody@example.com'))
+        ->and($known[3])->toBe([OtpService::lockNotice(60), OtpService::lockNotice(360)]);
 });
 
 it('ends a signed-in web session when the password is reset', function () {

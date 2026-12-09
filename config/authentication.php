@@ -16,11 +16,19 @@ return [
         // Codes sent per destination within the window before refusing (429).
         'per_destination_limit' => 5,
         'per_destination_window_minutes' => 15,
-        // Wrong codes per destination, summed over every code and IP, before no code
-        // for it is accepted or sent until older failures leave the window. Applies
-        // whether or not an account uses the address.
+        // Wrong codes per destination (all codes, purposes and IPs, since the last lock, within
+        // the window) that start a lock. Applies whether or not an account uses the address.
         'per_destination_max_failures' => 15,
         'per_destination_failure_window_hours' => 24,
+        // Rising lock: the first lock, the next, then every one after, in minutes. A lock that
+        // starts within lock_memory_days of the previous one ending takes the next step; a
+        // quieter period starts again at the first.
+        'lock_minutes' => [
+            (int) env('AUTH_OTP_LOCK_FIRST_MINUTES', 60),
+            (int) env('AUTH_OTP_LOCK_SECOND_MINUTES', 360),
+            (int) env('AUTH_OTP_LOCK_THIRD_MINUTES', 1440),
+        ],
+        'lock_memory_days' => (int) env('AUTH_OTP_LOCK_MEMORY_DAYS', 7),
     ],
 
     'mfa' => [

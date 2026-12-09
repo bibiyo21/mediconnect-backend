@@ -12,6 +12,7 @@ use App\Modules\Notifications\Contracts\SendsOneTimeMessages;
 use App\Shared\Enums\ErrorCode;
 use App\Shared\Exceptions\DomainException;
 use App\Shared\Services\Fingerprint;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -26,16 +27,24 @@ use Illuminate\Support\Str;
  *
  * Wrong codes are capped per destination as well as per code. Issue and verify
  * take the same advisory lock per destination, so parallel requests cannot
- * overrun the cap or leave two live codes. Reaching the cap sends the address
- * one notice per window, and verify answers 429 while it holds. Nothing in the
- * cap depends on whether an account exists.
+ * overrun the cap or leave two live codes. Reaching the cap starts a lock that
+ * rises with repeats (otp_destination_locks: 1 h, then 6 h, then 24 h by config;
+ * a quiet period resets it), sends the address one notice naming the pause, and
+ * answers 429 until it ends. Nothing in the lock depends on whether an account exists.
  */
 final class OtpService
 {
     /** Advisory lock namespace, next to WalkIns LockWait 5501 to 5504. */
     public const DESTINATION_LOCK = 5505;
 
-    public const LOCK_NOTICE = "Several wrong codes were entered for this address or number, so MediConnect codes for it are paused for a while. If this wasn't you, nothing has changed.";
+    /** The pause is the same for known and unknown addresses, so naming its length reveals nothing. */
+    public static function lockNotice(int $minutes): string
+    {
+        $hours = (int) round($minutes / 60);
+        $length = $minutes >= 60 ? $hours.($hours === 1 ? ' hour' : ' hours') : $minutes.($minutes === 1 ? ' minute' : ' minutes');
+
+        return "Several wrong codes were entered for this address or number, so MediConnect codes for it are paused for about {$length}. If this wasn't you, nothing has changed.";
+    }
 
     public function __construct(
         private readonly SendsOneTimeMessages $messages,
@@ -96,7 +105,8 @@ final class OtpService
         $config = config('authentication.otp');
 
         $lockedBy = null;
-        $result = DB::transaction(function () use ($challengeId, $code, $config, &$lockedBy) {
+        $lockMinutes = 0;
+        $result = DB::transaction(function () use ($challengeId, $code, $config, &$lockedBy, &$lockMinutes) {
             // Destination lock before the row lock: issue() takes them in this order too.
             $destinationHash = OtpChallenge::where('public_id', $challengeId)->value('destination_hash');
 
@@ -107,7 +117,7 @@ final class OtpService
             $this->lockDestination($destinationHash);
 
             // Same answer for every code of a locked destination, account or not.
-            if ($this->tooManyFailures($destinationHash)) {
+            if ($this->isLocked($destinationHash)) {
                 throw AuthFailure::codesPaused();
             }
 
@@ -130,8 +140,9 @@ final class OtpService
 
                 $challenge->save();
 
-                // Reached once: further guesses are refused above without being counted.
-                if ($this->tooManyFailures($destinationHash)) {
+                // Starts the lock once: further guesses are refused above without being counted, and the count restarts after it.
+                if ($this->failureCount($destinationHash) >= (int) $config['per_destination_max_failures']) {
+                    $lockMinutes = $this->startLock($destinationHash);
                     $this->securityEvents->record(SecurityEventType::OtpLocked, $challenge->user_id, ['purpose' => $challenge->purpose->value, 'scope' => 'destination']);
                     $lockedBy = $challenge;
                 }
@@ -152,7 +163,7 @@ final class OtpService
         });
 
         if ($lockedBy !== null) {
-            $this->sendLockNotice($lockedBy);
+            $this->sendLockNotice($lockedBy, $lockMinutes);
         }
 
         return $result ?? throw AuthFailure::invalidCode();
@@ -182,14 +193,19 @@ final class OtpService
         return $challenge;
     }
 
-    /** At most one per destination per window: the rolling cap can be reached again as old failures age out. */
-    private function sendLockNotice(OtpChallenge $challenge): void
+    /** Once per lock: the lock row is written under the destination lock, so one request per lock gets here. Best effort. */
+    private function sendLockNotice(OtpChallenge $challenge, int $minutes): void
     {
         $address = Cache::get($this->addressKey($challenge));
-        $window = now()->addHours((int) config('authentication.otp.per_destination_failure_window_hours'));
 
-        if (is_string($address) && Cache::add('otp-lock-notice:'.$challenge->destination_hash, true, $window)) {
-            $this->messages->sendNotice($challenge->channel, Crypt::decryptString($address), self::LOCK_NOTICE);
+        if (! is_string($address)) {
+            return;
+        }
+
+        try {
+            $this->messages->sendNotice($challenge->channel, Crypt::decryptString($address), self::lockNotice($minutes));
+        } catch (\Throwable $e) {
+            report($e);
         }
     }
 
@@ -198,7 +214,7 @@ final class OtpService
         $config = config('authentication.otp');
         $key = 'otp-destination:'.$destination->hash();
 
-        if ($this->tooManyFailures($destination->hash())
+        if ($this->isLocked($destination->hash())
             || RateLimiter::tooManyAttempts($key, (int) $config['per_destination_limit'])) {
             throw new class extends DomainException
             {
@@ -212,18 +228,54 @@ final class OtpService
         RateLimiter::hit($key, (int) $config['per_destination_window_minutes'] * 60);
     }
 
+    /** From PostgreSQL, so a lock survives a Redis flush. */
+    private function isLocked(string $destinationHash): bool
+    {
+        return DB::table('otp_destination_locks')->where('destination_hash', $destinationHash)->where('locked_until', '>', now())->exists();
+    }
+
     /**
-     * Counted from PostgreSQL, so the cap survives a Redis flush.
+     * Wrong codes since the last lock began, within the window. Counted from PostgreSQL.
      *
      * @phpstan-impure
      */
-    private function tooManyFailures(string $destinationHash): bool
+    private function failureCount(string $destinationHash): int
     {
-        $config = config('authentication.otp');
+        $since = now()->subHours((int) config('authentication.otp.per_destination_failure_window_hours'));
+        $lockedAt = DB::table('otp_destination_locks')->where('destination_hash', $destinationHash)->value('locked_at');
 
-        return (int) OtpChallenge::where('destination_hash', $destinationHash)
-            ->where('created_at', '>', now()->subHours((int) $config['per_destination_failure_window_hours']))
-            ->sum('attempts') >= (int) $config['per_destination_max_failures'];
+        if (is_string($lockedAt) && Carbon::parse($lockedAt)->greaterThan($since)) {
+            $since = Carbon::parse($lockedAt);
+        }
+
+        return (int) OtpChallenge::where('destination_hash', $destinationHash)->where('created_at', '>', $since)->sum('attempts');
+    }
+
+    /**
+     * Writes the next lock (caller holds the destination lock) and returns its length in minutes. A lock that follows the previous
+     * one's end within the memory window takes the next step, the last step repeats; a quieter period starts again at the first.
+     */
+    private function startLock(string $destinationHash): int
+    {
+        // Fail closed: a lock is never shorter than a code's life, and a missing or bad list falls back to 24 h.
+        // (A zero or negative length would break the CHECK and roll the failure back, letting guesses go uncounted.)
+        $floor = max(1, (int) config('authentication.otp.ttl_minutes'));
+        $steps = array_values(array_map(fn ($m) => max($floor, (int) $m), array_filter((array) config('authentication.otp.lock_minutes'), is_numeric(...))));
+        $steps = $steps === [] ? [1440] : $steps;
+        $memory = (int) config('authentication.otp.lock_memory_days');
+        $previous = DB::table('otp_destination_locks')->where('destination_hash', $destinationHash)->first();
+
+        $strikes = $previous !== null && Carbon::parse($previous->locked_until)->addDays($memory)->isFuture() ? (int) $previous->strikes + 1 : 1;
+        $minutes = $steps[min($strikes, count($steps)) - 1];
+        $now = now();
+
+        DB::table('otp_destination_locks')->upsert(
+            [['destination_hash' => $destinationHash, 'strikes' => $strikes, 'locked_at' => $now, 'locked_until' => $now->copy()->addMinutes($minutes), 'updated_at' => $now]],
+            ['destination_hash'],
+            ['strikes', 'locked_at', 'locked_until', 'updated_at'],
+        );
+
+        return $minutes;
     }
 
     /** Held until the surrounding transaction ends. */

@@ -34,7 +34,9 @@ it('counts no more wrong codes than the cap when guesses arrive together', funct
 
     expect(wi_outcomes(wi_race($jobs)))->toBe(array_fill(0, 9, AuthFailure::class))
         ->and((int) DB::table('otp_challenges')->sum('attempts'))->toBe(3)
-        ->and(DB::table('security_events')->where('event_type', 'OTP_LOCKED')->count())->toBe(1);
+        ->and(DB::table('security_events')->where('event_type', 'OTP_LOCKED')->count())->toBe(1)
+        ->and(DB::table('otp_destination_locks')->count())->toBe(1)
+        ->and((int) DB::table('otp_destination_locks')->value('strikes'))->toBe(1);
 });
 
 it('makes a guess wait while another session holds the destination', function () {

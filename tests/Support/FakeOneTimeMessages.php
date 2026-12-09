@@ -16,6 +16,8 @@ final class FakeOneTimeMessages implements SendsOneTimeMessages
     /** @var list<array{channel: DeliveryChannel, destination: string, notice: string}> */
     public array $notices = [];
 
+    public bool $failNotices = false;
+
     public function sendCode(DeliveryChannel $channel, string $destination, string $code, int $validMinutes): void
     {
         $this->codes[] = compact('channel', 'destination', 'code');
@@ -23,6 +25,10 @@ final class FakeOneTimeMessages implements SendsOneTimeMessages
 
     public function sendNotice(DeliveryChannel $channel, string $destination, string $notice): void
     {
+        if ($this->failNotices) {
+            throw new \RuntimeException('notice delivery down');
+        }
+
         $this->notices[] = compact('channel', 'destination', 'notice');
     }
 
