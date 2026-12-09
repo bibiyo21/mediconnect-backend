@@ -351,15 +351,15 @@ it('keeps estimates a well-formed range and the triage priority bounded', functi
         ->and(schema_rejects(fn () => ($this->entry)($queue, 4, ($this->newPatient)(), 'WAITING', ['estimated_call_at_min' => '2026-12-01 02:00:00+00', 'estimated_call_at_max' => '2026-12-01 02:30:00+00'])))->toBeNull();
 });
 
-it('takes an HMO membership as a plain id with no foreign key until Phase 7A', function () {
+it('takes an HMO membership only as a real membership (foreign key since Phase 7A)', function () {
     $queue = ($this->queue)();
 
-    expect(schema_rejects(fn () => ($this->entry)($queue, 1, $this->patient, 'WAITING', ['payer_type' => 'HMO', 'hmo_membership_id' => (string) Str::uuid7()])))->toBeNull()
+    expect(schema_rejects(fn () => ($this->entry)($queue, 1, $this->patient, 'WAITING', ['payer_type' => 'HMO', 'hmo_membership_id' => (string) Str::uuid7()])))->toBe('23503')
         ->and(schema_rejects(fn () => ($this->entry)($queue, 2, $this->patient2, 'WAITING', ['payer_type' => 'HMO'])))->toBeNull() // no payer CHECK (D-20)
         ->and(schema_rejects(fn () => ($this->entry)($queue, 3, null, 'WAITING', ['payer_type' => 'CASH'])))->toBe('23514');
 
     $foreignKeys = DB::table('information_schema.table_constraints')->where('table_name', 'walkin_queue_entries')->where('constraint_type', 'FOREIGN KEY')->pluck('constraint_name')->implode(',');
-    expect($foreignKeys)->not->toContain('hmo_membership');
+    expect($foreignKeys)->toContain('hmo_membership');
 });
 
 it('pairs walk-in events with their entry and queue, and limits statuses to entry statuses', function () {

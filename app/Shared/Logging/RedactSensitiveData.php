@@ -36,6 +36,8 @@ final class RedactSensitiveData implements ProcessorInterface
         'hmo_card_name_text', 'hmo_card_name_encrypted', 'priority_note', 'triage_note', 'triage_note_encrypted',
         // Payout destination accounts (increment 6.4): number, holder name, and their stored forms.
         'account_name', 'account_number_encrypted', 'account_number_hash', 'account_name_encrypted',
+        // HMO memberships (Phase 7A): the number's stored forms and the member's name as printed on the card.
+        'membership_number_encrypted', 'membership_number_hash', 'member_name',
         // The walk-in dedupe search term: a phone number or a name.
         'term',
     ];

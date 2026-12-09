@@ -8,6 +8,7 @@ use App\Modules\Clinics\Providers\ClinicsServiceProvider;
 use App\Modules\Consultations\Providers\ConsultationsServiceProvider;
 use App\Modules\Discovery\Providers\DiscoveryServiceProvider;
 use App\Modules\Doctors\Providers\DoctorsServiceProvider;
+use App\Modules\Hmo\Providers\HmoServiceProvider;
 use App\Modules\Notifications\Providers\NotificationsServiceProvider;
 use App\Modules\Patients\Providers\PatientsServiceProvider;
 use App\Modules\Payments\Providers\PaymentsServiceProvider;
@@ -43,5 +44,6 @@ return [
     AppointmentsServiceProvider::class,
     PaymentsServiceProvider::class,
     PayoutsServiceProvider::class,
+    HmoServiceProvider::class,
     ReportingServiceProvider::class,
 ];

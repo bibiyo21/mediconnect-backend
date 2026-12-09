@@ -1,0 +1,37 @@
+{
+  "_about": "Labelled HMO name set for normalization now and matching thresholds later (Phase 7A). Every name is SYNTHETIC: invented organizations, no real member data, no licence numbers.",
+  "normalization": [
+    {"input": "Bituin Health Plans, Inc.", "normalized_name": "bituin health plans inc", "match_key": "bituinhealthplans"},
+    {"input": "  BITUIN   HEALTH  PLANS  INC  ", "normalized_name": "bituin health plans inc", "match_key": "bituinhealthplans"},
+    {"input": "Bituin Health-Plans Inc.", "normalized_name": "bituin health plans inc", "match_key": "bituinhealthplans"},
+    {"input": "Lakandula Care Corporation", "normalized_name": "lakandula care corporation", "match_key": "lakandulacare"},
+    {"input": "Lakandula Care Corp.", "normalized_name": "lakandula care corp", "match_key": "lakandulacare"},
+    {"input": "Kalinaw HealthCare Philippines, Inc.", "normalized_name": "kalinaw healthcare philippines inc", "match_key": "kalinawhealthcare"},
+    {"input": "Kalinaw Health Care (Phils.), Inc.", "normalized_name": "kalinaw health care phils inc", "match_key": "kalinawhealthcare"},
+    {"input": "Malaya Wellness Systems of the Philippines, Inc.", "normalized_name": "malaya wellness systems of the philippines inc", "match_key": "malayawellnesssystems"},
+    {"input": "Dagat & Bundok Health Co.", "normalized_name": "dagat and bundok health co", "match_key": "dagatandbundokhealth"},
+    {"input": "Dagat and Bundok Health Company", "normalized_name": "dagat and bundok health company", "match_key": "dagatandbundokhealth"},
+    {"input": "Parañaque Médica Care", "normalized_name": "paranaque medica care", "match_key": "paranaquemedicacare"},
+    {"input": "Ｓｉｎａｇ Ｃａｒｅ", "normalized_name": "sinag care", "match_key": "sinagcare"},
+    {"input": "Sinag–Care", "normalized_name": "sinag care", "match_key": "sinagcare"},
+    {"input": "St. Lorenzo’s Health Partners Ltd.", "normalized_name": "st lorenzos health partners ltd", "match_key": "stlorenzoshealthpartners"},
+    {"input": "Tala Philippine Health Plans Inc", "normalized_name": "tala philippine health plans inc", "match_key": "talaphilippinehealthplans"},
+    {"input": "Ayos Medical Co Ltd", "normalized_name": "ayos medical co ltd", "match_key": "ayosmedical"},
+    {"input": "The Liwayway Health Plan", "normalized_name": "the liwayway health plan", "match_key": "theliwaywayhealthplan"},
+    {"input": "Inc.", "normalized_name": "inc", "match_key": "inc"}
+  ],
+  "invalid": ["", "   ", "---", "!!! ...", "  "],
+  "pairs": [
+    {"a": "Bituin Health Plans, Inc.", "b": "BITUIN HEALTHPLANS", "same_organization": true, "key_equal": true},
+    {"a": "Lakandula Care Corporation", "b": "Lakandula Care Corp.", "same_organization": true, "key_equal": true},
+    {"a": "Kalinaw HealthCare Philippines, Inc.", "b": "Kalinaw Health Care", "same_organization": true, "key_equal": true},
+    {"a": "Sinag-Care", "b": "Sinag Care", "same_organization": true, "key_equal": true},
+    {"a": "Dagat & Bundok Health Co.", "b": "Dagat and Bundok Health", "same_organization": true, "key_equal": true},
+    {"a": "Bituin Health Plans", "b": "Bituin Helth Plans", "same_organization": true, "key_equal": false, "note": "misspelling: left to fuzzy matching (7A-3)"},
+    {"a": "Lakandula Care", "b": "LakanCare", "same_organization": true, "key_equal": false, "note": "brand abbreviation: needs a verified alias"},
+    {"a": "Bituin Health Plans", "b": "Bituin Health Partners", "same_organization": false, "key_equal": false},
+    {"a": "Lakandula Care", "b": "Lakandula Dental Care", "same_organization": false, "key_equal": false},
+    {"a": "Malaya Health", "b": "Malaya Health Two", "same_organization": false, "key_equal": false},
+    {"a": "Tala Philippine Health Plans", "b": "Tala Health Plans", "same_organization": false, "key_equal": false, "note": "a mid-name country word is kept"}
+  ]
+}
