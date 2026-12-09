@@ -107,6 +107,7 @@ final class DocumentsErrorEnvelope
         'POST appointments/{id}/reschedule-proposals/{proposalId}/decline' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only or proposal_closed), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals/{proposalId}/withdraw' => 'INVALID_STATE_TRANSITION (reason_code proposal_provider_only or proposal_closed), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/check-in' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED; reason_code not_appointment_day on another day), or CONCURRENT_MODIFICATION (retry).',
+        'POST appointments/{id}/complete' => 'INVALID_STATE_TRANSITION (reason_code not_completable: the appointment is not CHECKED_IN or IN_PROGRESS, including a repeat after it is COMPLETED; reason_code appointment_status_changed: expected_status differs; both carry errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/no-show' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED or CHECKED_IN; reason_code within_grace before the late grace ends), or CONCURRENT_MODIFICATION (retry).',
     ];
 

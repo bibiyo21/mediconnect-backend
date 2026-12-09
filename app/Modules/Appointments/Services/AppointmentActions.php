@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Changes to a booked appointment: cancel, check-in, no-show. Authority is judged on the locked row. Lock order: hold, appointment, slot
+ * Changes to a booked appointment: cancel, check-in, no-show, complete. Authority is judged on the locked row. Lock order: hold, appointment, slot
  * (the same as hold expiry), so a cancel racing an expiry waits instead of deadlocking.
  */
 final class AppointmentActions
@@ -107,6 +107,30 @@ final class AppointmentActions
         });
     }
 
+    /**
+     * The visit happened: CHECKED_IN or IN_PROGRESS to COMPLETED, once. This starts the doctor's payout hold (it is counted from the history
+     * row this writes). A repeat after the first is refused with the status it has now, so a double tap never writes a second row; a replay
+     * with the same Idempotency-Key never reaches here.
+     *
+     * @param  string|null  $expectedStatus  the status the caller saw; judged on the locked row
+     */
+    public function complete(string $appointmentId, User $actor, ?string $expectedStatus = null): Appointment
+    {
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $expectedStatus) {
+            $party = $this->frontDesk($actor, $appointment, 'appointments.complete');
+            if ($expectedStatus !== null && $expectedStatus !== $appointment->status) {
+                throw new InvalidAppointmentTransition('The appointment has changed since you opened it. Reload it and check its status before you act.', 'appointment_status_changed', ['current_status' => [$appointment->status]]);
+            }
+            if (! in_array(AppointmentStatus::from($appointment->status), [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true)) {
+                throw new InvalidAppointmentTransition("An appointment that is {$appointment->status} cannot be completed. Only a checked-in or running one can.", 'not_completable', ['current_status' => [$appointment->status]]);
+            }
+            $this->states->apply($appointment, AppointmentStatus::Completed, $actor, $this->actorType($party));
+            $this->notices->completed($appointment);
+
+            return $appointment;
+        });
+    }
+
     public function noShow(string $appointmentId, User $actor): Appointment
     {
         return $this->locked($appointmentId, function (Appointment $appointment) use ($actor) {
@@ -164,10 +188,10 @@ final class AppointmentActions
         }
     }
 
-    private function frontDesk(User $actor, Appointment $appointment): CancellationParty
+    private function frontDesk(User $actor, Appointment $appointment, string $permission = 'appointments.cancel'): CancellationParty
     {
         // appointments.cancel is the appointment-handling permission the doctor and clinic roles hold (no check-in permission exists).
-        $party = $this->access->providerParty($actor, $appointment, 'appointments.cancel');
+        $party = $this->access->providerParty($actor, $appointment, $permission);
         if ($party === null || ($party === CancellationParty::Doctor && ! $this->access->doctorStillAssigned($appointment))) {
             $this->refuse($actor, $appointment);
         }

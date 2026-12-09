@@ -1538,30 +1538,58 @@ it('writes no money record when an unsigned webhook is refused, and none when a 
 });
 
 /*
- * Phase 6 gate. Nothing in the code moves an appointment to COMPLETED yet (Phase 7 consultations will), so the tests below set it directly:
- * that single UPDATE plus its history row is a FIXTURE standing in for the missing transition. Everything else runs through the real HTTP paths.
+ * Completion (HAG-89). COMPLETED is reached the way production reaches it: on the day, the clinic desk checks the patient in and the treating
+ * doctor completes the visit (POST /appointments/{id}/complete). Nothing below sets a status with a fixture, except where a test says so.
  */
-function complete_by_fixture(string $appointmentId, CarbonImmutable $at): void
+function appt_act(array $headers, string $id, string $action, array $body = [], ?string $key = null): TestResponse
 {
-    DB::table('appointments')->where('id', $appointmentId)->update(['status' => 'COMPLETED']);
-    DB::table('appointment_status_history')->insert(['appointment_id' => $appointmentId, 'from_status' => 'IN_PROGRESS', 'to_status' => 'COMPLETED', 'actor_type' => 'SYSTEM', 'occurred_at' => $at]);
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/appointments/{$id}/{$action}", $body, [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
 }
 
-it('pays a doctor end to end: book, pay, complete (fixture), payout create, approve, verify, mark paid, with the ledger balanced', function () {
+/** @return array<string, string> the doctor's own session (a DOCTOR holds appointments.complete for their own appointments) */
+function doctor_session(object $test): array
+{
+    return session_for($test->doctor->user->refresh());
+}
+
+/** On the appointment's day the doctor checks the patient in and completes the visit. Leaves the clock at the completion and returns it. */
+function visit_completed(object $test, string $appointmentId, string $time = '2027-03-08 09:10'): CarbonImmutable
+{
+    $test->travelTo(CarbonImmutable::parse($time, 'Asia/Manila'));
+    $doctor = doctor_session($test);
+    appt_act($doctor, $appointmentId, 'check-in')->assertOk()->assertJsonPath('data.status', 'CHECKED_IN');
+    appt_act($doctor, $appointmentId, 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+    // The fake gateway forgets a payment after seven days; the payout hold is three, so keep its state fresh for what comes next.
+    foreach (DB::table('payments')->where('payable_id', $appointmentId)->pluck('provider_payment_id') as $providerId) {
+        fake_gateway()->settleRefunds((string) $providerId, 'SUCCEEDED');
+    }
+
+    return CarbonImmutable::now();
+}
+
+it('pays a doctor end to end on the real path: book, pay, check in, complete, hold, payout create, approve, verify, mark paid, ledger balanced', function () {
     config(['payouts.account_change_hold_hours' => 0]);
     set_platform_rate(1000); // 10% of 65,000
     $booking = pay_booking($this->headers, $this->slots[0]);
     $payment = pay($this->headers, $booking['appointment'])->assertCreated()->json('data.id');
     gateway_says($payment, PaymentStatus::Paid)->assertOk();
     $doctorId = $this->doctor->id;
-    [, $maker] = admin_session(Role::FinanceOfficer);
-    [, $checker] = admin_session(Role::FinanceOfficer);
+    [, $early] = admin_session(Role::FinanceOfficer);
+    expect(DB::table('payments')->where('id', $payment)->value('status'))->toBe('PAID')
+        ->and(withdrawable($early, $doctorId))->toBe(0); // not completed: nothing to pay out yet
 
-    expect(DB::table('payments')->where('id', $payment)->value('status'))->toBe('PAID');
-    expect(withdrawable($maker, $doctorId))->toBe(0); // not completed: nothing to pay out yet
+    $completedAt = visit_completed($this, $booking['appointment']);
+    expect(DB::table('appointment_status_history')->where('appointment_id', $booking['appointment'])->where('to_status', 'COMPLETED')->count())->toBe(1);
 
-    complete_by_fixture($booking['appointment'], CarbonImmutable::now()->subDays(10));
-    expect(withdrawable($maker, $doctorId))->toBe(58500); // 65,000 less the 10% commission
+    // The hold counts from the completion row: not a second before 72 hours, then payable. (A sign-in moves the clock, so sessions are made early.)
+    $this->travelTo($completedAt->addDays(3)->subSeconds(90));
+    [$maker, $checker] = finance_pair();
+    $this->travelTo($completedAt->addDays(3)->subSecond());
+    expect(withdrawable($maker, $doctorId))->toBe(0);
+    $this->travelTo($completedAt->addDays(3));
+    expect(po_read("admin/doctors/{$doctorId}/payout-account", $maker)->json('data.withdrawable'))->toBe(['amount' => 58500, 'currency' => 'PHP', 'completed' => 58500, 'kept' => 0]);
 
     set_account($maker, $doctorId)->assertOk();
     verify_account($checker, $doctorId)->assertOk();
@@ -1695,19 +1723,20 @@ it('pays a late cancellation and a no-show after their own holds, each counted o
     expect(ledger_balances()['TOTAL'])->toBe(0);
 });
 
-/** A booking paid, completed (fixture) and with a DRAFT payout of the doctor's money; returns the payment, appointment, payout and Finance sessions. */
-function paid_out_booking(object $test): array
+/** A booking paid, completed on the real path and with a DRAFT payout of the doctor's money; returns the payment, appointment, payout and Finance sessions. */
+function paid_out_booking(object $test, int $slot = 0, int $payoutAmount = 60000): array
 {
     config(['payouts.account_change_hold_hours' => 0]);
-    $booking = pay_booking($test->headers, $test->slots[0]);
+    $booking = pay_booking($test->headers, $test->slots[$slot]);
     $payment = pay($test->headers, $booking['appointment'])->assertCreated()->json('data.id');
-    gateway_says($payment, PaymentStatus::Paid)->assertOk();
+    gateway_says($payment, PaymentStatus::Paid, 'evt_'.$payment)->assertOk();
+    $completedAt = visit_completed($test, $booking['appointment'], $slot === 0 ? '2027-03-08 09:10' : '2027-03-08 09:35');
+    $test->travelTo($completedAt->addDays(4));
     [, $maker] = admin_session(Role::FinanceOfficer);
     [, $checker] = admin_session(Role::FinanceOfficer);
-    complete_by_fixture($booking['appointment'], CarbonImmutable::now()->subDays(10));
     set_account($maker, $test->doctor->id)->assertOk();
     verify_account($checker, $test->doctor->id)->assertOk();
-    $payout = po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $test->doctor->id, 'amount' => 60000])->assertCreated()->json('data.id');
+    $payout = po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $test->doctor->id, 'amount' => $payoutAmount])->assertCreated()->json('data.id');
 
     return ['appointment' => $booking['appointment'], 'payment' => $payment, 'payout' => $payout, 'maker' => $maker];
 }
@@ -1741,4 +1770,281 @@ it('does not open a cancellation refund request when the doctor may already be p
 
     expect(DB::table('refunds')->count())->toBe(0)
         ->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->count())->toBe(1);
+});
+
+/*
+ * HAG-89: POST /appointments/{id}/complete. The treating doctor, or clinic staff of the appointment's location, marks a checked-in visit
+ * completed, once. That row starts the doctor's payout hold. Every case below books and pays through the real HTTP paths.
+ */
+
+/** @return array{appointment: string, payment: string} a paid, CONFIRMED booking of this patient on slot $slot; the clock does not move */
+function confirmed_paid(object $test, int $slot = 0): array
+{
+    $booking = pay_booking($test->headers, $test->slots[$slot]);
+    $payment = pay($test->headers, $booking['appointment'])->assertCreated()->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid, 'evt_'.$payment)->assertOk();
+
+    return ['appointment' => $booking['appointment'], 'payment' => $payment];
+}
+
+/** @return array{appointment: string, payment: string} a paid booking, on its day, checked in by the doctor */
+function checked_in_paid(object $test, int $slot = 0): array
+{
+    $case = confirmed_paid($test, $slot);
+    $test->travelTo(CarbonImmutable::parse('2027-03-08 09:10', 'Asia/Manila'));
+    appt_act(doctor_session($test), $case['appointment'], 'check-in')->assertOk()->assertJsonPath('data.status', 'CHECKED_IN');
+
+    return $case;
+}
+
+function history_count(string $appointmentId): int
+{
+    return DB::table('appointment_status_history')->where('appointment_id', $appointmentId)->count();
+}
+
+it('completes a checked-in visit once, and records who, when and what the patient is told', function () {
+    $case = checked_in_paid($this);
+    $doctorUser = $this->doctor->user->refresh();
+    $doctor = doctor_session($this);
+    $before = history_count($case['appointment']);
+    $key = (string) Str::uuid7();
+
+    appt_act($doctor, $case['appointment'], 'complete', [], $key)->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+
+    $row = DB::table('appointment_status_history')->where('appointment_id', $case['appointment'])->where('to_status', 'COMPLETED')->sole();
+    expect(history_count($case['appointment']))->toBe($before + 1)
+        ->and([$row->from_status, $row->actor_type, $row->actor_id])->toBe(['CHECKED_IN', 'DOCTOR', $doctorUser->id])
+        ->and(DB::table('audit_logs')->where('action', 'appointments.status_changed')->where('subject_id', $case['appointment'])->where('actor_user_id', $doctorUser->id)->count())->toBe(2) // check-in and complete
+        ->and(DB::table('appointments')->where('id', $case['appointment'])->value('status'))->toBe('COMPLETED');
+
+    // The patient is told in generic words only: no money, no clinical content, no names. The doctor is not told about their own action.
+    $notice = DB::table('notifications')->where('type', 'appointments.completed')->sole();
+    $data = json_decode((string) $notice->data, true);
+    expect($notice->notifiable_id)->toBe($this->patient->id)
+        ->and($data['title'])->toBe('Visit completed')->and($data['body'])->toBe('Your visit was marked completed.')
+        ->and(json_encode($data))->not->toContain('65000')->and(json_encode($data))->not->toContain('PHP');
+
+    // The same key again replays the stored answer and writes nothing.
+    appt_act($doctor, $case['appointment'], 'complete', [], $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+    expect(history_count($case['appointment']))->toBe($before + 1)->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBe(1);
+});
+
+it('lets clinic staff of the appointment\'s location complete it, and shows the action only to those who may take it', function () {
+    $case = checked_in_paid($this);
+    [, $staff] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId);
+    $doctor = doctor_session($this);
+
+    expect(pay_read($doctor, "appointments/{$case['appointment']}")->json('data.allowed_actions'))->toContain('complete')
+        ->and(pay_read($staff, "appointments/{$case['appointment']}")->json('data.allowed_actions'))->toContain('complete')
+        ->and(pay_read(session_for($this->patient), "appointments/{$case['appointment']}")->json('data.allowed_actions'))->not->toContain('complete');
+
+    appt_act($staff, $case['appointment'], 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+    expect(DB::table('appointment_status_history')->where('appointment_id', $case['appointment'])->where('to_status', 'COMPLETED')->value('actor_type'))->toBe('STAFF')
+        ->and(pay_read($doctor, "appointments/{$case['appointment']}")->json('data.allowed_actions'))->not->toContain('complete');
+});
+
+it('refuses everyone without standing: 403 without the permission or without access to this appointment\'s record, 404 with no standing at all', function () {
+    $elsewhere = add_location($this->clinicId, $this->managerHeaders);
+    $case = checked_in_paid($this);
+    $id = $case['appointment'];
+    [$otherClinic] = clinic_with_manager('Reyes Clinic');
+    app('auth')->forgetGuards();
+    [, $otherDoctor] = verified_doctor('7654321', 'ACTIVE');
+
+    $forbidden = [
+        'the patient' => session_for($this->patient),
+        'a stranger patient' => session_for(patient_account()),
+        'an admin (no standing at appointments)' => admin_session(Role::Admin)[1],
+        'finance' => admin_session(Role::FinanceOfficer)[1],
+        'support' => admin_session(Role::SupportAgent)[1],
+    ];
+    foreach ($forbidden as $who => $headers) {
+        appt_act($headers, $id, 'complete')->assertForbidden();
+    }
+    $hidden = [
+        'staff of another location of the clinic' => clinic_member($this->clinicId, Role::ClinicStaff, $elsewhere)[1],
+        'a manager of another clinic' => clinic_member($otherClinic, Role::ClinicManager)[1],
+        'another doctor' => $otherDoctor,
+        'a super admin (holds the permission, has no standing)' => admin_session(Role::SuperAdmin)[1],
+    ];
+    foreach ($hidden as $who => $headers) {
+        appt_act($headers, $id, 'complete')->assertNotFound();
+    }
+    // A doctor whose assignment here has ended can see the appointment but no longer runs its front desk.
+    DB::table('doctor_clinic_assignments')->where('doctor_profile_id', $this->doctor->id)->update(['status' => 'ENDED', 'effective_until' => '2027-03-08']);
+    appt_act(doctor_session($this), $id, 'complete')->assertForbidden();
+
+    expect(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CHECKED_IN')
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'COMPLETED')->count())->toBe(0)
+        ->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBe(0);
+});
+
+it('refuses a status that cannot be completed with 409 and the status it has now, and changes nothing', function (string $status) {
+    $case = checked_in_paid($this);
+    $id = $case['appointment'];
+    // FIXTURE: a status no completion path leads from. CHECKED_IN is the real one; the others are set to prove the refusal.
+    DB::table('appointments')->where('id', $id)->update(['status' => $status]);
+    $before = history_count($id);
+
+    appt_act(doctor_session($this), $id, 'complete')->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION')
+        ->assertJsonPath('reason_code', 'not_completable')->assertJsonPath('errors.current_status.0', $status);
+
+    expect(history_count($id))->toBe($before)->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe($status)
+        ->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBe(0);
+})->with(['not checked in' => ['CONFIRMED'], 'cancelled' => ['CANCELLED'], 'no-show' => ['NO_SHOW'], 'expired' => ['EXPIRED'], 'awaiting payment' => ['PENDING_PAYMENT']]);
+
+it('completes an IN_PROGRESS appointment too, but refuses a second complete with a new key and leaves one row', function () {
+    $case = checked_in_paid($this);
+    $id = $case['appointment'];
+    DB::table('appointments')->where('id', $id)->update(['status' => 'IN_PROGRESS']); // FIXTURE: nothing starts an appointment consultation yet
+    $doctor = doctor_session($this);
+
+    appt_act($doctor, $id, 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+    appt_act($doctor, $id, 'complete')->assertStatus(409)->assertJsonPath('reason_code', 'not_completable')->assertJsonPath('errors.current_status.0', 'COMPLETED');
+
+    expect(DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'COMPLETED')->count())->toBe(1)
+        ->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBe(1);
+});
+
+it('acts on expected_status only when the appointment still has it, judged on the locked row', function () {
+    $case = checked_in_paid($this);
+    $id = $case['appointment'];
+    $doctor = doctor_session($this);
+
+    appt_act($doctor, $id, 'complete', ['expected_status' => 'CONFIRMED'])->assertStatus(409)->assertJsonPath('reason_code', 'appointment_status_changed')
+        ->assertJsonPath('errors.current_status.0', 'CHECKED_IN');
+    expect(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CHECKED_IN');
+    appt_act($doctor, $id, 'complete', ['expected_status' => 'NOT_A_STATUS'])->assertStatus(422);
+
+    appt_act($doctor, $id, 'complete', ['expected_status' => 'CHECKED_IN'])->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+});
+
+it('starts no payout hold for money that is not completed, and clears the flag and the rescheduling task of a completed appointment', function () {
+    $case = checked_in_paid($this);
+    $id = $case['appointment'];
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    DB::table('rescheduling_tasks')->insert(['id' => (string) Str::uuid7(), 'appointment_id' => $id, 'reason' => 'SCHEDULE_CHANGE', 'status' => 'OPEN', 'created_at' => now(), 'updated_at' => now()]);
+    set_platform_rate(0);
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    expect(withdrawable($finance, $this->doctor->id))->toBe(0); // checked in is not completed
+
+    appt_act(doctor_session($this), $id, 'complete')->assertOk()->assertJsonPath('data.needs_rescheduling', false);
+
+    expect(DB::table('rescheduling_tasks')->where('appointment_id', $id)->value('status'))->toBe('RESOLVED');
+});
+
+it('keeps the ledger untouched by a completion: no posting, no refund, no payment change', function () {
+    $case = checked_in_paid($this);
+    $before = [DB::table('financial_ledger')->count(), DB::table('payment_transactions')->count(), DB::table('refunds')->count(), DB::table('payments')->where('id', $case['payment'])->value('status')];
+
+    appt_act(doctor_session($this), $case['appointment'], 'complete')->assertOk();
+
+    expect([DB::table('financial_ledger')->count(), DB::table('payment_transactions')->count(), DB::table('refunds')->count(), DB::table('payments')->where('id', $case['payment'])->value('status')])->toBe($before)
+        ->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+/*
+ * The refund-after-payout guard (HAG-89 precondition, review p6fixes M-1). Every refund path asks the same rule under the doctor's row lock:
+ * a refund is not opened, approved or sent when the doctor's share may already be inside a payout. Refund rows that no HTTP path creates
+ * (an ADMIN refund, a refund on a COMPLETED booking) are written by the tests and say so.
+ */
+
+/** FIXTURE: a refund row of a kind no code path creates yet (ADMIN), approved by a person, ready to send. */
+function approved_admin_refund(string $paymentId, int $amount = 1000, string $reason = 'ADMIN'): string
+{
+    $id = (string) Str::uuid7();
+    $payer = (string) DB::table('payments')->where('id', $paymentId)->value('payer_user_id');
+    $staff = (string) DB::table('users')->where('id', '<>', $payer)->value('id');
+    DB::table('refunds')->insert(['id' => $id, 'payment_id' => $paymentId, 'amount' => $amount, 'currency' => 'PHP', 'reason_code' => $reason, 'status' => 'APPROVED',
+        'requested_by' => $payer, 'approved_by' => $staff, 'approved_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+
+    return $id;
+}
+
+it('records a refused approval: the refund stays REQUESTED, is put on the reconciliation list and the refusal is audited; approving later clears it', function () {
+    $paid = paid_out_booking($this);
+    $refund = requested_refund($paid['payment'], $this->patient->id);
+    [, $finance] = admin_session(Role::FinanceOfficer);
+
+    decide($finance, $refund)->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION')->assertJsonPath('reason_code', 'doctor_already_paid');
+
+    expect(refund_row($refund)->status)->toBe('REQUESTED')->and(refund_row($refund)->needs_review_at)->not->toBeNull()
+        ->and(DB::table('audit_logs')->where('action', 'refunds.blocked')->where('subject_id', $refund)->count())->toBe(1)
+        ->and(fake_gateway()->refundsOf(provider_id($paid['payment'])))->toBe([]);
+
+    po('POST', "admin/payouts/{$paid['payout']}/cancel", $paid['maker'], ['reason' => 'Cancelled for the test', 'expected_status' => 'DRAFT'])->assertOk();
+    decide($finance, $refund)->assertOk();
+    expect(refund_row($refund)->needs_review_at)->toBeNull();
+});
+
+it('does not send an approved refund of any kind once the doctor may be paid: it stays APPROVED, flagged and audited, and goes out after the payout is cancelled', function (string $reason) {
+    $paid = paid_out_booking($this);
+    $refund = approved_admin_refund($paid['payment'], 1000, $reason);
+
+    app(SystemRefunds::class)->send($refund);
+
+    expect(refund_row($refund)->status)->toBe('APPROVED')->and(refund_row($refund)->needs_review_at)->not->toBeNull()
+        ->and(fake_gateway()->refundsOf(provider_id($paid['payment'])))->toBe([])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->where('subject_id', $refund)->count())->toBe(1);
+    app(SystemRefunds::class)->send($refund); // a repeat is a no-op, not a second flag
+    expect(DB::table('audit_logs')->where('action', 'refunds.needs_review')->where('subject_id', $refund)->count())->toBe(1);
+
+    po('POST', "admin/payouts/{$paid['payout']}/cancel", $paid['maker'], ['reason' => 'Cancelled for the test', 'expected_status' => 'DRAFT'])->assertOk();
+    fake_gateway()->settleRefunds(provider_id($paid['payment']), 'SUCCEEDED');
+    app(SystemRefunds::class)->send($refund);
+    expect(refund_row($refund)->status)->toBe('SUCCEEDED')->and(refund_row($refund)->needs_review_at)->toBeNull()->and(ledger_balances()['TOTAL'])->toBe(0);
+})->with(['an ADMIN refund' => ['ADMIN'], 'a SERVICE_ISSUE refund' => ['SERVICE_ISSUE'], 'a cancellation refund' => ['PATIENT_CANCELLATION']]);
+
+it('still refunds a completed appointment before any payout exists, and holds the doctor\'s money back while the refund is open', function () {
+    set_platform_rate(0);
+    $case = confirmed_paid($this);
+    $completedAt = visit_completed($this, $case['appointment']);
+    $refund = requested_refund($case['payment'], $this->patient->id);
+    DB::table('refunds')->where('id', $refund)->update(['amount' => 65000]);
+    $this->travelTo($completedAt->addDays(4));
+    [$maker, $checker] = finance_pair();
+    expect(withdrawable($maker, $this->doctor->id))->toBe(0); // an open refund holds the whole payment back
+
+    fake_gateway()->settleRefunds(provider_id($case['payment']), 'SUCCEEDED');
+    decide($maker, $refund)->assertOk();
+
+    expect(refund_row($refund)->status)->toBe('SUCCEEDED')->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBe(0)->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+it('does not block a refund opened before a payout that could not contain its money (the payout was made on other money)', function () {
+    set_platform_rate(0);
+    $a = confirmed_paid($this, 0);
+    $b = confirmed_paid($this, 1);
+    $completedA = visit_completed($this, $a['appointment'], '2027-03-08 09:10');
+    visit_completed($this, $b['appointment'], '2027-03-08 09:35');
+    $refund = requested_refund($b['payment'], $this->patient->id); // B's refund is open from now on
+    DB::table('refunds')->where('id', $refund)->update(['amount' => 65000]);
+    $this->travelTo($completedA->addDays(4));
+    [$maker, $checker] = finance_pair();
+    config(['payouts.account_change_hold_hours' => 0]);
+    set_account($maker, $this->doctor->id)->assertOk();
+    verify_account($checker, $this->doctor->id)->assertOk();
+    // Only A's money is withdrawable: B's payment has an open refund.
+    expect(withdrawable($maker, $this->doctor->id))->toBe(65000);
+    po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $this->doctor->id, 'amount' => 65000])->assertCreated();
+
+    fake_gateway()->settleRefunds(provider_id($b['payment']), 'SUCCEEDED');
+    decide($maker, $refund)->assertOk(); // the payout was created after the refund was opened, so it cannot hold B's money
+
+    expect(refund_row($refund)->status)->toBe('SUCCEEDED')->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBe(0)
+        ->and(account_balance('PAYOUT_CLEARING', $this->doctor->id))->toBe(65000)->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+it('makes a refund that would take more than the doctor\'s payable balance loud when the gateway has already paid it', function () {
+    $paid = paid_out_booking($this); // the doctor's payable is mostly reserved in a DRAFT payout
+    $refund = requested_refund($paid['payment'], $this->patient->id);
+    // FIXTURE: a refund already in flight at the gateway (PROCESSING) for the whole payment, as if it had been approved before the payout existed.
+    DB::table('refunds')->where('id', $refund)->update(['amount' => 65000, 'status' => 'PROCESSING', 'approved_by' => (string) DB::table('users')->where('id', '<>', $this->patient->id)->value('id'), 'approved_at' => now()]);
+    fake_gateway()->settleRefunds(provider_id($paid['payment']), 'SUCCEEDED');
+
+    app(SystemRefunds::class)->send($refund); // the money may already have moved, so it is posted, never refused, and a person is told
+
+    expect(refund_row($refund)->status)->toBe('SUCCEEDED')->and(refund_row($refund)->needs_review_at)->not->toBeNull()
+        ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->where('subject_id', $refund)->count())->toBe(1)
+        ->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBeLessThan(0);
 });

@@ -28,7 +28,7 @@ final class AppointmentStateMachine
         return match ($from) {
             S::PendingPayment, S::PendingConfirmation => [S::Confirmed, S::Expired, S::Cancelled],
             S::Confirmed => [S::CheckedIn, S::InProgress, S::Cancelled, S::NoShow],
-            S::CheckedIn => [S::InProgress, S::NoShow, S::Cancelled],
+            S::CheckedIn => [S::InProgress, S::Completed, S::NoShow, S::Cancelled],
             S::InProgress => [S::Completed, S::Interrupted],
             S::Interrupted => [S::InProgress, S::Completed, S::Cancelled],
             S::Completed, S::Cancelled, S::Expired, S::NoShow => [],
@@ -66,7 +66,7 @@ final class AppointmentStateMachine
         $now = CarbonImmutable::now();
         // A proposed new time only stands while the appointment stays CONFIRMED where it is.
         $this->supersedeProposal($appointment->id, $actor);
-        if (in_array($to, [S::Cancelled, S::Expired, S::NoShow], true)) {
+        if (in_array($to, [S::Cancelled, S::Expired, S::NoShow, S::Completed], true)) {
             // Nothing is left to move: close any open rescheduling task of this appointment.
             $columns['needs_rescheduling'] = false;
             DB::table('rescheduling_tasks')->where('appointment_id', $appointment->id)->where('status', '<>', 'RESOLVED')

@@ -1,5 +1,7 @@
 <?php
 
+use App\Modules\Appointments\Contracts\CancellationRefunds;
+use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Payouts\Exceptions\PayoutRefused;
 use App\Modules\Payouts\Services\PayoutAccounts;
 use App\Modules\Payouts\Services\PayoutOperations;
@@ -304,4 +306,33 @@ it('refuses a payout row that names an unverified account, in the application an
     // Once a different person has verified the account, the payout moves on.
     app(PayoutAccounts::class)->verify($other->id, $unverified, $this->checker, 'Checked the holder name and last four digits');
     expect(app(PayoutOperations::class)->approve($draft, $this->checker, 'Checked the amount and account')->status)->toBe('APPROVED');
+});
+
+it('never both pays the doctor and opens a refund for the same money when a payout and the refund request arrive together (refund-after-payout guard)', function () {
+    $case = earn($this->doctor, 100000); // the beforeEach already earned one: a second, equal COMPLETED payment, both past the hold
+    $payer = (string) DB::table('payments')->where('id', $case['payment'])->value('payer_user_id');
+    [$doctor, $maker] = [$this->doctor->id, $this->maker];
+    // 200,000 is withdrawable until a refund is open on the second payment, then only 100,000. A cancellation cannot reach a COMPLETED
+    // appointment through the API, so the refund is asked for through its service, as PaymentTest does.
+    $create = function () use ($doctor, $maker) {
+        app(PayoutOperations::class)->create($doctor, 200000, $maker);
+
+        return true;
+    };
+    $request = function () use ($case, $payer) {
+        app(CancellationRefunds::class)->request($case['appointment'], RefundEligibility::Full, true, $payer, null);
+
+        return true;
+    };
+
+    $outcomes = wi_outcomes(wi_race([$create, $request]));
+
+    $refunded = DB::table('refunds')->where('payment_id', $case['payment'])->exists();
+    $paid = DB::table('doctor_payouts')->count() === 1;
+    expect($refunded xor $paid)->toBeTrue() // exactly one: the doctor is never paid money that is being refunded
+        ->and(collect($outcomes)->reject(fn ($o) => $o === 'ok')->all())->each->toBeIn([PayoutRefused::class])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.not_requested')->count())->toBe($paid ? 1 : 0)
+        ->and(account_balance('DOCTOR_PAYABLE', $doctor))->toBeGreaterThanOrEqual(0);
+    $total = DB::table('financial_ledger')->selectRaw("SUM(CASE WHEN direction = 'D' THEN amount ELSE 0 END) AS d, SUM(CASE WHEN direction = 'C' THEN amount ELSE 0 END) AS c")->first();
+    expect((int) $total->d)->toBe((int) $total->c);
 });

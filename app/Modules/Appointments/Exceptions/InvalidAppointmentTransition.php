@@ -7,7 +7,8 @@ use App\Shared\Exceptions\DomainException;
 
 final class InvalidAppointmentTransition extends DomainException
 {
-    public function __construct(string $message = '', private readonly ?string $reason = null)
+    /** @param array<string, list<string>> $fieldErrors */
+    public function __construct(string $message = '', private readonly ?string $reason = null, private readonly array $fieldErrors = [])
     {
         parent::__construct($message);
     }
@@ -15,6 +16,11 @@ final class InvalidAppointmentTransition extends DomainException
     public function errorCode(): ErrorCode
     {
         return ErrorCode::InvalidStateTransition;
+    }
+
+    public function errors(): array
+    {
+        return $this->fieldErrors;
     }
 
     public function reasonCode(): ?string

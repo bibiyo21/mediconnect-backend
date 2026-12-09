@@ -10,6 +10,7 @@ use App\Modules\Appointments\Services\AppointmentRescheduling;
 use App\Modules\Appointments\Services\RescheduleProposals;
 use App\Modules\Appointments\Services\UndoneChanges;
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
@@ -508,4 +509,37 @@ it('ends in one consistent state when acceptance races a withdrawal', function (
         ->and(DB::table('appointment_reschedule_proposals')->value('status'))->toBe($accepted ? 'ACCEPTED' : 'WITHDRAWN')
         ->and(DB::table('appointments')->where('id', $id)->value('doctor_availability_slot_id'))->toBe($slots[$accepted ? 2 : 0]->id);
     expect_one_consistent_end($id);
+});
+
+it('completes once when two completions arrive together, and writes one history row and one notice', function () {
+    $id = app(AppointmentBooking::class)->book($this->hold, $this->userA)->id;
+    DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['status' => 'CONVERTED']);
+    DB::table('appointments')->where('id', $id)->update(['status' => 'CHECKED_IN']); // FIXTURE: the check-in is covered in BookingTest
+    $doctorUser = User::findOrFail($this->doctor->user_id);
+    app(AssignsRoles::class)->assign($doctorUser, Role::Doctor);
+    $complete = fn () => app(AppointmentActions::class)->complete($id, User::findOrFail($this->doctor->user_id))->status;
+
+    $results = wi_race([$complete, $complete]);
+
+    expect(collect(wi_outcomes($results))->sort()->values()->all())->toBe([InvalidAppointmentTransition::class, 'ok'])
+        ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('COMPLETED')
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'COMPLETED')->count())->toBe(1)
+        ->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBe(1);
+});
+
+it('ends in one consistent state when a complete races a cancel by the clinic', function () {
+    $id = app(AppointmentBooking::class)->book($this->hold, $this->userA)->id;
+    DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['status' => 'CONVERTED']);
+    DB::table('appointments')->where('id', $id)->update(['status' => 'CHECKED_IN']);
+    app(AssignsRoles::class)->assign(User::findOrFail($this->doctor->user_id), Role::Doctor);
+
+    $results = wi_race([
+        fn () => app(AppointmentActions::class)->complete($id, User::findOrFail($this->doctor->user_id))->status,
+        fn () => app(AppointmentActions::class)->cancel($id, User::findOrFail($this->doctor->user_id), CancellationReason::DoctorUnavailable)->status,
+    ]);
+
+    $status = DB::table('appointments')->where('id', $id)->value('status');
+    expect($status)->toBeIn(['COMPLETED', 'CANCELLED'])
+        ->and(collect(wi_outcomes($results))->filter(fn ($o) => $o === 'ok')->count())->toBe(1)
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->whereIn('to_status', ['COMPLETED', 'CANCELLED'])->count())->toBe(1);
 });

@@ -5654,6 +5654,150 @@
                 ]
             }
         },
+        "/appointments/{id}/complete": {
+            "post": {
+                "operationId": "appointments.complete",
+                "description": "Needs an `Idempotency-Key`. Only from CHECKED_IN or IN_PROGRESS; it sets COMPLETED once, tells the patient, and starts the doctor's payout\nhold from this moment. Send `expected_status` (the status you last saw) to act only if it is still that. `409 INVALID_STATE_TRANSITION`\nwith reason_code `not_completable` (CONFIRMED, CANCELLED, NO_SHOW, COMPLETED and the rest; `errors.current_status` is the status now) or\n`appointment_status_changed` (the expected status differs; nothing changed); `409 CONCURRENT_MODIFICATION`: retry with the same key.\n404 when the caller has no standing at the appointment, 403 when they can see it but may not complete it.",
+                "summary": "Mark the visit completed (the treating doctor, or clinic staff of its location)",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CompleteAppointmentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_completable: the appointment is not CHECKED_IN or IN_PROGRESS, including a repeat after it is COMPLETED; reason_code appointment_status_changed: expected_status differs; both carry errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/appointments/{id}/no-show": {
             "post": {
                 "operationId": "appointments.noShow",
@@ -22030,6 +22174,24 @@
                     "created_at"
                 ],
                 "title": "CommissionRuleResource"
+            },
+            "CompleteAppointmentRequest": {
+                "type": "object",
+                "description": "Complete: an optional stale-screen guard. Whether the caller is this appointment's doctor or clinic is judged on the locked row.",
+                "properties": {
+                    "expected_status": {
+                        "anyOf": [
+                            {
+                                "description": "Optional guard: the status the caller last saw. When sent and the appointment now has another one, nothing changes (409 `appointment_status_changed`, `errors.current_status`).",
+                                "$ref": "#/components/schemas/AppointmentStatus"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    }
+                },
+                "title": "CompleteAppointmentRequest"
             },
             "ConfirmContactChangeRequest": {
                 "type": "object",

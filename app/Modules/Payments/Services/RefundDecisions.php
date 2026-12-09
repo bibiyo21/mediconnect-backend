@@ -16,6 +16,7 @@ use App\Shared\Database\LockTimeoutTransaction;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Maker-checker on cancellation refunds. The decision is made under the payment and refund locks (the order RefundSender uses), so of two
@@ -36,21 +37,43 @@ final class RefundDecisions
     {
         $this->gateway->assertAvailable();
 
+        try {
+            return $this->approveRefund($refundId, $staff, $note);
+        } catch (RefundNotDecidable $e) {
+            // The refusal rolled back everything, so the trail is written here: the refund stays REQUESTED and goes on the reconciliation list.
+            if ($e->reasonCode() === PayoutCoverage::REASON) {
+                $this->flagDoctorAlreadyPaid($refundId, $staff);
+            }
+            throw $e;
+        }
+    }
+
+    private function approveRefund(string $refundId, User $staff, string $note): Refund
+    {
         return $this->decide($refundId, $staff, function (Refund $refund, Payment $payment) use ($staff, $note) {
             if ($payment->provider !== $this->gateway->key() || $payment->status !== PaymentStatus::Paid
                 || $refund->amount > $payment->amount - $payment->refunded_amount) {
                 throw new RefundNotDecidable('payment_not_refundable', 'The payment can no longer be refunded here.');
             }
-            if ($this->payouts->mayBeInPayout($payment->id)) {
-                throw new RefundNotDecidable('doctor_already_paid', 'The doctor may already have been paid this money. It cannot be refunded here; Finance handles it by hand.');
+            if ($this->payouts->refusal($payment->id, $refund) !== null) {
+                throw new RefundNotDecidable(PayoutCoverage::REASON, 'The doctor may already have been paid this money. It cannot be refunded here; Finance handles it by hand.');
             }
-            $refund->forceFill(['status' => 'APPROVED', 'approved_by' => $staff->id, 'approved_at' => CarbonImmutable::now(), 'decision_note' => $note])->save();
+            $refund->forceFill(['status' => 'APPROVED', 'approved_by' => $staff->id, 'approved_at' => CarbonImmutable::now(), 'decision_note' => $note, 'needs_review_at' => null])->save();
             $this->audit->record('refunds.approved', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount, 'reason' => $note]);
             $this->notices->refundApproved($payment);
             DB::afterCommit(function () use ($refund) {
                 ProcessRefund::dispatch($refund->id);
             });
         });
+    }
+
+    private function flagDoctorAlreadyPaid(string $refundId, User $staff): void
+    {
+        $paymentId = Refund::query()->whereKey($refundId)->value('payment_id');
+        if (Refund::query()->whereKey($refundId)->whereNull('needs_review_at')->update(['needs_review_at' => now()]) > 0) {
+            $this->audit->record('refunds.blocked', 'refund', $refundId, ['payment_id' => $paymentId, 'why' => 'DOCTOR_ALREADY_PAID', 'decided_by' => $staff->id]);
+            Log::warning('A refund was not approved: the doctor may already be paid', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refundId, 'payment_id' => $paymentId]);
+        }
     }
 
     public function reject(string $refundId, User $staff, string $note): Refund
@@ -80,6 +103,11 @@ final class RefundDecisions
 
         try {
             return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($refundId, $paymentId, $staff, $apply) {
+                // Doctor row first (the lock payouts take), then payment, then refund: the order of every refund path.
+                $doctor = $this->payouts->doctorOf((string) $paymentId);
+                if ($doctor !== null) {
+                    $this->payouts->lockDoctor($doctor);
+                }
                 $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
                 $refund = Refund::query()->whereKey($refundId)->lockForUpdate()->firstOrFail();
                 if (! in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)) {

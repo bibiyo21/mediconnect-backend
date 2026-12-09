@@ -82,6 +82,12 @@ final class AppointmentNotices
         $this->send($appointment, 'appointments.cancelled', 'Appointment cancelled', $body, 'An appointment in your calendar was cancelled.');
     }
 
+    /** To the patient only; nothing clinical, and no money. */
+    public function completed(Appointment $appointment): void
+    {
+        $this->patients($appointment, 'appointments.completed', 'Visit completed', 'Your visit was marked completed.');
+    }
+
     public function expired(Appointment $appointment): void
     {
         foreach ($this->access->patientUserIds($appointment->patient_profile_id) as $userId) {

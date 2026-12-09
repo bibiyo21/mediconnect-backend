@@ -28,11 +28,20 @@ final class CancellationRefundRequests implements CancellationRefunds
         if ($eligibility === RefundEligibility::None) {
             return;
         }
+        $payment = $this->holding($appointmentId)->first();
+        if ($payment === null) {
+            return;
+        }
+        // Lock order of every refund path: the doctor's row (the one payouts take), then the payment. The guard is asked under both.
+        $doctor = $this->payouts->doctorOf($payment->id);
+        if ($doctor !== null) {
+            $this->payouts->lockDoctor($doctor);
+        }
         $payment = $this->holding($appointmentId)->lockForUpdate()->first();
         if ($payment === null) {
             return;
         }
-        if ($this->payouts->mayBeInPayout($payment->id)) {
+        if ($this->payouts->refusal($payment->id) !== null) {
             $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => 'DOCTOR_ALREADY_PAID'], system: $system);
             Log::warning('A refund entitlement needs manual handling: the doctor may already be paid', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
 

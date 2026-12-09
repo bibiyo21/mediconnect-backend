@@ -24,7 +24,7 @@ it('seeds the ten roles and every permission', function () {
     expect(Role::pluck('name')->sort()->values()->all())
         ->toBe(collect(RoleName::cases())->map->value->sort()->values()->all())
         ->and(Permission::count())->toBe(count(config('rbac.permissions')))
-        ->and(Permission::count())->toBe(75);
+        ->and(Permission::count())->toBe(76);
 });
 
 it('is idempotent and removes permissions that are no longer listed', function () {
@@ -33,7 +33,7 @@ it('is idempotent and removes permissions that are no longer listed', function (
     $this->seed(RbacSeeder::class);
     $this->seed(RbacSeeder::class);
 
-    expect(Permission::count())->toBe(75)
+    expect(Permission::count())->toBe(76)
         ->and(Permission::where('name', 'legacy.removed')->exists())->toBeFalse()
         ->and(Role::count())->toBe(10);
 });
@@ -79,6 +79,12 @@ it('enforces the §20.3 separation rules at the permission level', function (Rol
     'clinic manager has no clinical records' => [RoleName::ClinicManager, 'medical_records.'],
     'patients cannot manage roles' => [RoleName::Patient, 'roles.'],
 ]);
+
+it('grants appointments.complete to the doctor and the clinic roles only (HAG-89)', function () {
+    $holders = collect(RoleName::cases())->filter(fn (RoleName $role) => Role::findByName($role->value)->hasPermissionTo('appointments.complete'))->map->value->sort()->values()->all();
+
+    expect($holders)->toBe(['CLINIC_MANAGER', 'CLINIC_STAFF', 'DOCTOR', 'SUPER_ADMIN']);
+});
 
 it('gives the moderator only moderation and reporting', function () {
     expect(user_with(RoleName::Moderator)->getAllPermissions()->pluck('name')->sort()->values()->all())

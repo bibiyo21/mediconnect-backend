@@ -6,6 +6,7 @@ use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Http\Requests\AnswerRescheduleProposalRequest;
 use App\Modules\Appointments\Http\Requests\BookAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\CancelAppointmentRequest;
+use App\Modules\Appointments\Http\Requests\CompleteAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\HandleAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\ListAppointmentsRequest;
 use App\Modules\Appointments\Http\Requests\ProposeRescheduleRequest;
@@ -152,6 +153,20 @@ final class AppointmentsController
     public function noShow(HandleAppointmentRequest $request, string $id): JsonResponse
     {
         return $this->respond($request, $this->actions->noShow($id, $this->user($request)));
+    }
+
+    /**
+     * Mark the visit completed (the treating doctor, or clinic staff of its location).
+     *
+     * Needs an `Idempotency-Key`. Only from CHECKED_IN or IN_PROGRESS; it sets COMPLETED once, tells the patient, and starts the doctor's payout
+     * hold from this moment. Send `expected_status` (the status you last saw) to act only if it is still that. `409 INVALID_STATE_TRANSITION`
+     * with reason_code `not_completable` (CONFIRMED, CANCELLED, NO_SHOW, COMPLETED and the rest; `errors.current_status` is the status now) or
+     * `appointment_status_changed` (the expected status differs; nothing changed); `409 CONCURRENT_MODIFICATION`: retry with the same key.
+     * 404 when the caller has no standing at the appointment, 403 when they can see it but may not complete it.
+     */
+    public function complete(CompleteAppointmentRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($request, $this->actions->complete($id, $this->user($request), $request->validated('expected_status')));
     }
 
     private function detail(Request $request, Appointment $appointment, int $status = 200): JsonResponse

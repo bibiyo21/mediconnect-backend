@@ -26,14 +26,35 @@ final class SystemRefunds
         private readonly PaymentLedger $ledger,
         private readonly PaymentNotices $notices,
         private readonly RecordsAudit $audit,
+        private readonly PayoutCoverage $payouts,
     ) {}
 
     public function send(string $refundId): void
     {
         $mine = fn () => Refund::query()->whereKey($refundId)->sendable();
-        if ($mine()->where('status', 'APPROVED')->update(['status' => 'PROCESSING', 'updated_at' => now()]) === 1) {
+        // The first send is the last moment the money can be held back: past it the gateway may already have paid the patient. The check and
+        // the move to PROCESSING happen under the doctor's lock, so a payout cannot be created between them.
+        $started = DB::transaction(function () use ($refundId, $mine) {
+            $paymentId = Refund::query()->whereKey($refundId)->where('status', 'APPROVED')->value('payment_id');
+            if (is_string($paymentId)) {
+                $doctor = $this->payouts->doctorOf($paymentId);
+                if ($doctor !== null) {
+                    $this->payouts->lockDoctor($doctor);
+                }
+                $refund = Refund::query()->whereKey($refundId)->where('status', 'APPROVED')->lockForUpdate()->first();
+                if ($refund !== null && $this->payouts->refusal($paymentId, $refund) !== null) {
+                    $this->flag($refundId, 'DOCTOR_ALREADY_PAID');
+
+                    return false;
+                }
+            }
+
+            return $mine()->where('status', 'APPROVED')->update(['status' => 'PROCESSING', 'updated_at' => now()]) === 1;
+        });
+        if ($started) {
             $this->audit->record('refunds.processing', 'refund', $refundId, system: true);
-        } elseif ($mine()->where('status', 'PROCESSING')->update(['updated_at' => now()]) === 0) {
+        } elseif (Refund::query()->whereKey($refundId)->where('status', 'APPROVED')->whereNotNull('needs_review_at')->exists()
+            || $mine()->where('status', 'PROCESSING')->update(['updated_at' => now()]) === 0) {
             return;
         }
         $refund = Refund::query()->findOrFail($refundId);
@@ -65,7 +86,12 @@ final class SystemRefunds
     private function apply(string $refundId, GatewayRefund $answer): void
     {
         DB::transaction(function () use ($refundId, $answer) {
-            $payment = Payment::query()->whereKey(Refund::query()->whereKey($refundId)->value('payment_id'))->lockForUpdate()->firstOrFail();
+            $paymentId = (string) Refund::query()->whereKey($refundId)->value('payment_id');
+            $doctor = $this->payouts->doctorOf($paymentId);
+            if ($doctor !== null) {
+                $this->payouts->lockDoctor($doctor); // doctor, then payment, then refund: the order of every refund path
+            }
+            $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
             $refund = Refund::query()->whereKey($refundId)->lockForUpdate()->firstOrFail();
             if ($refund->status !== 'PROCESSING') {
                 return;
@@ -96,6 +122,13 @@ final class SystemRefunds
                 $this->ledger->releaseDoctorShare($refund, (string) $reference);
             }
             $this->ledger->refund($refund, (string) $reference);
+            // The gateway has already paid the patient, so this cannot be refused: it can only be made loud. The checks before the first send
+            // make it unreachable; if it ever happens a person reconciles it.
+            if ($doctor !== null && $this->payouts->balance($doctor, $refund->currency) < 0) {
+                $refund->forceFill(['needs_review_at' => CarbonImmutable::now()])->save();
+                $this->audit->record('refunds.needs_review', 'refund', $refund->id, ['why' => 'DOCTOR_PAYABLE_NEGATIVE'], system: true);
+                Log::critical('A refund drove a doctor balance below zero', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refund->id]);
+            }
             $this->audit->record('refunds.succeeded', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount], system: true);
             $this->notices->refunded($payment);
         });
