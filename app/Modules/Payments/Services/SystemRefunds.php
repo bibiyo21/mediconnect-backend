@@ -17,7 +17,8 @@ use Throwable;
  * Sends a refund that may leave (a system one, or one a person approved) and follows it until the gateway confirms or refuses it. Safe to
  * repeat: the gateway is asked what it already has before anything is submitted and is idempotent on the refund id; the ledger takes one
  * posting per refund. Nothing says SUCCEEDED (state, ledger or notice) before the gateway does. A refund that is refused, cannot be sent
- * or stays unconfirmed past the deadline is flagged for a person and no longer retried by reconciliation.
+ * or stays unconfirmed past the deadline is flagged for a person and no longer retried by reconciliation. The one exception: an APPROVED
+ * refund held back because the doctor's share may sit in a payout (DOCTOR_ALREADY_PAID) is retried, and goes out once that payout is cancelled.
  */
 final class SystemRefunds
 {
@@ -46,6 +47,12 @@ final class SystemRefunds
                     $this->flag($refundId, 'DOCTOR_ALREADY_PAID');
 
                     return false;
+                }
+                // Held back at an earlier send and the blocking payout is gone (cancelled): clear the flag and send it now (B-L2). An APPROVED
+                // refund is flagged only here, so this never clears a flag a person must look at.
+                if ($refund?->needs_review_at !== null) {
+                    $refund->forceFill(['needs_review_at' => null])->save();
+                    $this->audit->record('refunds.unblocked', 'refund', $refundId, system: true);
                 }
             }
 

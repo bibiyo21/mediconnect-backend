@@ -5,8 +5,8 @@ use App\Modules\Rbac\Models\RoleGrantRequest;
 use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Rbac\Services\RoleGrantNotices;
 use App\Modules\Rbac\Services\RoleGrantRequests;
-use App\Modules\Rbac\Support\DatabaseClock;
 use App\Modules\Users\Models\User;
+use App\Shared\Database\DatabaseClock;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
@@ -576,6 +576,21 @@ it('bootstraps SUPER_ADMIN from the shell only while fewer than two are active, 
     expect(rg_holds($first, 'SUPER_ADMIN'))->toBeTrue()->and(rg_holds($second, 'SUPER_ADMIN'))->toBeTrue()->and(rg_holds($third, 'SUPER_ADMIN'))->toBeFalse()
         ->and(DB::table('audit_logs')->where('action', 'rbac.super_admin_bootstrapped')->whereNull('actor_user_id')->count())->toBe(2)
         ->and(DB::table('notifications')->where('type', 'rbac.role_grant_approved_admin')->where('notifiable_id', $first->id)->count())->toBe(1);
+});
+
+it('records the OS user, host and optional operator that ran the bootstrap (A-L1)', function () {
+    $first = account(Role::Patient);
+    $second = account(Role::Patient);
+
+    $this->artisan('rbac:bootstrap-super-admin', ['email' => $first->email, '--reason' => 'Initial set-up', '--operator' => '  Ops ticket OPS-12  '])->assertSuccessful();
+    $this->artisan('rbac:bootstrap-super-admin', ['email' => $second->email, '--reason' => 'Second approver'])->assertSuccessful();
+
+    $rows = DB::table('audit_logs')->where('action', 'rbac.super_admin_bootstrapped')->get()
+        ->keyBy('subject_id')->map(fn ($row) => json_decode((string) $row->changes, true));
+    expect($rows[$first->id]['os_user'])->toBeString()->not->toBe('')
+        ->and($rows[$first->id]['host'])->toBe(gethostname())
+        ->and($rows[$first->id]['operator'])->toBe('Ops ticket OPS-12')
+        ->and($rows[$second->id]['operator'])->toBeNull();
 });
 
 it('does not bootstrap a FINANCE_OFFICER, an ADMIN or a suspended account', function () {

@@ -35,7 +35,7 @@ final class AppointmentDetailResource extends AppointmentResource
                 'reason' => $h->getAttribute('reason'),
                 'occurred_at' => $h->getAttribute('occurred_at')->utc()->toIso8601ZuluString(),
             ], $history),
-            /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'> */
+            /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'|'complete'> */
             'allowed_actions' => $actions,
             /**
              * A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.

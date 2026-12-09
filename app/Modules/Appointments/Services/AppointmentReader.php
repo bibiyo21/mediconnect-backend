@@ -204,7 +204,7 @@ final class AppointmentReader
 
         $completer = $this->access->providerParty($user, $appointment, 'appointments.complete');
         if (($completer === CancellationParty::Clinic || ($completer === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))
-            && in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true)) {
+            && in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true) && CarbonImmutable::now()->gte($appointment->starts_at)) {
             $actions[] = 'complete';
         }
 

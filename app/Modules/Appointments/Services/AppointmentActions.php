@@ -13,6 +13,7 @@ use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
+use App\Shared\Database\DatabaseClock;
 use App\Shared\Database\LockTimeoutTransaction;
 use Carbon\CarbonImmutable;
 use Closure;
@@ -32,6 +33,7 @@ final class AppointmentActions
         private readonly AppointmentNotices $notices,
         private readonly BookableSlots $slots,
         private readonly CancellationRefunds $refunds,
+        private readonly DatabaseClock $clock,
     ) {}
 
     /** @param  string|false|null  $expectedEligibility  the outcome the caller was shown (null: nothing to refund); false: no guard */
@@ -110,7 +112,8 @@ final class AppointmentActions
     /**
      * The visit happened: CHECKED_IN or IN_PROGRESS to COMPLETED, once. This starts the doctor's payout hold (it is counted from the history
      * row this writes). A repeat after the first is refused with the status it has now, so a double tap never writes a second row; a replay
-     * with the same Idempotency-Key never reaches here.
+     * with the same Idempotency-Key never reaches here. Not before the booked start (database clock, read after the lock): a visit cannot have
+     * happened yet, and a completed appointment has no refund path (review-complete-grant B-M1).
      *
      * @param  string|null  $expectedStatus  the status the caller saw; judged on the locked row
      */
@@ -123,6 +126,9 @@ final class AppointmentActions
             }
             if (! in_array(AppointmentStatus::from($appointment->status), [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true)) {
                 throw new InvalidAppointmentTransition("An appointment that is {$appointment->status} cannot be completed. Only a checked-in or running one can.", 'not_completable', ['current_status' => [$appointment->status]]);
+            }
+            if ($this->clock->now()->lt($appointment->starts_at)) {
+                throw new InvalidAppointmentTransition('An appointment cannot be completed before its start time.', 'too_early');
             }
             $this->states->apply($appointment, AppointmentStatus::Completed, $actor, $this->actorType($party));
             $this->notices->completed($appointment);

@@ -91,9 +91,16 @@ final class AppointmentAccess
         return null;
     }
 
-    /** A doctor whose assignment at the location ended no longer runs its front desk (check-in, no-show). */
+    /**
+     * A doctor whose assignment at the location ended no longer runs its front desk (check-in, no-show, complete). An ONLINE appointment has no
+     * location (clinic_location_id NULL) and no clinic party, so its own doctor always stands (review-complete-grant B-L1).
+     */
     public function doctorStillAssigned(Appointment $appointment): bool
     {
+        if ($appointment->clinic_location_id === null) {
+            return true;
+        }
+
         return DoctorClinicAssignment::query()->where('doctor_profile_id', $appointment->doctor_profile_id)
             ->where('clinic_location_id', $appointment->clinic_location_id)->where('status', 'ACTIVE')->exists();
     }

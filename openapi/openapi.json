@@ -20574,7 +20574,8 @@
                                 "propose_reschedule",
                                 "withdraw_reschedule",
                                 "check_in",
-                                "no_show"
+                                "no_show",
+                                "complete"
                             ]
                         }
                     },

@@ -1,12 +1,12 @@
 <?php
 
-namespace App\Modules\Rbac\Support;
+namespace App\Shared\Database;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The time role-grant decisions are judged by: PostgreSQL's clock_timestamp(), read inside the caller's transaction, so every app server agrees
+ * The time judged decisions (role grants, appointment completion) use: PostgreSQL's clock_timestamp(), read inside the caller's transaction, so every app server agrees
  * and the CHECK `decided_at < expires_at` compares two values from one clock (sec-financegrant L-2). clock_timestamp() (not now()) is the
  * moment of the read, after any lock wait, not the start of the transaction.
  *

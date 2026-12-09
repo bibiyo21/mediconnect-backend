@@ -515,6 +515,7 @@ it('completes once when two completions arrive together, and writes one history 
     $id = app(AppointmentBooking::class)->book($this->hold, $this->userA)->id;
     DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['status' => 'CONVERTED']);
     DB::table('appointments')->where('id', $id)->update(['status' => 'CHECKED_IN']); // FIXTURE: the check-in is covered in BookingTest
+    $this->travelTo(CarbonImmutable::parse((string) DB::table('appointments')->where('id', $id)->value('starts_at'))->addMinutes(5)); // completion opens at the start (B-M1); the forks inherit this clock
     $doctorUser = User::findOrFail($this->doctor->user_id);
     app(AssignsRoles::class)->assign($doctorUser, Role::Doctor);
     $complete = fn () => app(AppointmentActions::class)->complete($id, User::findOrFail($this->doctor->user_id))->status;
@@ -531,6 +532,7 @@ it('ends in one consistent state when a complete races a cancel by the clinic', 
     $id = app(AppointmentBooking::class)->book($this->hold, $this->userA)->id;
     DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['status' => 'CONVERTED']);
     DB::table('appointments')->where('id', $id)->update(['status' => 'CHECKED_IN']);
+    $this->travelTo(CarbonImmutable::parse((string) DB::table('appointments')->where('id', $id)->value('starts_at'))->addMinutes(5)); // so the complete can win too
     app(AssignsRoles::class)->assign(User::findOrFail($this->doctor->user_id), Role::Doctor);
 
     $results = wi_race([

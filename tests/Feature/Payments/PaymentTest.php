@@ -1893,6 +1893,62 @@ it('refuses a status that cannot be completed with 409 and the status it has now
         ->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBe(0);
 })->with(['not checked in' => ['CONFIRMED'], 'cancelled' => ['CANCELLED'], 'no-show' => ['NO_SHOW'], 'expired' => ['EXPIRED'], 'awaiting payment' => ['PENDING_PAYMENT']]);
 
+it('refuses completion before the booked start with 409 too_early and hides the action until then; from the start it completes (B-M1)', function () {
+    $case = confirmed_paid($this);
+    $id = $case['appointment'];
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 08:30', 'Asia/Manila')); // the same day, before the 09:00 start
+    $doctor = doctor_session($this);
+    [, $staff] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId);
+    appt_act($doctor, $id, 'check-in')->assertOk();
+
+    foreach (['the doctor' => $doctor, 'clinic staff' => $staff] as $who => $headers) {
+        appt_act($headers, $id, 'complete')->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION')->assertJsonPath('reason_code', 'too_early');
+        expect(pay_read($headers, "appointments/{$id}")->json('data.allowed_actions'))->not->toContain('complete');
+    }
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 08:59:59', 'Asia/Manila'));
+    $doctor = doctor_session($this); // a fresh session: the one from 08:30 has expired
+    appt_act($doctor, $id, 'complete')->assertStatus(409)->assertJsonPath('reason_code', 'too_early');
+    expect(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CHECKED_IN')
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'COMPLETED')->count())->toBe(0)
+        ->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBe(0);
+
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 09:00', 'Asia/Manila'));
+    expect(pay_read($doctor, "appointments/{$id}")->json('data.allowed_actions'))->toContain('complete');
+    appt_act($doctor, $id, 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+});
+
+/** FIXTURE: booking is in-person only so far, so the paid booking and its service are turned into ONLINE ones (no location). */
+function made_online(string $appointmentId): void
+{
+    $modeId = DB::table('appointments')->where('id', $appointmentId)->value('doctor_service_mode_id');
+    DB::table('doctor_services')->where('id', DB::table('doctor_service_modes')->where('id', $modeId)->value('doctor_service_id'))->update(['consultation_type' => 'ONLINE', 'clinic_location_id' => null]);
+    DB::table('doctor_service_modes')->where('id', $modeId)->update(['consultation_type' => 'ONLINE', 'clinic_location_id' => null]);
+    DB::table('doctor_schedule_shifts')->where('doctor_service_mode_id', $modeId)->update(['clinic_location_id' => null]);
+    DB::table('appointments')->where('id', $appointmentId)->update(['consultation_type' => 'ONLINE', 'clinic_location_id' => null]);
+}
+
+it('lets the doctor of an ONLINE appointment check it in and complete it; no clinic party exists for it (B-L1)', function () {
+    $case = confirmed_paid($this);
+    $id = $case['appointment'];
+    made_online($id);
+    // An online visit is not tied to a clinic: an ended clinic assignment does not take it away.
+    DB::table('doctor_clinic_assignments')->where('doctor_profile_id', $this->doctor->id)->update(['status' => 'ENDED', 'effective_until' => '2027-03-08']);
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 09:10', 'Asia/Manila'));
+    $doctor = doctor_session($this);
+    [, $staff] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId);
+
+    expect(pay_read($doctor, "appointments/{$id}")->json('data.allowed_actions'))->toContain('check_in');
+    appt_act($staff, $id, 'check-in')->assertNotFound();
+    appt_act($doctor, $id, 'check-in')->assertOk()->assertJsonPath('data.status', 'CHECKED_IN');
+    expect(pay_read($doctor, "appointments/{$id}")->json('data.allowed_actions'))->toContain('complete');
+    appt_act($staff, $id, 'complete')->assertNotFound();
+    app('auth')->forgetGuards();
+    appt_act(session_for($this->patient), $id, 'complete')->assertForbidden();
+
+    appt_act($doctor, $id, 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+    expect(DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'COMPLETED')->value('actor_type'))->toBe('DOCTOR');
+});
+
 it('completes an IN_PROGRESS appointment too, but refuses a second complete with a new key and leaves one row', function () {
     $case = checked_in_paid($this);
     $id = $case['appointment'];
@@ -1994,6 +2050,38 @@ it('does not send an approved refund of any kind once the doctor may be paid: it
     app(SystemRefunds::class)->send($refund);
     expect(refund_row($refund)->status)->toBe('SUCCEEDED')->and(refund_row($refund)->needs_review_at)->toBeNull()->and(ledger_balances()['TOTAL'])->toBe(0);
 })->with(['an ADMIN refund' => ['ADMIN'], 'a SERVICE_ISSUE refund' => ['SERVICE_ISSUE'], 'a cancellation refund' => ['PATIENT_CANCELLATION']]);
+
+it('reconciliation re-sends a refund held back at send once the blocking payout is cancelled, and never while it still blocks (B-L2)', function () {
+    $paid = paid_out_booking($this);
+    $refund = approved_admin_refund($paid['payment'], 1000, 'SERVICE_ISSUE');
+    app(SystemRefunds::class)->send($refund);
+    expect(refund_row($refund)->needs_review_at)->not->toBeNull();
+
+    app()->call([new ReconcilePayments, 'handle']); // still blocked: retried, refused again, flagged once, nothing sent
+    expect(refund_row($refund)->status)->toBe('APPROVED')->and(refund_row($refund)->needs_review_at)->not->toBeNull()
+        ->and(fake_gateway()->refundsOf(provider_id($paid['payment'])))->toBe([])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->where('subject_id', $refund)->count())->toBe(1);
+
+    po('POST', "admin/payouts/{$paid['payout']}/cancel", $paid['maker'], ['reason' => 'Cancelled for the test', 'expected_status' => 'DRAFT'])->assertOk();
+    fake_gateway()->settleRefunds(provider_id($paid['payment']), 'SUCCEEDED');
+    app()->call([new ReconcilePayments, 'handle']);
+
+    expect(refund_row($refund)->status)->toBe('SUCCEEDED')->and(refund_row($refund)->needs_review_at)->toBeNull()
+        ->and(DB::table('audit_logs')->where('action', 'refunds.unblocked')->where('subject_id', $refund)->whereNull('actor_user_id')->count())->toBe(1)
+        ->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+it('reconciliation does not re-send a flagged refund that is not APPROVED (a refused approval stays with a person)', function () {
+    $paid = paid_out_booking($this);
+    $refund = requested_refund($paid['payment'], $this->patient->id);
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    decide($finance, $refund)->assertStatus(409);
+
+    Queue::fake([ProcessRefund::class]);
+    $this->travel(1)->hours();
+    app()->call([new ReconcilePayments, 'handle']);
+    Queue::assertNotPushed(ProcessRefund::class);
+});
 
 it('still refunds a completed appointment before any payout exists, and holds the doctor\'s money back while the refund is open', function () {
     set_platform_rate(0);
