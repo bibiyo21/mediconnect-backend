@@ -17,8 +17,9 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    # The full suite took 19m45s at 13927c1 and outgrew 20 minutes in 5.8.
-    timeout-minutes: 35
+    # The full suite took 19m45s at 13927c1, 27m at 091f536, and outgrew 35 minutes at 5e55cc3 (payouts).
+    # Public repository: runner minutes are free. Revisit splitting the suite before it nears 60.
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18.1-alpine
