@@ -519,6 +519,7 @@ describe('who may do what', function () {
         $others = [
             'patient' => session_for(patient_account()), 'doctor' => $this->doctorHeaders, 'admin' => admin_session(Role::Admin)[1],
             'support' => admin_session(Role::SupportAgent)[1], 'medical admin' => admin_session(Role::MedicalAdmin)[1], 'clinic manager' => clinic_with_manager()[2],
+            'super admin' => admin_session(Role::SuperAdmin)[1], // owner decision 2026-12-09: payouts.process is not held by SUPER_ADMIN
         ];
         foreach ($others as $who => $headers) {
             po('POST', 'admin/payouts', $headers, ['doctor_profile_id' => $this->doctor->id, 'amount' => 50000])->assertForbidden();
@@ -526,10 +527,31 @@ describe('who may do what', function () {
                 step($id, $action, $headers, $body)->assertForbidden();
             }
             set_account($headers, $this->doctor->id, '9876543210123')->assertForbidden();
+            verify_account($headers, $this->doctor->id)->assertForbidden();
         }
         expect(DB::table('doctor_payouts')->count())->toBe(1)->and(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('DRAFT')->and(DB::table('payout_accounts')->count())->toBe(1);
         app('auth')->forgetGuards();
         $this->postJson('/api/v1/admin/payouts', [])->assertUnauthorized();
+    });
+
+    it('keeps SUPER_ADMIN out of every payout write but lets it read, and Finance still passes', function () {
+        [$superAdmin, $superHeaders] = admin_session(Role::SuperAdmin);
+        expect($superAdmin->can('payouts.process'))->toBeFalse()->and($superAdmin->can('payouts.view'))->toBeTrue();
+        ready_doctor($this);
+        $id = new_payout($this, 60000);
+
+        po_read('admin/payouts', $superHeaders)->assertOk()->assertJsonPath('meta.total', 1);
+        po_read("admin/payouts/{$id}", $superHeaders)->assertOk();
+        po_read("admin/doctors/{$this->doctor->id}/payout-account", $superHeaders)->assertOk();
+        po('POST', 'admin/payouts', $superHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 50000])->assertForbidden();
+        step($id, 'approve', $superHeaders, OK_REASON)->assertForbidden();
+        step($id, 'cancel', $superHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertForbidden();
+        set_account($superHeaders, $this->doctor->id, '9876543210123')->assertForbidden();
+        verify_account($superHeaders, $this->doctor->id)->assertForbidden();
+        step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($id, 'mark-paid', $superHeaders, ['bank_reference' => 'BDO-2027-0099'])->assertForbidden();
+        step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0099'])->assertOk();
+        expect(DB::table('doctor_payouts')->count())->toBe(1)->and(DB::table('payout_accounts')->count())->toBe(1);
     });
 
     it('lets Finance and Admin read all, a doctor only their own, and nobody else', function () {

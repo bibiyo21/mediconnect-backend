@@ -8,8 +8,10 @@
  | only records that a role holds the permission at all.
  |
  | SUPER_ADMIN holds every permission except `super_admin_excluded`: clinical
- | content (reached only through break-glass, D-32) and the two grant-review
- | permissions, which D-32 assigns to MEDICAL_ADMIN and ADMIN only.
+ | content (reached only through break-glass, D-32), the two grant-review
+ | permissions, which D-32 assigns to MEDICAL_ADMIN and ADMIN only, and
+ | `payouts.process` (owner decision 2026-12-09: only FINANCE_OFFICER moves
+ | payout money; SUPER_ADMIN keeps `payouts.view`).
  */
 
 return [
@@ -105,6 +107,7 @@ return [
         'consultations.view',
         'medical_records.clinical_review',
         'medical_records.break_glass_review',
+        'payouts.process',
     ],
 
     'grants' => [

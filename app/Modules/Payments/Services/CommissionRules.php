@@ -9,8 +9,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Picks the commission rule in force when a payment is captured (D-21) and snapshots it on the payment. The most specific scope wins
- * (SERVICE, then DOCTOR, then CLINIC, then PLATFORM); within a scope the database allows one rule at a time per currency. Rules are
- * seeded only: nothing writes them. The snapshot is the record: a later change of rules never touches a captured payment.
+ * (SERVICE, then DOCTOR, then CLINIC, then PLATFORM); within a scope the database allows one rule at a time per currency. This class only
+ * reads rules; the PLATFORM rule is changed by CommissionRuleAdmin (the other scopes are seeded only). The snapshot is the record: a later change of rules never touches a captured payment.
  */
 final class CommissionRules
 {

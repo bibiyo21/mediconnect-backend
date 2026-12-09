@@ -56,6 +56,13 @@ describe('permission', function () {
         expect(DB::table('platform_commissions')->count())->toBe(1);
     });
 
+    it('refuses a sign-in that has not satisfied MFA, on read and on change', function () {
+        $limited = bearer(native_login(account(Role::FinanceOfficer))->json('data.tokens.access_token'));
+        po_read('admin/commission-rules', $limited)->assertStatus(401)->assertJsonPath('code', 'MFA_REQUIRED');
+        rate($limited, 500, $this->start)->assertStatus(401)->assertJsonPath('code', 'MFA_REQUIRED');
+        expect(DB::table('platform_commissions')->count())->toBe(1)->and(DB::table('audit_logs')->where('action', 'commission_rules.created')->count())->toBe(0);
+    });
+
     it('lets a Finance Officer change the rate without a second person (no maker-checker)', function () {
         rate($this->financeHeaders, 750, $this->start)->assertCreated();
         expect(DB::table('platform_commissions')->where('rate_basis_points', 750)->value('created_by'))->toBe($this->finance->id);
@@ -107,6 +114,20 @@ describe('start time', function () {
             rate($this->financeHeaders, 500, $this->start, ['effective_from' => $bad])->assertStatus(422)->assertJsonValidationErrors('effective_from');
         }
         rate($this->financeHeaders, 500, $this->start, ['effective_from' => '2027-03-10T09:00:00+08:00'])->assertCreated()->assertJsonPath('data.effective_from', '2027-03-10T01:00:00+00:00');
+    });
+
+    it('cuts a fraction of a second off the start and never answers 500', function () {
+        // Stored values have whole seconds, so the checks use whole seconds too.
+        rate($this->financeHeaders, 500, $this->start, ['effective_from' => $this->start->format('Y-m-d\TH:i:s').'.987Z'])->assertCreated()
+            ->assertJsonPath('data.effective_from', $this->start->format('Y-m-d\TH:i:sP'));
+        // A start a fraction after the latest rule is the latest rule's own start once cut: a clean 409, not a failed CHECK.
+        rate($this->financeHeaders, 600, $this->start, ['effective_from' => $this->start->format('Y-m-d\TH:i:s').'.500+00:00'])
+            ->assertStatus(409)->assertJsonPath('reason_code', 'not_after_latest_rule');
+        // The 24 hour rule is judged on the cut value: 24 hours and a fraction is fine, a fraction short of it is not.
+        $edge = CarbonImmutable::now()->addHours(24);
+        rate($this->financeHeaders, 700, $edge->addDays(20), ['effective_from' => $edge->addDays(20)->format('Y-m-d\TH:i:s').'.999Z'])->assertCreated();
+        rate($this->financeHeaders, 800, $edge->subSecond(), ['effective_from' => $edge->subSecond()->format('Y-m-d\TH:i:s').'.999Z'])->assertStatus(422)->assertJsonValidationErrors('effective_from');
+        expect(DB::table('platform_commissions')->count())->toBe(3)->and(DB::select('SHOW TIME ZONE')[0]->TimeZone)->toBe('UTC');
     });
 
     it('rechecks the lead time under lock, whatever the request validation did', function () {

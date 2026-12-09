@@ -55,7 +55,11 @@ it('keeps SUPER_ADMIN away from clinical content and grant reviews (D-32)', func
 
     expect($superAdmin->can('medical_records.break_glass'))->toBeTrue()
         ->and($superAdmin->can('roles.manage'))->toBeTrue()
-        ->and($superAdmin->can('payments.reconcile'))->toBeTrue();
+        ->and($superAdmin->can('payments.reconcile'))->toBeTrue()
+        ->and(config('rbac.super_admin_excluded'))->toContain('payouts.process')
+        ->and($superAdmin->can('payouts.view'))->toBeTrue()
+        ->and($superAdmin->can('payouts.process'))->toBeFalse()
+        ->and(user_with(RoleName::FinanceOfficer)->can('payouts.process'))->toBeTrue();
 });
 
 it('enforces the §20.3 separation rules at the permission level', function (RoleName $role, string $prefix) {

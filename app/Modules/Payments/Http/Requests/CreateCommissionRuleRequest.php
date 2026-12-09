@@ -45,8 +45,9 @@ final class CreateCommissionRuleRequest extends FormRequest
         }];
     }
 
+    /** In UTC and whole seconds: a fraction is cut off, because the database stores whole seconds (CommissionRuleAdmin::create). */
     public function effectiveFrom(): CarbonImmutable
     {
-        return CarbonImmutable::parse((string) $this->input('effective_from'))->utc();
+        return CarbonImmutable::parse((string) $this->input('effective_from'))->utc()->startOfSecond();
     }
 }

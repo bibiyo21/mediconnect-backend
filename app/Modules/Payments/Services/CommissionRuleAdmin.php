@@ -57,13 +57,17 @@ final class CommissionRuleAdmin
     }
 
     /**
-     * Appends a rule of `$basisPoints` starting at `$effectiveFrom`. The lead time is checked here, under the lock, against the database
-     * clock-independent app clock; the request only repeats it for a friendlier answer.
+     * Appends a rule of `$basisPoints` starting at `$effectiveFrom`. The lead time is checked here, under the lock, against the application
+     * clock (not the database clock); the request only repeats it for a friendlier answer. The start is cut to whole seconds first: Laravel
+     * binds timestamps without a fraction, so every comparison here must use the value that is stored, or a start a fraction after the latest
+     * rule would pass the check and then end that rule at (or before) its own start.
      *
      * @return Rule
      */
     public function create(int $basisPoints, CarbonImmutable $effectiveFrom, string $reason, bool $highConfirmed, User $actor): object
     {
+        $effectiveFrom = $effectiveFrom->utc()->startOfSecond();
+
         try {
             return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($basisPoints, $effectiveFrom, $reason, $highConfirmed, $actor) {
                 DB::select('SELECT pg_advisory_xact_lock(hashtext(?))', [self::LOCK]);
