@@ -1868,7 +1868,7 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/DecidePayoutRequest"
+                                "$ref": "#/components/schemas/CancelPayoutRequest"
                             }
                         }
                     }
@@ -20097,6 +20097,32 @@
                 ],
                 "title": "CancelAppointmentRequest"
             },
+            "CancelPayoutRequest": {
+                "type": "object",
+                "description": "Cancel releases the reserved money, so it must say which status the operator saw: a stale page cannot cancel a payout that has moved on.",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "minLength": 5,
+                        "maxLength": 500
+                    },
+                    "expected_status": {
+                        "type": "string",
+                        "description": "The payout status the caller last saw. Required. A different current status is refused with 409 `payout_status_changed` and nothing changes.",
+                        "enum": [
+                            "DRAFT",
+                            "APPROVED",
+                            "PAID",
+                            "CANCELLED"
+                        ]
+                    }
+                },
+                "required": [
+                    "reason",
+                    "expected_status"
+                ],
+                "title": "CancelPayoutRequest"
+            },
             "CancelWalkInRequest": {
                 "type": "object",
                 "description": "POST /walk-ins/{id}/cancel",
@@ -21929,12 +21955,26 @@
             },
             "DecidePayoutRequest": {
                 "type": "object",
-                "description": "Approve or cancel: sensitive, so a reason is required (rbac-permissions.md \u00a77).",
+                "description": "Approve: sensitive, so a reason is required (rbac-permissions.md \u00a77). `expected_status` is optional here; cancel requires it (CancelPayoutRequest).",
                 "properties": {
                     "reason": {
                         "type": "string",
                         "minLength": 5,
                         "maxLength": 500
+                    },
+                    "expected_status": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The payout status the caller last saw. A different current status is refused with 409 `payout_status_changed` and nothing changes.",
+                        "enum": [
+                            "DRAFT",
+                            "APPROVED",
+                            "PAID",
+                            "CANCELLED",
+                            null
+                        ]
                     }
                 },
                 "required": [
@@ -22927,6 +22967,20 @@
                         "pattern": "^[A-Za-z0-9._\\/-]+$",
                         "minLength": 6,
                         "maxLength": 64
+                    },
+                    "expected_status": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The payout status the caller last saw. A different current status is refused with 409 `payout_status_changed` and nothing changes.",
+                        "enum": [
+                            "DRAFT",
+                            "APPROVED",
+                            "PAID",
+                            "CANCELLED",
+                            null
+                        ]
                     }
                 },
                 "required": [

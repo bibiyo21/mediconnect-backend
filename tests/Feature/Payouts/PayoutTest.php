@@ -291,7 +291,7 @@ describe('maker-checker, payment and cancellation', function () {
             ->and(DB::table('payment_transactions')->where('transaction_type', 'PAYOUT_SETTLEMENT')->value('provider_reference'))->toBe('BDO-2027-0001')
             ->and(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(40000);
         step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0002'])->assertStatus(409);
-        step($id, 'cancel', $this->makerHeaders, OK_REASON)->assertStatus(409)->assertJsonPath('reason_code', 'invalid_state');
+        step($id, 'cancel', $this->makerHeaders, [...OK_REASON, 'expected_status' => 'PAID'])->assertStatus(409)->assertJsonPath('reason_code', 'invalid_state');
         expect(DB::table('audit_logs')->whereIn('action', ['payouts.created', 'payouts.approved', 'payouts.paid'])->count())->toBe(3)
             ->and(json_encode(DB::table('audit_logs')->where('action', 'like', 'payouts.%')->get()))->not->toContain('BDO-2027')->not->toContain(PAYOUT_ACCOUNT_NUMBER);
     });
@@ -300,17 +300,68 @@ describe('maker-checker, payment and cancellation', function () {
         ready_doctor($this);
         $draft = new_payout($this, 60000);
         step($draft, 'cancel', $this->checkerHeaders, ['reason' => 'x'])->assertStatus(422);
-        step($draft, 'cancel', $this->checkerHeaders, OK_REASON)->assertOk()->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.cancel_reason', OK_REASON['reason']);
+        step($draft, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertOk()->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.cancel_reason', OK_REASON['reason']);
         expect(payout_lines())->toBe(['PAYOUT DOCTOR_PAYABLE D 60000', 'PAYOUT PAYOUT_CLEARING C 60000', 'REVERSAL PAYOUT_CLEARING D 60000', 'REVERSAL DOCTOR_PAYABLE C 60000'])
             ->and(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(100000)->and(account_balance('PAYOUT_CLEARING', $this->doctor->id))->toBe(0);
-        step($draft, 'cancel', $this->checkerHeaders, OK_REASON)->assertStatus(409);
+        step($draft, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'CANCELLED'])->assertStatus(409);
         step($draft, 'approve', $this->checkerHeaders, OK_REASON)->assertStatus(409);
 
         $approved = new_payout($this, 100000);
         step($approved, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
-        step($approved, 'cancel', $this->makerHeaders, OK_REASON)->assertOk()->assertJsonPath('data.status', 'CANCELLED');
+        step($approved, 'cancel', $this->makerHeaders, [...OK_REASON, 'expected_status' => 'APPROVED'])->assertOk()->assertJsonPath('data.status', 'CANCELLED');
         step($approved, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0003'])->assertStatus(409);
         expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(100000)->and(DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->count())->toBe(2);
+    });
+
+    it('refuses a stale cancel after the payout was approved, and changes nothing (M-1)', function () {
+        ready_doctor($this);
+        $id = new_payout($this, 60000);
+        step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertOk(); // another operator, while the first page still shows DRAFT
+        $linesBefore = payout_lines();
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertJsonPath('errors.current_status.0', 'APPROVED');
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('APPROVED')
+            ->and(payout_lines())->toBe($linesBefore)
+            ->and(DB::table('audit_logs')->where('action', 'payouts.cancelled')->count())->toBe(0);
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'APPROVED'])->assertOk()->assertJsonPath('data.status', 'CANCELLED');
+    });
+
+    it('refuses a stale approve after the payout was cancelled', function () {
+        ready_doctor($this);
+        $id = new_payout($this, 60000);
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertOk();
+        step($id, 'approve', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertJsonPath('errors.current_status.0', 'CANCELLED');
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('CANCELLED');
+    });
+
+    it('refuses mark-paid when the payout is not in the status the page showed, and accepts a matching one', function () {
+        ready_doctor($this);
+        $id = new_payout($this, 60000);
+        step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0011', 'expected_status' => 'DRAFT'])->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertJsonPath('errors.current_status.0', 'APPROVED');
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('APPROVED');
+        step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0011', 'expected_status' => 'APPROVED'])->assertOk()->assertJsonPath('data.status', 'PAID');
+    });
+
+    it('requires expected_status to cancel, but not to approve or mark paid, and rejects an unknown one', function () {
+        ready_doctor($this);
+        $id = new_payout($this, 60000);
+        step($id, 'cancel', $this->checkerHeaders, OK_REASON)->assertStatus(422)->assertJsonValidationErrors('expected_status');
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'NOPE'])->assertStatus(422);
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('DRAFT');
+        step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0012'])->assertOk();
+    });
+
+    it('replays a cancel with the same key and does not re-check the status', function () {
+        ready_doctor($this);
+        $id = new_payout($this, 60000);
+        $key = (string) Str::uuid7();
+        $body = [...OK_REASON, 'expected_status' => 'DRAFT'];
+        step($id, 'cancel', $this->checkerHeaders, $body, $key)->assertOk();
+        step($id, 'cancel', $this->checkerHeaders, $body, $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
     });
 
     it('will not record a bank reference twice, or a malformed one', function () {
@@ -333,7 +384,7 @@ describe('maker-checker, payment and cancellation', function () {
         set_account($this->makerHeaders, $this->doctor->id, '9876543210123', 'BPI')->assertOk(); // a draft moved no money: the account may change
         step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_changed')
             ->assertJsonPath('message', fn (string $m) => str_contains($m, 'Cancel it and make a new one'));
-        step($id, 'cancel', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertOk();
         verify_account($this->checkerHeaders, $this->doctor->id)->assertOk(); // the new account needs its own second person
         $again = new_payout($this, 60000);
         step($again, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
@@ -360,7 +411,7 @@ describe('maker-checker, payment and cancellation', function () {
         $second = new_payout($this, 60000);
         step($second, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
         set_account($this->makerHeaders, $this->doctor->id)->assertStatus(409);
-        step($second, 'cancel', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($second, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'APPROVED'])->assertOk();
         set_account($this->makerHeaders, $this->doctor->id)->assertOk();
     });
 
@@ -382,7 +433,7 @@ describe('maker-checker, payment and cancellation', function () {
         $id = new_payout($this, 60000);
         DB::table('doctor_profiles')->where('id', $this->doctor->id)->update(['user_id' => $this->checker->id]);
         step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertForbidden();
-        step($id, 'cancel', $this->checkerHeaders, OK_REASON)->assertForbidden();
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertForbidden();
         expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('DRAFT');
     });
 });
@@ -417,7 +468,7 @@ describe('idempotency and step-up', function () {
         po('POST', 'admin/payouts', $weak, ['doctor_profile_id' => $this->doctor->id, 'amount' => 50000])->assertStatus(401)->assertJsonPath('code', 'STEP_UP_REQUIRED');
         step($id, 'approve', $weak, OK_REASON)->assertStatus(401)->assertJsonPath('code', 'STEP_UP_REQUIRED');
         step($id, 'mark-paid', $weak, ['bank_reference' => 'BDO-2027-0006'])->assertStatus(401);
-        step($id, 'cancel', $weak, OK_REASON)->assertStatus(401);
+        step($id, 'cancel', $weak, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertStatus(401);
         set_account($weak, $this->doctor->id, '9876543210123')->assertStatus(401)->assertJsonPath('code', 'STEP_UP_REQUIRED');
         expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('DRAFT')->and(DB::table('doctor_payouts')->count())->toBe(1);
     });
@@ -433,7 +484,7 @@ describe('who may do what', function () {
         ];
         foreach ($others as $who => $headers) {
             po('POST', 'admin/payouts', $headers, ['doctor_profile_id' => $this->doctor->id, 'amount' => 50000])->assertForbidden();
-            foreach (['approve' => OK_REASON, 'mark-paid' => ['bank_reference' => 'BDO-2027-0007'], 'cancel' => OK_REASON] as $action => $body) {
+            foreach (['approve' => OK_REASON, 'mark-paid' => ['bank_reference' => 'BDO-2027-0007'], 'cancel' => [...OK_REASON, 'expected_status' => 'DRAFT']] as $action => $body) {
                 step($id, $action, $headers, $body)->assertForbidden();
             }
             set_account($headers, $this->doctor->id, '9876543210123')->assertForbidden();
@@ -496,7 +547,7 @@ describe('PostgreSQL backstops', function () {
             ->and($db(['status' => 'PAID', 'paid_by' => $this->checker->id, 'paid_at' => now()]))->toThrow(QueryException::class)
             ->and($db(['status' => 'APPROVED']))->toThrow(QueryException::class)
             ->and(refused(fn () => DB::table('doctor_payouts')->where('id', $id)->delete()))->toThrow(QueryException::class);
-        step($id, 'cancel', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertOk();
         expect($db(['status' => 'DRAFT']))->toThrow(QueryException::class, 'is final');
     });
 
@@ -527,7 +578,7 @@ describe('PostgreSQL backstops', function () {
         $cancelled = new_payout($this, 60000);
         step($paid, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
         step($paid, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0009'])->assertOk();
-        step($cancelled, 'cancel', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($cancelled, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertOk();
 
         $total = DB::table('financial_ledger')->selectRaw("SUM(CASE WHEN direction = 'D' THEN amount ELSE 0 END) AS d, SUM(CASE WHEN direction = 'C' THEN amount ELSE 0 END) AS c")->first();
         expect((int) $total->d)->toBe((int) $total->c)

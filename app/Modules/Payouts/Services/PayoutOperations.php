@@ -74,11 +74,11 @@ final class PayoutOperations
         });
     }
 
-    public function approve(string $payoutId, User $checker, string $note): DoctorPayout
+    public function approve(string $payoutId, User $checker, string $note, ?string $expectedStatus = null): DoctorPayout
     {
-        return $this->transact(function () use ($payoutId, $checker, $note) {
+        return $this->transact(function () use ($payoutId, $checker, $note, $expectedStatus) {
             $this->lockDoctorOf($payoutId);
-            $payout = $this->lockOpen($payoutId, ['DRAFT'], 'Only a payout waiting for approval can be approved.');
+            $payout = $this->lockOpen($payoutId, ['DRAFT'], 'Only a payout waiting for approval can be approved.', $expectedStatus);
             abort_if($payout->created_by === $checker->id, 403, 'Someone else must approve this payout: you created it.');
             $this->assertNotPayee($payout, $checker);
             $this->conflicts->assertIndependent($checker, $payout->doctor_profile_id);
@@ -91,13 +91,13 @@ final class PayoutOperations
         });
     }
 
-    public function markPaid(string $payoutId, User $by, string $bankReference): DoctorPayout
+    public function markPaid(string $payoutId, User $by, string $bankReference, ?string $expectedStatus = null): DoctorPayout
     {
         $reference = strtoupper(trim($bankReference));
 
-        return $this->transact(function () use ($payoutId, $by, $reference) {
+        return $this->transact(function () use ($payoutId, $by, $reference, $expectedStatus) {
             $this->lockDoctorOf($payoutId);
-            $payout = $this->lockOpen($payoutId, ['APPROVED'], 'Only an approved payout can be marked paid.');
+            $payout = $this->lockOpen($payoutId, ['APPROVED'], 'Only an approved payout can be marked paid.', $expectedStatus);
             $this->assertNotPayee($payout, $by);
             $this->conflicts->assertIndependent($by, $payout->doctor_profile_id);
             $this->assertSameAccount($payout);
@@ -113,10 +113,10 @@ final class PayoutOperations
         }, reference: true);
     }
 
-    public function cancel(string $payoutId, User $by, string $reason): DoctorPayout
+    public function cancel(string $payoutId, User $by, string $reason, string $expectedStatus): DoctorPayout
     {
-        return $this->transact(function () use ($payoutId, $by, $reason) {
-            $payout = $this->lockOpen($payoutId, DoctorPayout::OPEN, 'Only a payout that is not yet paid can be cancelled.');
+        return $this->transact(function () use ($payoutId, $by, $reason, $expectedStatus) {
+            $payout = $this->lockOpen($payoutId, DoctorPayout::OPEN, 'Only a payout that is not yet paid can be cancelled.', $expectedStatus);
             $this->assertNotPayee($payout, $by);
 
             $this->ledger->release($payout->id, $payout->doctor_profile_id, $payout->net_amount, $payout->currency);
@@ -139,10 +139,14 @@ final class PayoutOperations
     }
 
     /** @param list<string> $allowed */
-    private function lockOpen(string $payoutId, array $allowed, string $message): DoctorPayout
+    private function lockOpen(string $payoutId, array $allowed, string $message, ?string $expectedStatus = null): DoctorPayout
     {
         $payout = DoctorPayout::query()->whereKey($payoutId)->lockForUpdate()->first();
         abort_if($payout === null, 404, 'Payout not found.');
+        // The status the operator saw, checked under this same row lock: a stale page must never act on a payout that has moved on.
+        if ($expectedStatus !== null && $expectedStatus !== $payout->status) {
+            throw PayoutRefused::statusChanged($payout->status);
+        }
         if (! in_array($payout->status, $allowed, true)) {
             throw new PayoutRefused('invalid_state', $message);
         }

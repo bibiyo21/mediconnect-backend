@@ -77,7 +77,7 @@ it('pays out exactly what exists when several payouts are created at once', func
     books_hold($doctor);
 });
 
-it('ends cancelled, released once, when an approval and a cancellation arrive together', function () {
+it('lets exactly one of an approval and a cancel that saw DRAFT win, and a stale cancel never cancels the approved payout', function () {
     $payout = app(PayoutOperations::class)->create($this->doctor->id, 60000, $this->maker)->id;
     [$checker, $third] = [$this->checker, $this->third];
     $approve = function () use ($payout, $checker) {
@@ -86,16 +86,18 @@ it('ends cancelled, released once, when an approval and a cancellation arrive to
         return true;
     };
     $cancel = function () use ($payout, $third) {
-        app(PayoutOperations::class)->cancel($payout, $third, 'Wrong doctor chosen');
+        app(PayoutOperations::class)->cancel($payout, $third, 'Wrong doctor chosen', 'DRAFT');
 
         return true;
     };
 
     $outcomes = wi_outcomes(wi_race([$approve, $cancel]));
 
-    expect($outcomes)->toContain('ok')->and(DB::table('doctor_payouts')->where('id', $payout)->value('status'))->toBe('CANCELLED')
-        ->and(DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->count())->toBe(1)
-        ->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBe(100000)->and(account_balance('PAYOUT_CLEARING', $this->doctor->id))->toBe(0);
+    $status = DB::table('doctor_payouts')->where('id', $payout)->value('status');
+    $reversals = DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->count();
+    expect(array_count_values($outcomes)['ok'] ?? 0)->toBe(1)->and($status)->toBeIn(['APPROVED', 'CANCELLED'])
+        ->and($reversals)->toBe($status === 'CANCELLED' ? 1 : 0)
+        ->and(account_balance('PAYOUT_CLEARING', $this->doctor->id))->toBe($status === 'CANCELLED' ? 0 : 60000);
     books_hold($this->doctor->id);
 });
 
@@ -110,7 +112,7 @@ it('is paid or cancelled, never both, when a payment and a cancellation arrive t
         return true;
     };
     $cancel = function () use ($payout, $third) {
-        app(PayoutOperations::class)->cancel($payout, $third, 'Transfer was not made');
+        app(PayoutOperations::class)->cancel($payout, $third, 'Transfer was not made', 'APPROVED');
 
         return true;
     };

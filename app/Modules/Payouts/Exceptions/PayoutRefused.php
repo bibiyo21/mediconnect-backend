@@ -22,6 +22,12 @@ final class PayoutRefused extends DomainException
         return new self($reason, $message, ErrorCode::ValidationFailed, [$field => [$message]]);
     }
 
+    /** The payout is no longer in the status the caller saw. Nothing changed; `errors.current_status` carries the status it has now. */
+    public static function statusChanged(string $current): self
+    {
+        return new self('payout_status_changed', 'The payout has changed since you opened it. Reload it and check its current status before you act.', ErrorCode::InvalidStateTransition, ['current_status' => [$current]]);
+    }
+
     public function errorCode(): ErrorCode
     {
         return $this->error;

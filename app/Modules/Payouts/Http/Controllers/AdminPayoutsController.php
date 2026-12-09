@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payouts\Http\Controllers;
 
+use App\Modules\Payouts\Http\Requests\CancelPayoutRequest;
 use App\Modules\Payouts\Http\Requests\CreatePayoutRequest;
 use App\Modules\Payouts\Http\Requests\DecidePayoutRequest;
 use App\Modules\Payouts\Http\Requests\ListPayoutsRequest;
@@ -66,19 +67,19 @@ final class AdminPayoutsController
     /** Approve a payout. A different person from its creator, with a `reason`. Moves no money. */
     public function approve(DecidePayoutRequest $request, string $id): JsonResponse
     {
-        return $this->respond($this->operations->approve($id, $this->user($request), (string) $request->validated('reason')), $request);
+        return $this->respond($this->operations->approve($id, $this->user($request), (string) $request->validated('reason'), $this->expected($request)), $request);
     }
 
     /** Record that the bank transfer was made by hand, with the bank's reference. Final. */
     public function markPaid(MarkPayoutPaidRequest $request, string $id): JsonResponse
     {
-        return $this->respond($this->operations->markPaid($id, $this->user($request), (string) $request->validated('bank_reference')), $request);
+        return $this->respond($this->operations->markPaid($id, $this->user($request), (string) $request->validated('bank_reference'), $this->expected($request)), $request);
     }
 
     /** Cancel a payout that is not yet paid, with a `reason`. The reserved amount returns to the doctor's balance. */
-    public function cancel(DecidePayoutRequest $request, string $id): JsonResponse
+    public function cancel(CancelPayoutRequest $request, string $id): JsonResponse
     {
-        return $this->respond($this->operations->cancel($id, $this->user($request), (string) $request->validated('reason')), $request);
+        return $this->respond($this->operations->cancel($id, $this->user($request), (string) $request->validated('reason'), (string) $request->validated('expected_status')), $request);
     }
 
     private function respond(DoctorPayout $payout, Request $request, int $status = 200): JsonResponse
@@ -107,6 +108,13 @@ final class AdminPayoutsController
             'can_approve' => $payout->status === 'DRAFT' && $user->can('payouts.process') && $payout->created_by !== $user->id
                 && ($doctors[$payout->doctor_profile_id]['user_id'] ?? null) !== $user->id,
         ];
+    }
+
+    private function expected(Request $request): ?string
+    {
+        $status = $request->input('expected_status');
+
+        return is_string($status) ? $status : null;
     }
 
     private function user(Request $request): User
