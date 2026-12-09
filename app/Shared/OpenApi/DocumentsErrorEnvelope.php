@@ -241,11 +241,12 @@ final class DocumentsErrorEnvelope
 
     /** Payout refusals (Phase 6, doctor payouts), by operation. */
     private const PAYOUT_WRITES = [
-        'POST admin/payouts' => ['409' => 'INVALID_STATE_TRANSITION (reason_code no_payout_account or payout_account_recent), or CONCURRENT_MODIFICATION (retry with the same key).', '422' => 'VALIDATION_FAILED; errors.amount with reason_code below_minimum or exceeds_withdrawable (the amount is checked against the ledger under lock).'],
-        'POST admin/payouts/{id}/approve' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: not waiting for approval; payout_account_changed: cancel it and make a new one), or CONCURRENT_MODIFICATION (retry).'],
-        'POST admin/payouts/{id}/mark-paid' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: not approved; payout_account_changed), or CONCURRENT_MODIFICATION (retry).', '422' => 'VALIDATION_FAILED; errors.bank_reference with reason_code reference_in_use when the reference is on another payout.'],
+        'POST admin/payouts' => ['409' => 'INVALID_STATE_TRANSITION (reason_code no_payout_account, payout_account_unverified: no second person has verified the account yet, or payout_account_recent), or CONCURRENT_MODIFICATION (retry with the same key).', '422' => 'VALIDATION_FAILED; errors.amount with reason_code below_minimum or exceeds_withdrawable (the amount is checked against the ledger under lock).'],
+        'POST admin/payouts/{id}/approve' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: not waiting for approval; payout_account_changed: cancel it and make a new one; payout_account_unverified: the account is not verified), or CONCURRENT_MODIFICATION (retry).'],
+        'POST admin/payouts/{id}/mark-paid' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: not approved; payout_account_changed; payout_account_unverified), or CONCURRENT_MODIFICATION (retry).', '422' => 'VALIDATION_FAILED; errors.bank_reference with reason_code reference_in_use when the reference is on another payout.'],
         'POST admin/payouts/{id}/cancel' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: already paid or cancelled), or CONCURRENT_MODIFICATION (retry).'],
-        'PUT admin/doctors/{doctorProfileId}/payout-account' => ['409' => 'CONCURRENT_MODIFICATION (retry with the same key).', '422' => 'VALIDATION_FAILED; errors.account_number with reason_code account_in_use when the number is active for another doctor.'],
+        'PUT admin/doctors/{doctorProfileId}/payout-account' => ['409' => 'INVALID_STATE_TRANSITION (reason_code open_payout: an approved payout waits to be paid), or CONCURRENT_MODIFICATION (retry with the same key).', '422' => 'VALIDATION_FAILED; errors.account_number with reason_code account_in_use when the number is active for another doctor.'],
+        'POST admin/doctors/{doctorProfileId}/payout-account/verify' => ['409' => 'INVALID_STATE_TRANSITION (reason_code no_payout_account; payout_account_changed: the account was changed since you read it, so read it again), or CONCURRENT_MODIFICATION (retry with the same key).', '422' => 'VALIDATION_FAILED (account_id, reason).'],
     ];
 
     private function documentPayoutOperation(Operation $operation, string $key, Reference $ref): void
@@ -270,9 +271,9 @@ final class DocumentsErrorEnvelope
         }
         $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
         $add(401, 'UNAUTHENTICATED, or STEP_UP_REQUIRED: a fresh step-up is needed.');
-        $add(403, 'FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving; or is the doctor being paid. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.');
+        $add(403, 'FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving, or set the account they are verifying; or is the doctor being paid, or works with the doctor at a clinic. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.');
         if ($key !== 'POST admin/payouts') {
-            $add(404, $key === 'PUT admin/doctors/{doctorProfileId}/payout-account' ? 'NOT_FOUND: no such doctor.' : 'NOT_FOUND: no such payout.');
+            $add(404, str_contains($key, 'admin/doctors/') ? 'NOT_FOUND: no such doctor.' : 'NOT_FOUND: no such payout.');
         } else {
             $add(404, 'NOT_FOUND: no such doctor.');
         }

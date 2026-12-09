@@ -7,7 +7,9 @@ use App\Modules\Rbac\Enums\Role;
 use Database\Seeders\RbacSeeder;
 use Database\Seeders\SchedulingPolicySeeder;
 use Database\Seeders\SpecialtySeeder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /*
  * Payout races on real parallel database sessions with committed data (CLAUDE.md §28.4). The balance is derived from the ledger under a
@@ -25,7 +27,8 @@ beforeEach(function () {
     $this->maker = account(Role::FinanceOfficer);
     $this->checker = account(Role::FinanceOfficer);
     $this->third = account(Role::FinanceOfficer);
-    app(PayoutAccounts::class)->set($this->doctor->id, ['method' => 'BANK', 'bank_code' => 'BDO', 'account_name' => 'Ana Santos', 'account_number' => PAYOUT_ACCOUNT_NUMBER], $this->maker, 'Verified against the letter');
+    $account = app(PayoutAccounts::class)->set($this->doctor->id, ['method' => 'BANK', 'bank_code' => 'BDO', 'account_name' => 'Ana Santos', 'account_number' => PAYOUT_ACCOUNT_NUMBER], $this->maker, 'Verified against the letter');
+    app(PayoutAccounts::class)->verify($this->doctor->id, $account->id, $this->checker, 'Checked the holder name and last four digits');
     earn($this->doctor, 100000);
 });
 
@@ -232,4 +235,71 @@ it('records a transfer made to the named account, and a competing account change
         ->and(DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->count())->toBe(0)
         ->and(DB::table('payout_accounts')->where('status', 'ACTIVE')->count())->toBe(1);
     books_hold($doctor);
+});
+
+it('never verifies an account that was changed at the same moment: the verifier only confirms what they saw', function () {
+    [$other] = payout_doctor('Dr. Ben Reyes');
+    $service = app(PayoutAccounts::class);
+    $seen = $service->set($other->id, ['method' => 'BANK', 'bank_code' => 'BPI', 'account_name' => 'Ben Reyes', 'account_number' => '5550001112223'], $this->maker, 'Verified against the letter')->id;
+    [$doctor, $maker, $checker] = [$other->id, $this->maker, $this->checker];
+    $verify = function () use ($doctor, $seen, $checker) {
+        app(PayoutAccounts::class)->verify($doctor, $seen, $checker, 'Checked the holder name and last four digits');
+
+        return true;
+    };
+    $change = function () use ($doctor, $maker) {
+        app(PayoutAccounts::class)->set($doctor, ['method' => 'BANK', 'bank_code' => 'BPI', 'account_name' => 'Ben Reyes', 'account_number' => '5559998887776'], $maker, 'Verified against the letter');
+
+        return true;
+    };
+
+    $outcomes = wi_outcomes(wi_race([$verify, $change]));
+    sort($outcomes);
+
+    // Either the verification came first (the change then retires the verified account) or the change came first (the verification is refused as stale).
+    expect($outcomes)->toBeIn([['ok', 'ok'], [PayoutRefused::class, 'ok']])
+        ->and(DB::table('payout_accounts')->where('doctor_profile_id', $doctor)->where('status', 'ACTIVE')->value('verified_at'))->toBeNull()
+        ->and(DB::table('payout_accounts')->where('doctor_profile_id', $doctor)->whereNotNull('verified_at')->where('id', '<>', $seen)->count())->toBe(0);
+});
+
+it('verifies once when two different people verify the same account together', function () {
+    [$other] = payout_doctor('Dr. Ben Reyes');
+    $seen = app(PayoutAccounts::class)->set($other->id, ['method' => 'BANK', 'bank_code' => 'BPI', 'account_name' => 'Ben Reyes', 'account_number' => '5550001112223'], $this->maker, 'Verified against the letter')->id;
+    [$doctor, $one, $two] = [$other->id, $this->checker, $this->third];
+    $verifyBy = fn ($who) => function () use ($doctor, $seen, $who) {
+        app(PayoutAccounts::class)->verify($doctor, $seen, $who, 'Checked the holder name and last four digits');
+
+        return true;
+    };
+
+    expect(wi_outcomes(wi_race([$verifyBy($one), $verifyBy($two)])))->toBe(['ok', 'ok'])
+        ->and(DB::table('audit_logs')->where('action', 'payouts.account_verified')->count())->toBe(2) // beforeEach verified the first doctor's account; this doctor's only once
+        ->and(DB::table('notifications')->where('type', 'payouts.account_verified')->count())->toBe(2)
+        ->and(DB::table('payout_accounts')->where('id', $seen)->value('verified_by'))->toBeIn([$one->id, $two->id]);
+});
+
+it('refuses a payout row that names an unverified account, in the application and in PostgreSQL (rows that predate the trigger)', function () {
+    [$other] = payout_doctor('Dr. Ben Reyes');
+    $unverified = app(PayoutAccounts::class)->set($other->id, ['method' => 'BANK', 'bank_code' => 'BPI', 'account_name' => 'Ben Reyes', 'account_number' => '5550001112223'], $this->maker, 'Verified against the letter')->id;
+    $row = fn (string $id, string $status, array $more = []) => ['id' => $id, 'doctor_profile_id' => $other->id, 'payout_account_id' => $unverified, 'net_amount' => 60000, 'currency' => 'PHP',
+        'status' => $status, 'created_by' => $this->maker->id, 'created_at' => now(), 'updated_at' => now(), ...$more];
+
+    // New rows are refused outright ...
+    expect(fn () => DB::table('doctor_payouts')->insert($row((string) Str::uuid7(), 'DRAFT')))->toThrow(QueryException::class, 'not verified');
+
+    // ... so a row that predates the trigger is written with it switched off (as the table owner), as it was before the rule existed.
+    $owner = DB::connection('pgsql_owner');
+    $owner->statement('ALTER TABLE doctor_payouts DISABLE TRIGGER doctor_payouts_account_verified');
+    $draft = (string) Str::uuid7();
+    DB::table('doctor_payouts')->insert($row($draft, 'DRAFT'));
+    $owner->statement('ALTER TABLE doctor_payouts ENABLE TRIGGER doctor_payouts_account_verified');
+
+    // The application refuses to approve it, and so does the database if the application were bypassed.
+    expect(fn () => app(PayoutOperations::class)->approve($draft, $this->checker, 'Checked the amount and account'))->toThrow(PayoutRefused::class, 'has not been verified')
+        ->and(fn () => DB::table('doctor_payouts')->where('id', $draft)->update(['status' => 'APPROVED', 'approved_by' => $this->checker->id, 'approved_at' => now()]))->toThrow(QueryException::class, 'not verified')
+        ->and(DB::table('doctor_payouts')->where('id', $draft)->value('status'))->toBe('DRAFT');
+
+    // Once a different person has verified the account, the payout moves on.
+    app(PayoutAccounts::class)->verify($other->id, $unverified, $this->checker, 'Checked the holder name and last four digits');
+    expect(app(PayoutOperations::class)->approve($draft, $this->checker, 'Checked the amount and account')->status)->toBe('APPROVED');
 });

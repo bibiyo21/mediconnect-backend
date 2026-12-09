@@ -18,7 +18,7 @@ final class PayoutSummaryResource extends JsonResource
     {
         return [
             'doctor_profile_id' => $this->resource['doctor_profile_id'],
-            /** @var array{id: string, doctor_profile_id: string, method: 'BANK'|'EWALLET', bank_code: string, account_name: string, last4: string, masked_number: string, status: 'ACTIVE'|'RETIRED', created_at: string}|null The active destination, or null when none is set. */
+            /** @var array{id: string, doctor_profile_id: string, method: 'BANK'|'EWALLET', bank_code: string, account_name: string, last4: string, masked_number: string, status: 'ACTIVE'|'RETIRED', verification_status: 'PENDING'|'VERIFIED', set_by: string, created_at: string, verified_by: string|null, verified_at: string|null}|null The active destination, or null when none is set. */
             'account' => $this->resource['account'] === null ? null : (new PayoutAccountResource($this->resource['account']))->toArray($request),
             /** @var array{amount: int, currency: string} What can be paid now: earnings of completed appointments past the hold, with no open refund, less what is already reserved. */
             'withdrawable' => ['amount' => $this->resource['withdrawable'], 'currency' => $this->resource['currency']],

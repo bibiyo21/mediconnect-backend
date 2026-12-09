@@ -19,12 +19,17 @@ use Illuminate\Support\Str;
  * (blind index) so the same number cannot be active on two doctors; it is never written to the audit log, a log line or a response.
  *
  * Changing the account is refused while an APPROVED payout exists: that payout may already have been transferred to the current account by hand,
- * and the ledger could not tell. A payout that is only a DRAFT simply fails at approval and is made again. A second-person check of a new
- * account (verified_at / verified_by) belongs in assertPayable(), the one place a payout asks whether an account may be paid.
+ * and the ledger could not tell. A payout that is only a DRAFT simply fails at approval and is made again.
+ *
+ * A new or changed account starts PENDING (HAG-83): a different finance user must verify it (verify(), never the person who set it, never the
+ * doctor or someone who works with the doctor), and nothing is paid to it until then (assertPayable()). Verification cannot be undone, and
+ * a changed account is a new row that starts PENDING again. The 24 h change hold runs from when the account was set, independently: a verified
+ * account is payable only when it is verified AND the hold has passed, so verifying at once does not shorten the hold. The doctor is told on
+ * both steps (PayoutNotices).
  */
 final class PayoutAccounts
 {
-    public function __construct(private readonly RecordsAudit $audit, private readonly PayoutConflicts $conflicts) {}
+    public function __construct(private readonly RecordsAudit $audit, private readonly PayoutConflicts $conflicts, private readonly PayoutNotices $notices) {}
 
     public function active(string $doctorProfileId): ?PayoutAccount
     {
@@ -43,9 +48,18 @@ final class PayoutAccounts
         return Fingerprint::allOf('payout-account:'.$bankCode.':'.$number);
     }
 
-    /** Refuses to pay into an account Finance changed too recently. */
+    /** Refuses to pay into an account no second person has verified. The one place a payout asks whether an account is verified. */
+    public function assertVerified(PayoutAccount $account): void
+    {
+        if ($account->verified_at === null) {
+            throw new PayoutRefused('payout_account_unverified', 'The doctor\'s payout account has not been verified yet. A different finance user must verify it before any payout can be made to it.');
+        }
+    }
+
+    /** Refuses to pay into an account that is not verified, or that Finance changed too recently. */
     public function assertPayable(PayoutAccount $account): void
     {
+        $this->assertVerified($account);
         if ($account->created_at->greaterThan(CarbonImmutable::now()->subHours((int) config('payouts.account_change_hold_hours')))) {
             throw new PayoutRefused('payout_account_recent', 'The payout account was set or changed too recently. Try again later.');
         }
@@ -87,10 +101,11 @@ final class PayoutAccounts
                 $account->save();
                 $this->audit->record('payouts.account_set', 'payout_account', $account->id, [
                     'doctor_profile_id' => $doctorProfileId, 'method' => $data['method'], 'bank_code' => $data['bank_code'], 'last4' => $account->account_last4,
-                    'replaced_account_id' => $current?->id, 'reason' => $reason,
+                    'replaced_account_id' => $current?->id, 'reason' => $reason, 'verification' => 'PENDING',
                 ]);
+                $this->notices->accountChanged($doctorProfileId, $account->id, $account->account_last4);
 
-                return $account;
+                return $account->refresh();
             });
         } catch (QueryException $e) {
             if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
@@ -98,6 +113,50 @@ final class PayoutAccounts
             }
             if ($e->getCode() === '23505') { // the same number set on another doctor at the same moment
                 throw PayoutRefused::field('account_number', 'account_in_use', 'This account is already in use for another doctor.');
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * A second person confirms the doctor's current account (HAG-83). `$accountId` is the account the verifier looked at: if the account was
+     * changed since, it is no longer the active one and nothing is verified (409 payout_account_changed), so a verification can never land on
+     * a destination the verifier did not see. Takes the same doctor lock as set(), so the two are serialised. Verifying an account that is
+     * already verified changes nothing and sends no notice.
+     */
+    public function verify(string $doctorProfileId, string $accountId, User $by, string $reason): PayoutAccount
+    {
+        $accountId = strtolower($accountId);
+        try {
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($doctorProfileId, $accountId, $by, $reason) {
+                $doctor = DB::table('doctor_profiles')->where('id', $doctorProfileId)->lock('FOR NO KEY UPDATE')->first(['id', 'user_id']);
+                abort_if($doctor === null, 404, 'Doctor not found.');
+                abort_if($doctor->user_id === $by->id, 403, 'You cannot verify your own payout account.');
+                $this->conflicts->assertIndependent($by, $doctorProfileId);
+
+                $current = PayoutAccount::query()->where('doctor_profile_id', $doctorProfileId)->where('status', 'ACTIVE')->lockForUpdate()->first();
+                if ($current === null) {
+                    throw new PayoutRefused('no_payout_account', 'The doctor has no payout account.');
+                }
+                abort_if($current->created_by === $by->id, 403, 'Someone else must verify this account: you set it.');
+                if ($current->id !== $accountId) {
+                    throw new PayoutRefused('payout_account_changed', 'The doctor\'s payout account has changed since you looked at it. Read the account again and check the new details before verifying.');
+                }
+                if ($current->verified_at !== null) {
+                    return $current; // already verified: nothing to change
+                }
+
+                $current->forceFill(['verified_at' => now(), 'verified_by' => $by->id])->save();
+                $this->audit->record('payouts.account_verified', 'payout_account', $current->id, [
+                    'doctor_profile_id' => $doctorProfileId, 'last4' => $current->account_last4, 'set_by' => $current->created_by, 'reason' => $reason,
+                ]);
+                $this->notices->accountVerified($doctorProfileId, $current->id, $current->account_last4);
+
+                return $current->refresh();
+            });
+        } catch (QueryException $e) {
+            if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
+                throw new PayoutBusy;
             }
             throw $e;
         }

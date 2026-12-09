@@ -21,6 +21,8 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $status
  * @property string $created_by
  * @property CarbonImmutable $created_at
+ * @property CarbonImmutable|null $verified_at
+ * @property string|null $verified_by
  */
 class PayoutAccount extends Model
 {

@@ -1,17 +1,26 @@
 <?php
 
+use App\Modules\Authentication\Models\UserDevice;
+use App\Modules\Notifications\Contracts\PushGateway;
+use App\Modules\Notifications\Contracts\SendsNotifications;
+use App\Modules\Notifications\Jobs\SendPushNotification;
 use App\Modules\Payouts\Exceptions\PayoutRefused;
 use App\Modules\Payouts\Models\PayoutAccount;
 use App\Modules\Payouts\Services\PayoutAccounts;
 use App\Modules\Payouts\Services\PayoutConflicts;
+use App\Modules\Payouts\Services\PayoutNotices;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Users\Models\User;
 use App\Shared\Logging\RedactSensitiveData;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Database\Seeders\SpecialtySeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /*
  * Increment 6.4: manual doctor payouts (D-08). The amount comes from the ledger under a lock, a payout is approved by someone other than its
@@ -34,6 +43,7 @@ beforeEach(function () {
 function ready_doctor(object $test, int $earned = 100000): void
 {
     set_account($test->makerHeaders, $test->doctor->id)->assertOk();
+    verify_account($test->checkerHeaders, $test->doctor->id)->assertOk();
     earn($test->doctor, $earned);
 }
 
@@ -51,6 +61,47 @@ function step(string $payoutId, string $action, array $headers, array $body = []
 function refused(Closure $statement): Closure
 {
     return fn () => DB::transaction($statement);
+}
+
+/** A push gateway that records what it is asked to send (and throws when told to). */
+function payout_push_gateway(bool $fail = false): object
+{
+    $gateway = new class($fail) implements PushGateway
+    {
+        /** @var list<array{title: string, body: string, tokens: list<string>}> */
+        public array $calls = [];
+
+        public function __construct(private readonly bool $fail) {}
+
+        public function send(string $notificationId, string $type, string $title, string $body, array $deviceTokens, string $collapseKey): bool
+        {
+            $this->calls[] = ['title' => $title, 'body' => $body, 'tokens' => $deviceTokens];
+            if ($this->fail) {
+                throw new RuntimeException('push down');
+            }
+
+            return true;
+        }
+    };
+    app()->instance(PushGateway::class, $gateway);
+
+    return $gateway;
+}
+
+/** A device with a push token, so the push job has somewhere to send. */
+function payout_device(User $user, string $token): void
+{
+    $device = new UserDevice(['platform' => 'ANDROID']);
+    $device->user()->associate($user)->save();
+    DB::table('device_tokens')->insert(['id' => (string) Str::uuid7(), 'user_device_id' => $device->id, 'provider' => 'FCM', 'token' => $token, 'created_at' => now(), 'updated_at' => now()]);
+}
+
+/** Runs every PUSH delivery still waiting (the queue does this in production; a test that does not fake the queue has already run it). */
+function run_queued_pushes(): void
+{
+    foreach (DB::table('notification_deliveries')->where('channel', 'PUSH')->where('status', 'QUEUED')->pluck('notification_id') as $id) {
+        (new SendPushNotification((string) $id))->handle(app(PushGateway::class));
+    }
 }
 
 const OK_REASON = ['reason' => 'Checked the amount and account'];
@@ -180,13 +231,38 @@ describe('creating a payout', function () {
     it('waits after the destination account is set or changed', function () {
         config(['payouts.account_change_hold_hours' => 24]);
         set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+        verify_account($this->checkerHeaders, $this->doctor->id)->assertOk(); // verifying at once does not shorten the hold
         earn($this->doctor, 100000);
         po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 60000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_recent');
         $this->travel(25)->hours();
         [, $headers] = admin_session(Role::FinanceOfficer); // the earlier sessions have expired
+        [, $verifier] = admin_session(Role::FinanceOfficer);
         new_payout($this, 60000, $headers);
-        set_account($headers, $this->doctor->id, '9876543210123', 'BPI')->assertOk();
+        set_account($headers, $this->doctor->id, '9876543210123', 'BPI')->assertOk(); // a draft moved no money: the account may change
+        po('POST', 'admin/payouts', $headers, ['doctor_profile_id' => $this->doctor->id, 'amount' => 20000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_unverified');
+        verify_account($verifier, $this->doctor->id)->assertOk();
         po('POST', 'admin/payouts', $headers, ['doctor_profile_id' => $this->doctor->id, 'amount' => 20000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_recent');
+    });
+
+    it('needs both a verification and the hold to have passed, in either order', function () {
+        config(['payouts.account_change_hold_hours' => 24]);
+        set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+        earn($this->doctor, 100000);
+        $this->travel(25)->hours(); // the hold has passed, but nobody has verified
+        [, $maker] = admin_session(Role::FinanceOfficer);
+        [, $verifier] = admin_session(Role::FinanceOfficer);
+        po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $this->doctor->id, 'amount' => 60000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_unverified');
+        verify_account($verifier, $this->doctor->id)->assertOk();
+        new_payout($this, 60000, $maker);
+        // A change starts a new hold and a new verification: it is refused for the unverified account first, then for the hold.
+        $this->travel(25)->hours();
+        [, $maker] = admin_session(Role::FinanceOfficer);
+        [, $verifier] = admin_session(Role::FinanceOfficer);
+        DB::table('doctor_payouts')->update(['status' => 'CANCELLED', 'cancelled_by' => $this->checker->id, 'cancelled_at' => now(), 'cancel_reason' => 'test']);
+        set_account($maker, $this->doctor->id, '9876543210123', 'BPI')->assertOk();
+        po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $this->doctor->id, 'amount' => 20000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_unverified');
+        verify_account($verifier, $this->doctor->id)->assertOk();
+        po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $this->doctor->id, 'amount' => 20000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_recent');
     });
 
     it('does not let a doctor be paid by themselves', function () {
@@ -258,6 +334,7 @@ describe('maker-checker, payment and cancellation', function () {
         step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_changed')
             ->assertJsonPath('message', fn (string $m) => str_contains($m, 'Cancel it and make a new one'));
         step($id, 'cancel', $this->checkerHeaders, OK_REASON)->assertOk();
+        verify_account($this->checkerHeaders, $this->doctor->id)->assertOk(); // the new account needs its own second person
         $again = new_payout($this, 60000);
         step($again, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
     });
@@ -278,6 +355,7 @@ describe('maker-checker, payment and cancellation', function () {
 
         step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0020'])->assertOk(); // the payment records the transfer to the account it named
         set_account($this->makerHeaders, $this->doctor->id, '9876543210123', 'BPI')->assertOk();
+        verify_account($this->checkerHeaders, $this->doctor->id)->assertOk();
 
         $second = new_payout($this, 60000);
         step($second, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
@@ -370,6 +448,7 @@ describe('who may do what', function () {
         $mine = new_payout($this, 60000);
         [$other, $otherHeaders] = payout_doctor('Dr. Ben Reyes');
         set_account($this->makerHeaders, $other->id, '9876543210123', 'BPI')->assertOk();
+        verify_account($this->checkerHeaders, $other->id)->assertOk();
         earn($other, 90000);
         $theirs = po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $other->id, 'amount' => 70000])->assertCreated()->json('data.id');
 
@@ -459,6 +538,257 @@ describe('PostgreSQL backstops', function () {
     });
 });
 
+describe('account verification (a second person)', function () {
+    function pending_account(object $test): string
+    {
+        return set_account($test->makerHeaders, $test->doctor->id)->assertOk()->assertJsonPath('data.verification_status', 'PENDING')->json('data.id');
+    }
+
+    it('makes a new account PENDING and refuses create, approve and mark-paid until a different finance user verifies it', function () {
+        $account = pending_account($this);
+        earn($this->doctor, 200000);
+        $read = po_read("admin/doctors/{$this->doctor->id}/payout-account", $this->checkerHeaders)->assertOk();
+        expect($read->json('data.account.verification_status'))->toBe('PENDING')->and($read->json('data.account.set_by'))->toBe($this->maker->id)
+            ->and($read->json('data.account.verified_by'))->toBeNull()->and($read->json('data.account.verified_at'))->toBeNull()
+            ->and($read->json('data.account.last4'))->toBe('8901')->and($read->json('data.account.account_name'))->toBe('Ana Santos')
+            ->and($read->getContent())->not->toContain(PAYOUT_ACCOUNT_NUMBER);
+        $refusal = po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 60000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_unverified');
+        expect($refusal->json('message'))->toContain('has not been verified')->and(DB::table('doctor_payouts')->count())->toBe(0);
+
+        // The service itself still refuses an unverified account (the database refuses a payout row that names one, below).
+        expect(fn () => app(PayoutAccounts::class)->assertVerified(PayoutAccount::query()->findOrFail($account)))->toThrow(PayoutRefused::class, 'has not been verified');
+        $after = verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk();
+        expect(fn () => app(PayoutAccounts::class)->assertVerified(PayoutAccount::query()->findOrFail($account)))->not->toThrow(PayoutRefused::class)
+            ->and($after->json('data.verification_status'))->toBe('VERIFIED');
+    });
+
+    it('lets a different finance user verify it, shows who and when, and then payouts work', function () {
+        $account = pending_account($this);
+        earn($this->doctor, 100000);
+        $response = verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk()
+            ->assertJsonPath('data.verification_status', 'VERIFIED')->assertJsonPath('data.verified_by', $this->checker->id)->assertJsonPath('data.set_by', $this->maker->id)
+            ->assertJsonPath('data.last4', '8901')->assertJsonPath('data.account_name', 'Ana Santos');
+        expect($response->getContent())->not->toContain(PAYOUT_ACCOUNT_NUMBER)->and($response->json('data.verified_at'))->toMatch('/^2027-03-03T\d{2}:\d{2}:\d{2}Z$/');
+        po_read("admin/doctors/{$this->doctor->id}/payout-account", $this->makerHeaders)->assertOk()->assertJsonPath('data.account.verification_status', 'VERIFIED');
+
+        $audit = DB::table('audit_logs')->where('action', 'payouts.account_verified')->first();
+        expect($audit->subject_id)->toBe($account)->and($audit->changes)->toContain('8901')->and($audit->changes)->not->toContain(PAYOUT_ACCOUNT_NUMBER);
+        $id = new_payout($this, 60000);
+        step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertOk();
+        step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0041'])->assertOk();
+    });
+
+    it('refuses the person who set the account, the doctor, a clinic colleague of the doctor, and anyone without payouts.process', function () {
+        $account = pending_account($this);
+        verify_account($this->makerHeaders, $this->doctor->id, $account)->assertForbidden();
+        $service = app(PayoutAccounts::class);
+        expect(fn () => $service->verify($this->doctor->id, $account, $this->doctor->user, 'Checked the details'))->toThrow(HttpException::class, 'your own payout account');
+
+        $location = (string) DB::table('doctor_clinic_assignments')->where('doctor_profile_id', $this->doctor->id)->value('clinic_location_id');
+        $clinic = (string) DB::table('clinic_locations')->where('id', $location)->value('clinic_id');
+        [$member, $memberHeaders] = admin_session(Role::FinanceOfficer);
+        DB::table('clinic_members')->insert(['id' => (string) Str::uuid7(), 'clinic_id' => $clinic, 'clinic_location_id' => null, 'user_id' => $member->id, 'member_role' => 'CLINIC_STAFF', 'status' => 'ACTIVE', 'joined_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        verify_account($memberHeaders, $this->doctor->id, $account)->assertForbidden();
+
+        $others = ['patient' => session_for(patient_account()), 'doctor' => $this->doctorHeaders, 'admin' => admin_session(Role::Admin)[1], 'support' => admin_session(Role::SupportAgent)[1], 'clinic manager' => clinic_with_manager()[2]];
+        foreach ($others as $headers) {
+            verify_account($headers, $this->doctor->id, $account)->assertForbidden();
+        }
+        [, $weak] = admin_session(Role::FinanceOfficer, stepUp: false);
+        verify_account($weak, $this->doctor->id, $account)->assertStatus(401)->assertJsonPath('code', 'STEP_UP_REQUIRED');
+        app('auth')->forgetGuards();
+        $this->postJson("/api/v1/admin/doctors/{$this->doctor->id}/payout-account/verify", [])->assertUnauthorized();
+        expect(DB::table('payout_accounts')->whereNotNull('verified_at')->count())->toBe(0)->and(DB::table('audit_logs')->where('action', 'payouts.account_verified')->count())->toBe(0);
+    });
+
+    it('validates the body, and says not found for an unknown doctor or a doctor with no account', function () {
+        po('POST', "admin/doctors/{$this->doctor->id}/payout-account/verify", $this->checkerHeaders, ['account_id' => (string) Str::uuid7(), 'reason' => 'Checked the details'])->assertStatus(409)->assertJsonPath('reason_code', 'no_payout_account');
+        pending_account($this);
+        po('POST', "admin/doctors/{$this->doctor->id}/payout-account/verify", $this->checkerHeaders, ['account_id' => 'nope', 'reason' => 'x'])->assertStatus(422)->assertJsonValidationErrors(['account_id', 'reason'], 'errors');
+        verify_account($this->checkerHeaders, (string) Str::uuid7(), (string) Str::uuid7())->assertNotFound();
+    });
+
+    it('verifies nothing when the account changed after the verifier read it, and the new account is PENDING again', function () {
+        $seen = pending_account($this);
+        set_account($this->makerHeaders, $this->doctor->id, '9876543210123', 'BPI')->assertOk(); // changed after the verifier looked
+        $stale = verify_account($this->checkerHeaders, $this->doctor->id, $seen)->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_changed');
+        expect($stale->json('message'))->toContain('changed since you looked')->and(DB::table('payout_accounts')->whereNotNull('verified_at')->count())->toBe(0);
+        $new = (string) DB::table('payout_accounts')->where('status', 'ACTIVE')->value('id');
+        verify_account($this->checkerHeaders, $this->doctor->id, $new)->assertOk()->assertJsonPath('data.last4', '0123');
+    });
+
+    it('makes a changed verified account a new PENDING one, and the old one is no longer payable', function () {
+        ready_doctor($this, 200000);
+        $old = (string) DB::table('payout_accounts')->where('status', 'ACTIVE')->value('id');
+        $draft = new_payout($this, 60000); // to the old, verified account
+        set_account($this->makerHeaders, $this->doctor->id, '9876543210123', 'BPI')->assertOk();
+        $new = DB::table('payout_accounts')->where('status', 'ACTIVE')->first();
+        expect($new->id)->not->toBe($old)->and($new->verified_at)->toBeNull()->and($new->verified_by)->toBeNull()
+            ->and(DB::table('payout_accounts')->where('id', $old)->value('status'))->toBe('RETIRED');
+        po_read("admin/doctors/{$this->doctor->id}/payout-account", $this->checkerHeaders)->assertOk()->assertJsonPath('data.account.verification_status', 'PENDING')->assertJsonPath('data.account.last4', '0123');
+        po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 50000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_unverified');
+        step($draft, 'approve', $this->checkerHeaders, OK_REASON)->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_changed'); // the retired account stops being payable
+    });
+
+    it('replays a verification with the same Idempotency-Key, and a second verification of the same account changes nothing', function () {
+        $account = pending_account($this);
+        $key = (string) Str::uuid7();
+        $first = verify_account($this->checkerHeaders, $this->doctor->id, $account, $key)->assertOk();
+        $replay = verify_account($this->checkerHeaders, $this->doctor->id, $account, $key)->assertOk();
+        expect($replay->json('data.verified_at'))->toBe($first->json('data.verified_at'));
+        [, $third] = [null, admin_session(Role::FinanceOfficer)[1]];
+        verify_account($third, $this->doctor->id, $account)->assertOk()->assertJsonPath('data.verified_by', $this->checker->id); // already verified: the first verifier stays
+        expect(DB::table('audit_logs')->where('action', 'payouts.account_verified')->count())->toBe(1)
+            ->and(DB::table('notifications')->where('type', 'payouts.account_verified')->count())->toBe(1);
+    });
+
+    it('does not replay a stored verification for an account that has since changed', function () {
+        $old = pending_account($this);
+        $key = (string) Str::uuid7();
+        verify_account($this->checkerHeaders, $this->doctor->id, $old, $key)->assertOk()->assertJsonPath('data.verification_status', 'VERIFIED');
+        verify_account($this->checkerHeaders, $this->doctor->id, $old, $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true'); // unchanged: still the same answer
+        $new = set_account($this->makerHeaders, $this->doctor->id, '9876543210123', 'BPI')->assertOk()->json('data.id');
+
+        $replay = verify_account($this->checkerHeaders, $this->doctor->id, $old, $key)->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_changed');
+        expect($replay->headers->has('Idempotency-Replayed'))->toBeFalse()->and(DB::table('payout_accounts')->where('id', $new)->value('verified_at'))->toBeNull();
+        verify_account($this->checkerHeaders, $this->doctor->id, $new)->assertOk()->assertJsonPath('data.id', $new)->assertJsonPath('data.last4', '0123');
+    });
+
+    it('accepts an upper-case account id', function () {
+        $account = pending_account($this);
+        verify_account($this->checkerHeaders, $this->doctor->id, strtoupper($account))->assertOk()->assertJsonPath('data.id', $account)->assertJsonPath('data.verification_status', 'VERIFIED');
+    });
+
+    it('makes PostgreSQL refuse a payout that names an unverified account', function () {
+        $account = pending_account($this);
+        $row = fn (string $status, array $more = []) => ['id' => (string) Str::uuid7(), 'doctor_profile_id' => $this->doctor->id, 'payout_account_id' => $account, 'net_amount' => 60000, 'currency' => 'PHP',
+            'status' => $status, 'created_by' => $this->maker->id, 'created_at' => now(), 'updated_at' => now(), ...$more];
+        expect(refused(fn () => DB::table('doctor_payouts')->insert($row('DRAFT'))))->toThrow(QueryException::class, 'not verified');
+
+        verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk();
+        $id = (string) Str::uuid7();
+        DB::table('doctor_payouts')->insert($row('DRAFT', ['id' => $id]));
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('DRAFT');
+
+        DB::table('doctor_payouts')->where('id', $id)->update(['status' => 'APPROVED', 'approved_by' => $this->checker->id, 'approved_at' => now()]); // a verified account moves on
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('APPROVED');
+    });
+
+    it('cannot be cleared or given to the setter, even by SQL', function () {
+        $account = pending_account($this);
+        expect($this->maker->id)->not->toBe($this->checker->id);
+        expect(refused(fn () => DB::table('payout_accounts')->where('id', $account)->update(['verified_at' => now(), 'verified_by' => $this->maker->id])))->toThrow(QueryException::class, 'payout_accounts_verification_check')
+            ->and(refused(fn () => DB::table('payout_accounts')->where('id', $account)->update(['verified_at' => now()])))->toThrow(QueryException::class, 'payout_accounts_verification_check');
+        verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk();
+        expect(refused(fn () => DB::table('payout_accounts')->where('id', $account)->update(['verified_at' => null, 'verified_by' => null])))->toThrow(QueryException::class, 'cannot change')
+            ->and(refused(fn () => DB::table('payout_accounts')->where('id', $account)->update(['verified_by' => $this->maker->id])))->toThrow(QueryException::class);
+    });
+});
+
+describe('payout account notices to the doctor', function () {
+    it('tells the doctor when the account is set and when it is verified, with the last four digits only', function () {
+        $account = set_account($this->makerHeaders, $this->doctor->id)->assertOk()->json('data.id');
+        verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk();
+
+        $rows = DB::table('notifications')->where('notifiable_id', $this->doctor->user_id)->whereIn('type', ['payouts.account_changed', 'payouts.account_verified'])->orderBy('created_at')->orderBy('type')->get();
+        expect($rows)->toHaveCount(2);
+        foreach ($rows as $row) {
+            $text = $row->data;
+            expect($text)->toContain('8901')->toContain('contact support')->not->toContain(PAYOUT_ACCOUNT_NUMBER)->not->toContain('0012345678')->not->toContain('Ana Santos');
+            expect(json_decode($text, true))->toHaveKeys(['title', 'body', 'doctor_profile_id', 'payout_account_id']);
+        }
+        // The doctor is also pushed (M-1), with generic text only: the in-app text keeps the last four, the lock screen gets no digits or name.
+        expect(DB::table('notification_deliveries')->whereIn('notification_id', $rows->pluck('id'))->where('channel', 'PUSH')->count())->toBe(2);
+        foreach ($rows as $row) {
+            $data = json_decode($row->data, true);
+            expect($data['push_title'])->toBe(PayoutNotices::PUSH_TITLE)->and($data['push_body'])->toBe(PayoutNotices::PUSH_BODY)
+                ->and($data['push_body'])->not->toMatch('/\d/')->not->toContain('Ana')->not->toContain('BDO');
+        }
+        // Only the doctor is told, and the same number again changes nothing and says nothing more.
+        expect(DB::table('notifications')->where('notifiable_id', '<>', $this->doctor->user_id)->whereIn('type', ['payouts.account_changed', 'payouts.account_verified'])->count())->toBe(0);
+        set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+        expect(DB::table('notifications')->where('type', 'payouts.account_changed')->count())->toBe(1);
+    });
+
+    it('tells the doctor again when a verified account is changed', function () {
+        ready_doctor($this);
+        set_account($this->makerHeaders, $this->doctor->id, '9876543210123', 'BPI')->assertOk();
+        $last = DB::table('notifications')->where('type', 'payouts.account_changed')->orderByDesc('created_at')->orderByDesc('id')->first();
+        expect(DB::table('notifications')->where('type', 'payouts.account_changed')->count())->toBe(2)->and($last->data)->toContain('0123')->not->toContain('9876543210123');
+    });
+
+    it('pushes the doctor a generic text for both events, never the digits or the holder name', function () {
+        $sent = payout_push_gateway();
+        payout_device($this->doctor->user, 'tok-doctor');
+        $account = set_account($this->makerHeaders, $this->doctor->id)->assertOk()->json('data.id');
+        verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk();
+        run_queued_pushes();
+
+        expect($sent->calls)->toHaveCount(2);
+        foreach ($sent->calls as $call) {
+            expect($call['title'])->toBe(PayoutNotices::PUSH_TITLE)->and($call['body'])->toBe(PayoutNotices::PUSH_BODY)->and($call['tokens'])->toBe(['tok-doctor'])
+                ->and($call['title'].$call['body'])->not->toMatch('/\d/')->not->toContain('Ana')->not->toContain('Santos')->not->toContain('BDO');
+        }
+        expect(DB::table('notification_deliveries')->where('channel', 'PUSH')->pluck('status')->all())->toBe(['SENT', 'SENT'])
+            ->and(DB::table('notifications')->where('type', 'payouts.account_changed')->value('data'))->toContain('8901'); // the in-app notice keeps the last four
+    });
+
+    it('does not undo, block or leak when the push fails', function () {
+        Queue::fake([SendPushNotification::class]);
+        $sent = payout_push_gateway(true);
+        payout_device($this->doctor->user, 'tok-doctor');
+        $response = set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+        verify_account($this->checkerHeaders, $this->doctor->id, $response->json('data.id'))->assertOk()->assertJsonPath('data.verification_status', 'VERIFIED');
+        Queue::assertPushed(SendPushNotification::class, 2);
+
+        foreach (DB::table('notifications')->whereIn('type', ['payouts.account_changed', 'payouts.account_verified'])->pluck('id') as $id) {
+            expect(fn () => (new SendPushNotification((string) $id))->handle(app(PushGateway::class)))->toThrow(RuntimeException::class);
+        }
+        expect($sent->calls)->toHaveCount(2)
+            ->and(DB::table('payout_accounts')->whereNotNull('verified_at')->count())->toBe(1)
+            ->and(DB::table('notifications')->whereIn('type', ['payouts.account_changed', 'payouts.account_verified'])->count())->toBe(2)
+            ->and(DB::table('notification_deliveries')->where('channel', 'PUSH')->pluck('status')->all())->toBe(['QUEUED', 'QUEUED']) // retried by the queue
+            ->and($response->getContent())->not->toContain('push down');
+    });
+
+    it('does not push, or notify, anyone but the doctor, and a verify that changes nothing sends nothing more', function () {
+        $sent = payout_push_gateway();
+        payout_device($this->maker, 'tok-maker');
+        $account = set_account($this->makerHeaders, $this->doctor->id)->assertOk()->json('data.id');
+        verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk();
+        verify_account($this->checkerHeaders, $this->doctor->id, $account)->assertOk();
+        run_queued_pushes();
+        expect($sent->calls)->toHaveCount(0)->and(DB::table('notification_deliveries')->where('channel', 'PUSH')->count())->toBe(2);
+    });
+
+    it('does not undo, block or leak when the notice cannot be sent', function () {
+        $failing = new class implements SendsNotifications
+        {
+            public function notify(string $userId, string $type, string $title, string $body, array $data = [], bool $push = true): string
+            {
+                DB::statement('SELECT 1 FROM table_that_does_not_exist'); // a database error: the savepoint must contain it
+                throw new RuntimeException("boom {$body}");
+            }
+        };
+        app()->instance(SendsNotifications::class, $failing);
+        app()->forgetInstance(PayoutNotices::class);
+        app()->forgetInstance(PayoutAccounts::class);
+        $logged = [];
+        Log::listen(function ($event) use (&$logged) {
+            $logged[] = json_encode([$event->message, $event->context]);
+        });
+
+        $response = set_account($this->makerHeaders, $this->doctor->id)->assertOk()->assertJsonPath('data.verification_status', 'PENDING');
+        verify_account($this->checkerHeaders, $this->doctor->id, $response->json('data.id'))->assertOk()->assertJsonPath('data.verification_status', 'VERIFIED');
+
+        expect(DB::table('payout_accounts')->whereNotNull('verified_at')->count())->toBe(1)->and(DB::table('audit_logs')->whereIn('action', ['payouts.account_set', 'payouts.account_verified'])->count())->toBe(2)
+            ->and(DB::table('notifications')->whereIn('type', ['payouts.account_changed', 'payouts.account_verified'])->count())->toBe(0)
+            ->and($response->getContent())->not->toContain('boom');
+        $all = implode(' ', $logged);
+        expect($all)->toContain('Payout account notice not sent')->not->toContain(PAYOUT_ACCOUNT_NUMBER)->not->toContain('8901')->not->toContain('boom');
+    });
+});
+
 describe('account changes', function () {
     it('treats the same number with another holder name or method as a change, never silently ignoring it', function () {
         config(['payouts.account_change_hold_hours' => 24]);
@@ -473,8 +803,10 @@ describe('account changes', function () {
             ->and(DB::table('payout_accounts')->where('status', 'ACTIVE')->count())->toBe(1)->and(DB::table('payout_accounts')->where('status', 'RETIRED')->count())->toBe(2)
             ->and(DB::table('audit_logs')->where('action', 'payouts.account_set')->count())->toBe(3)
             ->and((string) DB::table('payout_accounts')->where('status', 'ACTIVE')->value('method'))->toBe('EWALLET');
-        // The change restarts the hold, so nothing is paid to it at once.
+        // The change starts a new verification and restarts the hold, so nothing is paid to it at once.
         earn($this->doctor, 100000);
+        po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 60000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_unverified');
+        verify_account($this->checkerHeaders, $this->doctor->id)->assertOk();
         po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 60000])->assertStatus(409)->assertJsonPath('reason_code', 'payout_account_recent');
     });
 

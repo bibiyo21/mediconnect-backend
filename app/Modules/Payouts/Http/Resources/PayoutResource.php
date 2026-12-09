@@ -37,6 +37,8 @@ final class PayoutResource extends JsonResource
                 'last4' => $account->account_last4,
                 'masked_number' => '•••• '.$account->account_last4,
                 'status' => $account->status,
+                /** @var 'PENDING'|'VERIFIED' */
+                'verification_status' => $account->verified_at === null ? 'PENDING' : 'VERIFIED',
             ],
             'created_by' => $global ? $payout->created_by : null,
             'created_at' => $payout->created_at->utc()->toIso8601ZuluString(),

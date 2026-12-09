@@ -79,10 +79,13 @@ final class SendPushNotification implements ShouldQueue
                 return;
             }
 
-            /** @var array{title?: string, body?: string} $data */
+            /** @var array{title?: string, body?: string, push_title?: string, push_body?: string} $data */
             $data = json_decode((string) $notification->data, true) ?? [];
+            // A notice whose in-app text is more specific than a lock screen may show carries its own generic push text (payout account notices).
+            $title = (string) ($data['push_title'] ?? $data['title'] ?? '');
+            $body = (string) ($data['push_body'] ?? $data['body'] ?? '');
             DB::table('notification_deliveries')->where('id', $deliveryId)->update(['provider_called_at' => now()]);
-            $sent = $push->send($this->notificationId, (string) $notification->type, (string) ($data['title'] ?? ''), (string) ($data['body'] ?? ''), array_values($tokens), $this->notificationId);
+            $sent = $push->send($this->notificationId, (string) $notification->type, $title, $body, array_values($tokens), $this->notificationId);
         } catch (Throwable $e) {
             // The provider did not accept it (or was never called): free the claim so the retry can try again.
             DB::table('notification_deliveries')->where('id', $deliveryId)->where('status', 'SENDING')->update(['status' => 'QUEUED', 'claimed_at' => null, 'provider_called_at' => null]);

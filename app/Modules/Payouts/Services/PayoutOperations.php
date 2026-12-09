@@ -157,19 +157,20 @@ final class PayoutOperations
     }
 
     /**
-     * The money goes to the account the payout names. Changing the account is refused while a payout is APPROVED (PayoutAccounts::set), so this
+     * The money goes to the account the payout names, and it must be a verified one (HAG-83). Changing the account is refused while a payout is APPROVED (PayoutAccounts::set), so this
      * can only fail for a DRAFT (cancel it and make a new one) or for data from before that rule. The message never tells the operator to
      * cancel an APPROVED payout blindly: cancelling releases the money, and if the transfer was already made Finance would pay twice.
      */
     private function assertSameAccount(DoctorPayout $payout): void
     {
-        $status = PayoutAccount::query()->whereKey($payout->payout_account_id)->value('status');
-        if ($status !== 'ACTIVE') {
+        $account = PayoutAccount::query()->whereKey($payout->payout_account_id)->first();
+        if ($account === null || $account->status !== 'ACTIVE') {
             $message = $payout->status === 'APPROVED'
                 ? 'The doctor\'s payout account is no longer the one this payout names. Do not make a new transfer yet: first check with the bank whether the transfer to the original account was made. If it was, do not cancel this payout (that would release the money to be paid again): report it so it can be reconciled by hand. If it was not, cancel this payout and make a new one.'
                 : 'The doctor\'s payout account has changed since this payout was made. Cancel it and make a new one.';
             throw new PayoutRefused('payout_account_changed', $message);
         }
+        $this->accounts->assertVerified($account); // an account can only be verified once, so this fails only for data from before verification existed
     }
 
     private function completedBefore(): CarbonImmutable

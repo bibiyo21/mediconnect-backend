@@ -1356,7 +1356,7 @@
                         }
                     },
                     "403": {
-                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving; or is the doctor being paid. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving, or set the account they are verifying; or is the doctor being paid, or works with the doctor at a clinic. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1406,7 +1406,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code no_payout_account or payout_account_recent), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code no_payout_account, payout_account_unverified: no second person has verified the account yet, or payout_account_recent), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1615,7 +1615,7 @@
                         }
                     },
                     "403": {
-                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving; or is the doctor being paid. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving, or set the account they are verifying; or is the doctor being paid, or works with the doctor at a clinic. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1658,7 +1658,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code invalid_state: not waiting for approval; payout_account_changed: cancel it and make a new one), or CONCURRENT_MODIFICATION (retry).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code invalid_state: not waiting for approval; payout_account_changed: cancel it and make a new one; payout_account_unverified: the account is not verified), or CONCURRENT_MODIFICATION (retry).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1766,7 +1766,7 @@
                         }
                     },
                     "403": {
-                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving; or is the doctor being paid. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving, or set the account they are verifying; or is the doctor being paid, or works with the doctor at a clinic. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1816,7 +1816,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code invalid_state: not approved; payout_account_changed), or CONCURRENT_MODIFICATION (retry).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code invalid_state: not approved; payout_account_changed; payout_account_unverified), or CONCURRENT_MODIFICATION (retry).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1924,7 +1924,7 @@
                         }
                     },
                     "403": {
-                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving; or is the doctor being paid. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving, or set the account they are verifying; or is the doctor being paid, or works with the doctor at a clinic. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -9412,7 +9412,8 @@
         "/admin/doctors/{doctorProfileId}/payout-account": {
             "get": {
                 "operationId": "doctorPayoutAccount.show",
-                "summary": "The doctor's active payout account (last four digits only) and what can be paid now. Needs a global `payouts.view`",
+                "description": "The account shows the bank, the holder's name and the last four digits only, with its verification status (`PENDING` until a second person\nverifies it, then `VERIFIED`) and who set and who verified it.",
+                "summary": "The doctor's active payout account and what can be paid now. Needs a global `payouts.view`",
                 "tags": [
                     "DoctorPayoutAccount"
                 ],
@@ -9511,7 +9512,7 @@
             },
             "put": {
                 "operationId": "doctorPayoutAccount.update",
-                "description": "Needs `payouts.process`, a fresh step-up, a `reason` and an `Idempotency-Key`. Replaces the active account (which is kept, retired). The\nnumber is stored encrypted and never returned; the same number cannot be active for two doctors. A new account blocks payouts for a\nwhile (`account_change_hold_hours`). Sending the same number with another holder name or method is a change too (a new account, a new\nhold, an audit entry). Refused with 409 `open_payout` while an approved payout waits (it may already have been transferred to the\ncurrent account), and with 403 for the doctor or a person who works with the doctor at a clinic.",
+                "description": "Needs `payouts.process`, a fresh step-up, a `reason` and an `Idempotency-Key`. Replaces the active account (which is kept, retired). The\nnumber is stored encrypted and never returned; the same number cannot be active for two doctors. A new account blocks payouts for a\nwhile (`account_change_hold_hours`). Sending the same number with another holder name or method is a change too (a new account, a new\nhold, an audit entry). The new account is `PENDING`: no payout can be made to it until a different finance user verifies it (see\n`POST .../verify`), and the doctor is notified. Refused with 409 `open_payout` while an approved payout waits (it may already have been transferred to the\ncurrent account), and with 403 for the doctor or a person who works with the doctor at a clinic.",
                 "summary": "Set the doctor's payout account",
                 "tags": [
                     "DoctorPayoutAccount"
@@ -9597,7 +9598,7 @@
                         }
                     },
                     "403": {
-                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving; or is the doctor being paid. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving, or set the account they are verifying; or is the doctor being paid, or works with the doctor at a clinic. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -9647,7 +9648,166 @@
                         }
                     },
                     "409": {
-                        "description": "CONCURRENT_MODIFICATION (retry with the same key).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code open_payout: an approved payout waits to be paid), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/doctors/{doctorProfileId}/payout-account/verify": {
+            "post": {
+                "operationId": "doctorPayoutAccount.verify",
+                "description": "Needs `payouts.process`, a fresh step-up, a `reason`, an `Idempotency-Key` and the `account_id` you have just read. A different person\nfrom whoever set the account, and not the doctor or anyone who works with the doctor at a clinic (403). If the account was changed since\nyou read it, nothing is verified (409 `payout_account_changed`), and that includes a replay of an earlier `Idempotency-Key` for an account that has since been changed: read the account again first. Verification cannot be undone: a later change is a new account that\nstarts `PENDING` again. The doctor is notified, in the app (with the last four digits) and by a push with generic text only. Verifying an already verified account changes nothing. The 24 hour change hold is separate:\nan account is payable when it is verified and the hold has passed.",
+                "summary": "Verify the doctor's payout account",
+                "tags": [
+                    "DoctorPayoutAccount"
+                ],
+                "parameters": [
+                    {
+                        "name": "doctorProfileId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VerifyPayoutAccountRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PayoutAccountResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving, or set the account they are verifying; or is the doctor being paid, or works with the doctor at a clinic. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "UNAUTHENTICATED, or STEP_UP_REQUIRED: a fresh step-up is needed.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "VALIDATION_FAILED (account_id, reason).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such doctor.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code no_payout_account; payout_account_changed: the account was changed since you read it, so read it again), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -23606,8 +23766,34 @@
                             "RETIRED"
                         ]
                     },
+                    "verification_status": {
+                        "type": "string",
+                        "description": "PENDING until a second person verifies it; nothing is paid to a PENDING account.",
+                        "enum": [
+                            "PENDING",
+                            "VERIFIED"
+                        ]
+                    },
+                    "set_by": {
+                        "type": "string",
+                        "description": "The finance user who set this account."
+                    },
                     "created_at": {
                         "type": "string"
+                    },
+                    "verified_by": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The finance user who verified it."
+                    },
+                    "verified_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "When it was verified."
                     }
                 },
                 "required": [
@@ -23619,7 +23805,11 @@
                     "last4",
                     "masked_number",
                     "status",
-                    "created_at"
+                    "verification_status",
+                    "set_by",
+                    "created_at",
+                    "verified_by",
+                    "verified_at"
                 ],
                 "title": "PayoutAccountResource"
             },
@@ -23688,6 +23878,13 @@
                             },
                             "status": {
                                 "type": "string"
+                            },
+                            "verification_status": {
+                                "type": "string",
+                                "enum": [
+                                    "PENDING",
+                                    "VERIFIED"
+                                ]
                             }
                         },
                         "required": [
@@ -23696,7 +23893,8 @@
                             "account_name",
                             "last4",
                             "masked_number",
-                            "status"
+                            "status",
+                            "verification_status"
                         ]
                     },
                     "created_by": {
@@ -23823,8 +24021,30 @@
                                     "RETIRED"
                                 ]
                             },
+                            "verification_status": {
+                                "type": "string",
+                                "enum": [
+                                    "PENDING",
+                                    "VERIFIED"
+                                ]
+                            },
+                            "set_by": {
+                                "type": "string"
+                            },
                             "created_at": {
                                 "type": "string"
+                            },
+                            "verified_by": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            },
+                            "verified_at": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
                             }
                         },
                         "required": [
@@ -23836,7 +24056,11 @@
                             "last4",
                             "masked_number",
                             "status",
-                            "created_at"
+                            "verification_status",
+                            "set_by",
+                            "created_at",
+                            "verified_by",
+                            "verified_at"
                         ]
                     },
                     "withdrawable": {
@@ -26927,6 +27151,26 @@
                     "code"
                 ],
                 "title": "VerifyOtpRequest"
+            },
+            "VerifyPayoutAccountRequest": {
+                "type": "object",
+                "description": "Verifying the account the person has just read: its id (so a later change is never verified by mistake) and a reason.",
+                "properties": {
+                    "account_id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "minLength": 5,
+                        "maxLength": 500
+                    }
+                },
+                "required": [
+                    "account_id",
+                    "reason"
+                ],
+                "title": "VerifyPayoutAccountRequest"
             },
             "WalkInEntryResource": {
                 "anyOf": [

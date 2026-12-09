@@ -111,6 +111,14 @@ function set_account(array $headers, string $doctorId, string $number = PAYOUT_A
     return po('PUT', "admin/doctors/{$doctorId}/payout-account", $headers, ['method' => 'BANK', 'bank_code' => $bank, 'account_name' => 'Ana Santos', 'account_number' => $number, 'reason' => 'Verified against the bank letter'], null);
 }
 
+/** A second person verifies the doctor's current account (reads it first, as a verifier would, so the account id is the one they saw). */
+function verify_account(array $headers, string $doctorId, ?string $accountId = null, ?string $key = null): TestResponse
+{
+    $accountId ??= (string) DB::table('payout_accounts')->where('doctor_profile_id', $doctorId)->where('status', 'ACTIVE')->value('id');
+
+    return po('POST', "admin/doctors/{$doctorId}/payout-account/verify", $headers, ['account_id' => $accountId, 'reason' => 'Checked the holder name and last four digits'], $key);
+}
+
 function withdrawable(array $headers, string $doctorId): int
 {
     return (int) po_read("admin/doctors/{$doctorId}/payout-account", $headers)->assertOk()->json('data.withdrawable.amount');

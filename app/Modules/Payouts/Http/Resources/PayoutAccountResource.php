@@ -29,7 +29,15 @@ final class PayoutAccountResource extends JsonResource
             'masked_number' => '•••• '.$this->resource->account_last4,
             /** @var 'ACTIVE'|'RETIRED' */
             'status' => $this->resource->status,
+            /** @var 'PENDING'|'VERIFIED' PENDING until a second person verifies it; nothing is paid to a PENDING account. */
+            'verification_status' => $this->resource->verified_at === null ? 'PENDING' : 'VERIFIED',
+            /** @var string The finance user who set this account. */
+            'set_by' => $this->resource->created_by,
             'created_at' => $this->resource->created_at->utc()->toIso8601ZuluString(),
+            /** @var string|null The finance user who verified it. */
+            'verified_by' => $this->resource->verified_by,
+            /** @var string|null When it was verified. */
+            'verified_at' => $this->resource->verified_at?->utc()->toIso8601ZuluString(),
         ];
     }
 }
