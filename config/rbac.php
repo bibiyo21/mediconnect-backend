@@ -78,6 +78,7 @@ return [
         'payments.reconcile',
         'payouts.view',
         'payouts.process',
+        'payments.commission.manage',
         'reports.view',
         'audit_logs.view',
         'audit_logs.export',
@@ -290,6 +291,7 @@ return [
             'payments.reconcile' => 'G',
             'payouts.view' => 'G',
             'payouts.process' => 'G',
+            'payments.commission.manage' => 'G',
             'reports.view' => 'G',
         ],
         'SUPPORT_AGENT' => [

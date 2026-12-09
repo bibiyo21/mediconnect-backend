@@ -294,6 +294,217 @@
                 ]
             }
         },
+        "/admin/commission-rules": {
+            "get": {
+                "operationId": "adminCommissionRules.index",
+                "summary": "List the platform commission rules, newest first, each marked ACTIVE, SCHEDULED or ENDED",
+                "tags": [
+                    "AdminCommissionRules"
+                ],
+                "parameters": [
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Rules per page (default 25, at most 100).",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {}
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            },
+            "post": {
+                "operationId": "adminCommissionRules.store",
+                "description": "Needs `payments.commission.manage`, a fresh step-up and an `Idempotency-Key`. `bps` is 0 to 10000; above 3000 also send `confirm_high: true`.\n`effective_from` must be at least 24 hours from now (never retroactive). Payments already captured keep the rate they were charged. The rule\nit follows is ended where it starts; history is never edited. 409 `not_after_latest_rule` when a rule already starts at or after that time.",
+                "summary": "Schedule a new platform commission rate",
+                "tags": [
+                    "AdminCommissionRules"
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateCommissionRuleRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/CommissionRuleResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/admin/doctors": {
             "get": {
                 "operationId": "adminDoctors.index",
@@ -21043,6 +21254,91 @@
                 ],
                 "title": "CloseQueueRequest"
             },
+            "CommissionRuleResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "scope_type": {
+                        "type": "string",
+                        "const": "PLATFORM"
+                    },
+                    "bps": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "The platform's share in basis points (100 = 1.00%)."
+                    },
+                    "fixed_amount": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "A fixed part per payment in minor units; null for every rule made through the API."
+                    },
+                    "currency": {
+                        "type": "string"
+                    },
+                    "gateway_fee_bearer": {
+                        "type": "string",
+                        "description": "Who carries the gateway fee. Informational: no fee is posted yet.",
+                        "enum": [
+                            "PLATFORM",
+                            "DOCTOR",
+                            "SHARED"
+                        ]
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "ACTIVE",
+                            "SCHEDULED",
+                            "ENDED"
+                        ]
+                    },
+                    "effective_from": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "effective_until": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "reason": {
+                        "type": "string"
+                    },
+                    "created_by": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "id",
+                    "scope_type",
+                    "bps",
+                    "fixed_amount",
+                    "currency",
+                    "gateway_fee_bearer",
+                    "status",
+                    "effective_from",
+                    "effective_until",
+                    "reason",
+                    "created_by",
+                    "created_at"
+                ],
+                "title": "CommissionRuleResource"
+            },
             "ConfirmContactChangeRequest": {
                 "type": "object",
                 "description": "PUT /auth/contact: the new email or mobile and the token from POST /auth/otp/verify.",
@@ -21458,6 +21754,40 @@
                     "name"
                 ],
                 "title": "CreateClinicServiceRequest"
+            },
+            "CreateCommissionRuleRequest": {
+                "type": "object",
+                "description": "Change the platform commission rate. The permission and step-up run on the route; the lead time is checked again under lock in CommissionRuleAdmin.",
+                "properties": {
+                    "bps": {
+                        "type": "integer",
+                        "description": "The platform's share of each captured payment, in basis points (100 = 1.00%). A whole number from 0 to 10000. Above 3000 needs `confirm_high: true`.",
+                        "minimum": 0,
+                        "maximum": 10000
+                    },
+                    "effective_from": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "When the rate starts: an ISO 8601 time with an offset (`Z` or `+08:00`), at least 24 hours from now. Never applied backwards; payments already captured keep the rate they were charged.",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:\\d{2})$"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Why the rate changes. Kept with the rule and in the audit log.",
+                        "minLength": 5,
+                        "maxLength": 500
+                    },
+                    "confirm_high": {
+                        "type": "boolean",
+                        "description": "Must be exactly `true` when `bps` is above 3000 (30.00%)."
+                    }
+                },
+                "required": [
+                    "bps",
+                    "effective_from",
+                    "reason"
+                ],
+                "title": "CreateCommissionRuleRequest"
             },
             "CreateDoctorServiceRequest": {
                 "type": "object",

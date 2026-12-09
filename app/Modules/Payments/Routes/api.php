@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Payments\Http\Controllers\AdminCommissionRulesController;
 use App\Modules\Payments\Http\Controllers\AdminRefundsController;
 use App\Modules\Payments\Http\Controllers\PaymentsController;
 use App\Modules\Payments\Http\Controllers\PaymentWebhooksController;
@@ -24,4 +25,10 @@ Route::prefix('admin/refunds')->middleware(['auth:sanctum', 'signin.valid', 'mfa
     foreach (['approve', 'reject'] as $decision) {
         Route::post("{refundId}/{$decision}", [AdminRefundsController::class, $decision])->whereUuid('refundId')->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
     }
+});
+
+// Platform commission rate (D-21). Permission and step-up run before `idempotent`, so a replay is judged again. No maker-checker (owner decision).
+Route::prefix('admin/commission-rules')->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:payments.commission.manage'])->group(function () {
+    Route::get('/', [AdminCommissionRulesController::class, 'index'])->middleware('throttle:payment-read');
+    Route::post('/', [AdminCommissionRulesController::class, 'store'])->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
 });

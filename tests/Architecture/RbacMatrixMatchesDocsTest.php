@@ -22,7 +22,7 @@ function parse_rbac_matrix(string $markdown): array
     $grants = array_fill_keys($roles, []);
 
     foreach (explode("\n", $section) as $line) {
-        if (preg_match('/^\| `([a-z_]+\.[a-z_]+)`[⁰¹²³⁴⁵⁶⁷⁸⁹]* \|(.*)\|\s*$/u', $line, $m) !== 1) {
+        if (preg_match('/^\| `([a-z_]+(?:\.[a-z_]+)+)`[⁰¹²³⁴⁵⁶⁷⁸⁹]* \|(.*)\|\s*$/u', $line, $m) !== 1) {
             continue;
         }
 
@@ -60,7 +60,7 @@ it('lists every spec permission (§3 and §4) in the matrix', function () use ($
     $markdown = (string) file_get_contents($docPath);
     $lists = substr($markdown, (int) strpos($markdown, '## 3. Permissions from the specification'));
     $lists = substr($lists, 0, (int) strpos($lists, '## 5. Role × permission matrix'));
-    preg_match_all('/`([a-z_]+\.[a-z_]+)`/', $lists, $m);
+    preg_match_all('/`([a-z_]+(?:\.[a-z_]+)+)`/', $lists, $m);
 
     $config = require dirname(__DIR__, 2).'/config/rbac.php';
 
