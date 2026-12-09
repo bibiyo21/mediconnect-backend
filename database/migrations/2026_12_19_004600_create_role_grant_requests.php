@@ -6,8 +6,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Two-person grant of a sensitive role (owner decision HAG-87, 2026-12-09; security review sec-p6 M-1). FINANCE_OFFICER is not granted by one
- * SUPER_ADMIN: one asks, a different one approves within 72 hours. This table is the request and its outcome. PostgreSQL enforces: one open
+ * Two-person grant of a sensitive role (owner decision HAG-87, 2026-12-09; security review sec-p6 M-1). FINANCE_OFFICER and SUPER_ADMIN are not
+ * granted by one SUPER_ADMIN, and SUPER_ADMIN is not removed by one (sec-financegrant H-1): one asks, a different one approves within 72 hours. This table is the request and its outcome. PostgreSQL enforces: one open
  * request per person and role, nobody requests a role for themselves, the approver is neither the requester nor the grantee, a cancel is by
  * the requester and a reject is by someone else, a decision has its time (and a reason for reject and cancel), an approval is earlier than
  * the request's expiry, the terms never change, and a decided request is final. Rows are never deleted. The grant itself is made by the
@@ -21,6 +21,7 @@ return new class extends Migration
             $table->uuid('id')->primary();
             $table->foreignUuid('target_user_id')->constrained('users')->restrictOnDelete();
             $table->string('role', 30);
+            $table->string('action', 10)->default('GRANT');
             $table->string('status', 10)->default('PENDING');
             $table->foreignUuid('requested_by')->constrained('users')->restrictOnDelete();
             $table->string('request_reason', 1000);
@@ -34,7 +35,7 @@ return new class extends Migration
             $table->index(['created_at', 'id']);
         });
         DB::statement("ALTER TABLE role_grant_requests ADD CONSTRAINT role_grant_requests_values_check CHECK (
-            role IN ('FINANCE_OFFICER')
+            ((action = 'GRANT' AND role IN ('FINANCE_OFFICER', 'SUPER_ADMIN')) OR (action = 'REVOKE' AND role = 'SUPER_ADMIN'))
             AND status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED')
             AND requested_by <> target_user_id
             AND expires_at > created_at)");
@@ -45,7 +46,7 @@ return new class extends Migration
             OR (status = 'REJECTED' AND decided_by IS NOT NULL AND decided_at IS NOT NULL AND decided_by <> requested_by AND decision_reason IS NOT NULL)
             OR (status = 'CANCELLED' AND decided_by IS NOT NULL AND decided_at IS NOT NULL AND decided_by = requested_by AND decision_reason IS NOT NULL))");
         DB::statement("CREATE UNIQUE INDEX uq_role_grant_requests_one_pending ON role_grant_requests (target_user_id, role) WHERE status = 'PENDING'");
-        DB::statement('CREATE TRIGGER role_grant_requests_terms_fixed BEFORE UPDATE OF id, target_user_id, role, requested_by, request_reason, expires_at, created_at OR DELETE
+        DB::statement('CREATE TRIGGER role_grant_requests_terms_fixed BEFORE UPDATE OF id, target_user_id, role, action, requested_by, request_reason, expires_at, created_at OR DELETE
             ON role_grant_requests FOR EACH ROW EXECUTE FUNCTION forbid_mutation()');
         DB::statement(<<<'SQL'
             CREATE OR REPLACE FUNCTION forbid_role_grant_request_reopen() RETURNS trigger

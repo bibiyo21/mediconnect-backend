@@ -26,11 +26,17 @@ final class RoleGrantRequestResource extends JsonResource
 
         return [
             'id' => $r->id,
-            /** @var 'FINANCE_OFFICER' */
+            /** @var 'FINANCE_OFFICER'|'SUPER_ADMIN' */
             'role' => $r->role,
+            /**
+             * GRANT gives the role on approval; REVOKE removes it (SUPER_ADMIN only).
+             *
+             * @var 'GRANT'|'REVOKE'
+             */
+            'action' => $r->action,
             /** @var 'PENDING'|'APPROVED'|'REJECTED'|'CANCELLED'|'EXPIRED' */
             'status' => $status,
-            /** The account that gets the role if the request is approved. */
+            /** The account whose role changes if the request is approved. */
             'target' => ['id' => $r->target_user_id, 'email' => (string) $r->getAttribute('target_email')],
             /** The person who made the request. */
             'requested_by' => ['id' => $r->requested_by, 'email' => (string) $r->getAttribute('requester_email')],

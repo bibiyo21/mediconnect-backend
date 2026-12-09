@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $id
  * @property string $target_user_id
  * @property string $role
+ * @property string $action GRANT or REVOKE
  * @property string $status PENDING, APPROVED, REJECTED, CANCELLED or EXPIRED (stored; see effectiveStatus())
  * @property string $requested_by
  * @property string $request_reason

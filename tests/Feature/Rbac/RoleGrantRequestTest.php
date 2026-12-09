@@ -1,10 +1,11 @@
 <?php
 
-use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Models\RoleGrantRequest;
+use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Rbac\Services\RoleGrantNotices;
 use App\Modules\Rbac\Services\RoleGrantRequests;
+use App\Modules\Rbac\Support\DatabaseClock;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
@@ -135,6 +136,11 @@ it('lets a different SUPER_ADMIN approve: the role is granted in that step, audi
     $notice = DB::table('notifications')->where('type', 'rbac.role_grant_approved')->sole();
     expect($notice->notifiable_id)->toBe($target->id)->and(json_decode($notice->data, true))->toMatchArray(['title' => RoleGrantNotices::APPROVED_TITLE, 'body' => RoleGrantNotices::APPROVED_BODY])
         ->and(json_encode($notice))->not->toContain('FINANCE');
+    // M-1: every active SUPER_ADMIN (the requester and the approver too) learns of the approval, generically.
+    $admins = DB::table('notifications')->where('type', 'rbac.role_grant_approved_admin')->get();
+    expect($admins->pluck('notifiable_id')->sort()->values()->all())->toBe(collect([$a->id, $b->id])->sort()->values()->all())
+        ->and(json_decode($admins->first()->data, true))->toMatchArray(['title' => RoleGrantNotices::ADMIN_APPROVED_TITLE, 'body' => RoleGrantNotices::ADMIN_APPROVED_BODY, 'role_grant_request_id' => $id])
+        ->and(json_encode($admins))->not->toContain('FINANCE')->not->toContain($target->email)->not->toContain('HR');
 
     // Decided once: nobody approves, rejects or cancels it again.
     rg('POST', "/{$id}/approve", $bh)->assertStatus(409)->assertJsonPath('reason_code', 'request_already_decided')->assertJsonPath('errors.current_status.0', 'APPROVED');
@@ -142,13 +148,14 @@ it('lets a different SUPER_ADMIN approve: the role is granted in that step, audi
     rg('POST', "/{$id}/cancel", $ah, ['reason' => 'Changed my mind'])->assertStatus(409);
 });
 
-it('does not let the grantee approve their own role, even as a SUPER_ADMIN', function () {
+it('does not let the subject of a request approve it, even as a SUPER_ADMIN', function () {
     [, $ah, $b, $bh] = rg_pair();
-    $id = rg_ask($ah, $b); // a SUPER_ADMIN may be the grantee; they still cannot approve it
+    account(Role::SuperAdmin); // a third, so removing $b would still leave two
+    $id = (string) rg('POST', '', $ah, ['user_id' => $b->id, 'role' => 'SUPER_ADMIN', 'action' => 'REVOKE', 'reason' => 'Leaves the company'])->assertCreated()->json('data.id');
 
     rg('POST', "/{$id}/approve", $bh)->assertForbidden()->assertJsonPath('reason_code', 'own_grant');
 
-    expect(rg_holds($b))->toBeFalse()->and(rg_row($id)->status)->toBe('PENDING');
+    expect(rg_holds($b, 'SUPER_ADMIN'))->toBeTrue()->and(rg_row($id)->status)->toBe('PENDING');
 });
 
 it('gives nothing through the roles endpoint: FINANCE_OFFICER cannot be granted in one step by anyone', function () {
@@ -236,7 +243,7 @@ it('validates the request: own account, unknown account, other roles, missing re
 
     rg('POST', '', $ah, [...$body, 'user_id' => $a->id])->assertStatus(422)->assertJsonPath('reason_code', 'own_account');
     rg('POST', '', $ah, [...$body, 'user_id' => (string) Str::uuid7()])->assertStatus(404)->assertJsonPath('reason_code', 'user_not_found');
-    foreach (['SUPER_ADMIN', 'ADMIN', 'DOCTOR', 'NOPE'] as $role) {
+    foreach (['ADMIN', 'DOCTOR', 'NOPE'] as $role) { // SUPER_ADMIN is gated too (H-1): covered below
         rg('POST', '', $ah, [...$body, 'role' => $role])->assertStatus(422)->assertJsonValidationErrorFor('role');
     }
     rg('POST', '', $ah, [...$body, 'reason' => 'no'])->assertStatus(422)->assertJsonValidationErrorFor('reason');
@@ -389,7 +396,7 @@ it('does not approve for a requester who has since lost SUPER_ADMIN or been susp
     $id = rg_ask($ah, $target);
 
     match ($case) {
-        'demoted' => app(AssignsRoles::class)->revoke($a, Role::SuperAdmin),
+        'demoted' => app(RoleAssignment::class)->revokeApproved($a, Role::SuperAdmin),
         'suspended' => $a->forceFill(['status' => 'SUSPENDED'])->save(),
         'grantee suspended' => $target->forceFill(['status' => 'SUSPENDED'])->save(),
     };
@@ -407,7 +414,7 @@ it('lists and shows requests with what the caller may do', function () {
     $id = rg_ask($ah, $target);
 
     $asRequester = rg_read('?status=PENDING&per_page=10', $ah)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $id)
-        ->assertJsonStructure(['data' => [['id', 'role', 'status', 'target' => ['id', 'email'], 'requested_by' => ['id', 'email'], 'request_reason', 'expires_at', 'decided_by', 'decided_at', 'decision_reason', 'created_at', 'can_approve', 'can_reject', 'can_cancel']]]);
+        ->assertJsonStructure(['data' => [['id', 'role', 'action', 'status', 'target' => ['id', 'email'], 'requested_by' => ['id', 'email'], 'request_reason', 'expires_at', 'decided_by', 'decided_at', 'decision_reason', 'created_at', 'can_approve', 'can_reject', 'can_cancel']]]);
     expect($asRequester->json('data.0'))->toMatchArray(['can_approve' => false, 'can_reject' => false, 'can_cancel' => true]);
     expect(rg_read("/{$id}", $bh)->assertOk()->json('data'))->toMatchArray(['status' => 'PENDING', 'can_approve' => true, 'can_reject' => true, 'can_cancel' => false]);
     rg_read('?status=APPROVED', $bh)->assertOk()->assertJsonPath('meta.total', 0);
@@ -432,7 +439,9 @@ it('enforces the rules in PostgreSQL too', function () {
     };
 
     $refused(fn () => DB::table('role_grant_requests')->insert($row(['requested_by' => $target->id])));                       // not for yourself
-    $refused(fn () => DB::table('role_grant_requests')->insert($row(['role' => 'SUPER_ADMIN'])));                             // only the gated role
+    $refused(fn () => DB::table('role_grant_requests')->insert($row(['role' => 'ADMIN'])));                                   // only the gated roles
+    $refused(fn () => DB::table('role_grant_requests')->insert($row(['action' => 'REVOKE'])));                                // REVOKE is only for SUPER_ADMIN
+    $refused(fn () => DB::table('role_grant_requests')->insert($row(['action' => 'DELETE', 'role' => 'SUPER_ADMIN'])));      // GRANT or REVOKE only
     $refused(fn () => DB::table('role_grant_requests')->insert($row(['status' => 'APPROVED', 'decided_by' => $a->id, 'decided_at' => now()]))); // approved by the requester
     $refused(fn () => DB::table('role_grant_requests')->insert($row(['status' => 'APPROVED', 'decided_by' => $target->id, 'decided_at' => now()]))); // approved by the grantee
     $refused(fn () => DB::table('role_grant_requests')->insert($row(['status' => 'APPROVED', 'decided_by' => $b->id, 'decided_at' => now()->addHours(73)]))); // approved after it expired
@@ -446,8 +455,138 @@ it('enforces the rules in PostgreSQL too', function () {
     $id = DB::table('role_grant_requests')->value('id');
     $refused(fn () => DB::table('role_grant_requests')->where('id', $id)->update(['requested_by' => $b->id])); // the terms never change
     $refused(fn () => DB::table('role_grant_requests')->where('id', $id)->update(['expires_at' => now()->addYear()]));
+    $refused(fn () => DB::table('role_grant_requests')->where('id', $id)->update(['action' => 'REVOKE']));
     $refused(fn () => DB::table('role_grant_requests')->where('id', $id)->delete());
     DB::table('role_grant_requests')->where('id', $id)->update(['status' => 'REJECTED', 'decided_by' => $b->id, 'decided_at' => now(), 'decision_reason' => 'No', 'updated_at' => now()]);
     $refused(fn () => DB::table('role_grant_requests')->where('id', $id)->update(['status' => 'PENDING', 'decided_by' => null, 'decided_at' => null, 'decision_reason' => null])); // final
     expect(RoleGrantRequest::query()->findOrFail($id)->status)->toBe('REJECTED');
+});
+
+/*
+ * sec-financegrant H-1: SUPER_ADMIN is a gated role too. One SUPER_ADMIN cannot mint a second account to approve its own requests, nor remove
+ * the honest SUPER_ADMINs who would see the notices.
+ */
+
+it('grants SUPER_ADMIN only through a request a different SUPER_ADMIN approves; the puppet route is closed', function () {
+    [$a, $ah, $b, $bh, $target] = rg_pair();
+    $id = (string) rg('POST', '', $ah, ['user_id' => $target->id, 'role' => 'SUPER_ADMIN', 'reason' => 'Second on-call admin'])->assertCreated()
+        ->assertJsonPath('data.role', 'SUPER_ADMIN')->assertJsonPath('data.action', 'GRANT')->json('data.id');
+    expect(rg_holds($target, 'SUPER_ADMIN'))->toBeFalse();
+
+    rg('POST', "/{$id}/approve", $ah)->assertForbidden()->assertJsonPath('reason_code', 'self_approval');
+    expect(rg_holds($target, 'SUPER_ADMIN'))->toBeFalse();
+
+    rg('POST', "/{$id}/approve", $bh)->assertOk()->assertJsonPath('data.status', 'APPROVED');
+    expect(rg_holds($target, 'SUPER_ADMIN'))->toBeTrue()
+        ->and(DB::table('audit_logs')->where('action', 'rbac.role_assigned')->where('subject_id', $target->id)->value('actor_user_id'))->toBe($b->id);
+});
+
+it('removes SUPER_ADMIN only through a REVOKE request a different SUPER_ADMIN approves', function () {
+    [$a, $ah, $b, $bh] = rg_pair();
+    $c = account(Role::SuperAdmin);
+
+    $id = (string) rg('POST', '', $ah, ['user_id' => $c->id, 'role' => 'SUPER_ADMIN', 'action' => 'REVOKE', 'reason' => 'Leaves the company'])->assertCreated()
+        ->assertJsonPath('data.action', 'REVOKE')->json('data.id');
+    expect(rg_holds($c, 'SUPER_ADMIN'))->toBeTrue();
+    rg('POST', "/{$id}/approve", $ah)->assertForbidden()->assertJsonPath('reason_code', 'self_approval');
+
+    rg('POST', "/{$id}/approve", $bh)->assertOk()->assertJsonPath('data.status', 'APPROVED');
+    expect(rg_holds($c, 'SUPER_ADMIN'))->toBeFalse()
+        ->and(DB::table('audit_logs')->where('action', 'rbac.role_revoked')->where('subject_id', $c->id)->value('actor_user_id'))->toBe($b->id)
+        ->and(DB::table('audit_logs')->where('action', 'rbac.role_grant_approved')->value('changes'))->toContain('REVOKE');
+    // The removed SUPER_ADMIN is told generically, the remaining ones too.
+    expect(DB::table('notifications')->where('type', 'rbac.role_grant_approved')->value('notifiable_id'))->toBe($c->id)
+        ->and(DB::table('notifications')->where('type', 'rbac.role_grant_approved_admin')->pluck('notifiable_id')->sort()->values()->all())->toBe(collect([$a->id, $b->id])->sort()->values()->all());
+});
+
+it('validates REVOKE: only for SUPER_ADMIN, only for a holder, and a holder who lost the role meanwhile is not approved', function () {
+    [, $ah, , $bh, $target] = rg_pair();
+    $finance = account(Role::FinanceOfficer);
+    $c = account(Role::SuperAdmin);
+
+    rg('POST', '', $ah, ['user_id' => $finance->id, 'role' => 'FINANCE_OFFICER', 'action' => 'REVOKE', 'reason' => 'Left finance'])->assertStatus(422)->assertJsonPath('reason_code', 'revoke_not_gated');
+    rg('POST', '', $ah, ['user_id' => $target->id, 'role' => 'SUPER_ADMIN', 'action' => 'REVOKE', 'reason' => 'Never was one'])->assertStatus(422)->assertJsonPath('reason_code', 'does_not_hold_role');
+    rg('POST', '', $ah, ['user_id' => $c->id, 'role' => 'SUPER_ADMIN', 'action' => 'BOGUS', 'reason' => 'Bad action'])->assertStatus(422);
+
+    $id = (string) rg('POST', '', $ah, ['user_id' => $c->id, 'role' => 'SUPER_ADMIN', 'action' => 'REVOKE', 'reason' => 'Leaves the company'])->assertCreated()->json('data.id');
+    app(RoleAssignment::class)->revokeApproved($c, Role::SuperAdmin); // removed by another path meanwhile (shell)
+    rg('POST', "/{$id}/approve", $bh)->assertStatus(409)->assertJsonPath('reason_code', 'target_not_eligible');
+    expect(rg_row($id)->status)->toBe('PENDING');
+});
+
+/* sec-financegrant M-2: one account never holds SUPER_ADMIN and FINANCE_OFFICER. */
+
+it('refuses a request that would give one account SUPER_ADMIN and FINANCE_OFFICER, both ways, with 422', function () {
+    [, $ah, $b] = rg_pair();
+    $finance = account(Role::FinanceOfficer);
+
+    rg('POST', '', $ah, ['user_id' => $b->id, 'role' => 'FINANCE_OFFICER', 'reason' => 'Also does payouts'])->assertStatus(422)->assertJsonPath('code', 'VALIDATION_FAILED')->assertJsonValidationErrorFor('role');
+    rg('POST', '', $ah, ['user_id' => $finance->id, 'role' => 'SUPER_ADMIN', 'reason' => 'Promote finance lead'])->assertStatus(422)->assertJsonValidationErrorFor('role');
+
+    expect(DB::table('role_grant_requests')->count())->toBe(0)->and(rg_holds($b))->toBeFalse()->and(rg_holds($finance, 'SUPER_ADMIN'))->toBeFalse();
+});
+
+it('refuses at approval the second of two pending grants that together would combine the roles, and nothing changes', function () {
+    [, $ah, , $bh, $target] = rg_pair();
+    $finance = rg_ask($ah, $target);
+    $super = (string) rg('POST', '', $ah, ['user_id' => $target->id, 'role' => 'SUPER_ADMIN', 'reason' => 'Promote as well'])->assertCreated()->json('data.id');
+
+    rg('POST', "/{$finance}/approve", $bh)->assertOk();
+    rg('POST', "/{$super}/approve", $bh)->assertStatus(422)->assertJsonValidationErrorFor('role');
+
+    expect(rg_holds($target))->toBeTrue()->and(rg_holds($target, 'SUPER_ADMIN'))->toBeFalse()->and(rg_row($super)->status)->toBe('PENDING');
+});
+
+/* sec-financegrant L-2: decisions are timed by the database clock. */
+
+it('times requests and decisions by the database clock when no test clock is set', function () {
+    [, , $b, , $target] = rg_pair();
+    $a = account(Role::SuperAdmin);
+    $this->travelBack();
+
+    $queries = [];
+    DB::listen(function ($q) use (&$queries) {
+        $queries[] = $q->sql;
+    });
+    $request = app(RoleGrantRequests::class)->request($a, $target->id, Role::FinanceOfficer, 'Joins the finance team');
+    $dbNow = CarbonImmutable::parse((string) DB::selectOne('SELECT clock_timestamp() AS now')->now);
+
+    expect(collect($queries)->contains(fn (string $sql) => str_contains($sql, 'clock_timestamp()')))->toBeTrue()
+        ->and(abs($request->created_at->diffInSeconds($dbNow)))->toBeLessThan(5)
+        ->and($request->created_at->diffInHours($request->expires_at))->toEqual(72.0);
+
+    app(RoleGrantRequests::class)->approve($request->id, $b, null);
+    $row = rg_row($request->id);
+    expect(CarbonImmutable::parse($row->decided_at)->lessThan(CarbonImmutable::parse($row->expires_at)))->toBeTrue()
+        ->and(app(DatabaseClock::class)->now()->greaterThanOrEqualTo(CarbonImmutable::parse($row->decided_at)))->toBeTrue();
+});
+
+/* First SUPER_ADMINs come from the shell only (H-1). */
+
+it('bootstraps SUPER_ADMIN from the shell only while fewer than two are active, audited and announced', function () {
+    $first = account(Role::SupportAgent);
+    $second = account(Role::Patient);
+    $third = account(Role::Patient);
+
+    $this->artisan('rbac:bootstrap-super-admin', ['email' => $first->email])->assertExitCode(2); // --reason is required
+    $this->artisan('rbac:bootstrap-super-admin', ['email' => $first->email, '--reason' => 'Initial set-up'])->assertSuccessful();
+    $this->artisan('rbac:bootstrap-super-admin', ['email' => $second->email, '--reason' => 'Second approver'])->assertSuccessful();
+    $this->artisan('rbac:bootstrap-super-admin', ['email' => $third->email, '--reason' => 'A third one'])->assertFailed();
+
+    expect(rg_holds($first, 'SUPER_ADMIN'))->toBeTrue()->and(rg_holds($second, 'SUPER_ADMIN'))->toBeTrue()->and(rg_holds($third, 'SUPER_ADMIN'))->toBeFalse()
+        ->and(DB::table('audit_logs')->where('action', 'rbac.super_admin_bootstrapped')->whereNull('actor_user_id')->count())->toBe(2)
+        ->and(DB::table('notifications')->where('type', 'rbac.role_grant_approved_admin')->where('notifiable_id', $first->id)->count())->toBe(1);
+});
+
+it('does not bootstrap a FINANCE_OFFICER, an ADMIN or a suspended account', function () {
+    $finance = account(Role::FinanceOfficer);
+    $admin = account(Role::Admin);
+    $suspended = account(Role::Patient);
+    $suspended->forceFill(['status' => 'SUSPENDED'])->save();
+
+    foreach ([$finance, $admin, $suspended] as $user) {
+        $this->artisan('rbac:bootstrap-super-admin', ['email' => $user->email, '--reason' => 'Should be refused'])->assertFailed();
+        expect(rg_holds($user, 'SUPER_ADMIN'))->toBeFalse();
+    }
+    expect(DB::table('audit_logs')->where('action', 'rbac.super_admin_bootstrapped')->count())->toBe(0);
 });

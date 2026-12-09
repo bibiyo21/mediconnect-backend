@@ -3,10 +3,12 @@
 namespace App\Modules\Rbac\Services;
 
 use App\Modules\Audit\Contracts\RecordsAudit;
-use App\Modules\Rbac\Contracts\AssignsRoles;
+use App\Modules\Notifications\Contracts\TerminatesRealtimeSessions;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Rbac\Exceptions\RoleCombinationNotAllowed;
 use App\Modules\Rbac\Exceptions\RoleGrantRefused;
 use App\Modules\Rbac\Models\RoleGrantRequest;
+use App\Modules\Rbac\Support\DatabaseClock;
 use App\Modules\Users\Enums\UserStatus;
 use App\Modules\Users\Models\User;
 use App\Shared\Enums\ErrorCode;
@@ -15,75 +17,95 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
- * Two-person grant of a sensitive role (HAG-87; sec-p6 M-1). One SUPER_ADMIN asks; the role is granted only when a different SUPER_ADMIN
- * approves within the expiry (72 hours). There is no bypass: with a single active SUPER_ADMIN a request stays pending until it expires.
+ * Two-person change of a sensitive role (HAG-87; sec-p6 M-1; sec-financegrant H-1). One SUPER_ADMIN asks; the change is made only when a
+ * different SUPER_ADMIN approves within the expiry (72 hours). GRANT covers FINANCE_OFFICER and SUPER_ADMIN; REVOKE covers SUPER_ADMIN
+ * (removing FINANCE_OFFICER stays one step in PUT /admin/users/{id}/roles). There is no bypass: with a single active SUPER_ADMIN a request
+ * stays pending until it expires; the first two SUPER_ADMINs come from the shell (rbac:bootstrap-super-admin).
  *
- * Every decision locks the request row first, so two decisions on one request cannot both win, and the grant, the audit row and the
- * notices are written in the decision's own transaction. The same rules are in PostgreSQL (role_grant_requests CHECKs), so a bug here cannot
- * record an approval by the requester or the grantee. The caller's authority (an active SUPER_ADMIN, MFA step-up, Idempotency-Key) is
- * checked by the route; this class checks who they are in relation to this request. Revoking a role is not here: it stays one step.
+ * Locks are always taken in one order, the grantee's user row first and then the request row, so a decision and a new request about the same
+ * person cannot deadlock (sec-financegrant L-1). Time comes from the database clock (L-2). The change, the audit row and the notices are written
+ * in the decision's own transaction. The same rules are in PostgreSQL (role_grant_requests CHECKs, the role combination trigger), so a bug here
+ * cannot record an approval by the requester or the grantee, or give one account SUPER_ADMIN and FINANCE_OFFICER. The caller's authority (an
+ * active SUPER_ADMIN, MFA step-up, Idempotency-Key) is checked by the route; this class checks who they are in relation to this request.
  */
 final class RoleGrantRequests
 {
+    public const GRANT = 'GRANT';
+
+    public const REVOKE = 'REVOKE';
+
     public function __construct(
-        private readonly AssignsRoles $roles,
+        private readonly RoleAssignment $roles,
         private readonly RecordsAudit $audit,
         private readonly RoleGrantNotices $notices,
+        private readonly TerminatesRealtimeSessions $realtime,
+        private readonly DatabaseClock $clock,
     ) {}
 
-    public function request(User $actor, string $targetUserId, Role $role, string $reason): RoleGrantRequest
+    public function request(User $actor, string $targetUserId, Role $role, string $reason, string $action = self::GRANT): RoleGrantRequest
     {
-        if (! $role->needsSecondApproval()) {
+        if ($action === self::GRANT && ! $role->needsSecondApproval()) {
             throw RoleGrantRefused::field('role', 'role_not_gated', 'This role is granted directly, not by request.');
         }
+        if ($action === self::REVOKE && ! $role->needsSecondApprovalToRevoke()) {
+            throw RoleGrantRefused::field('action', 'revoke_not_gated', 'This role is removed directly in PUT /admin/users/{id}/roles, not by request.');
+        }
         if ($actor->id === $targetUserId) {
-            throw RoleGrantRefused::field('user_id', 'own_account', 'You cannot request a role for your own account.');
+            throw RoleGrantRefused::field('user_id', 'own_account', 'You cannot request a role change for your own account.');
         }
 
         $id = (string) Str::uuid7();
-        DB::transaction(function () use ($actor, $targetUserId, $role, $reason, $id) {
+        DB::transaction(function () use ($actor, $targetUserId, $role, $reason, $action, $id) {
             // The grantee's row is the lock for requests about them: two requests for one person take turns.
             $target = User::query()->whereKey($targetUserId)->lockForUpdate()->first() ?? throw RoleGrantRefused::notFound('user');
-            if ($target->status !== UserStatus::Active) {
-                throw RoleGrantRefused::field('user_id', 'target_not_active', 'Only an active account can be given this role.');
+            $now = $this->clock->now();
+            if ($action === self::GRANT) {
+                if ($target->status !== UserStatus::Active) {
+                    throw RoleGrantRefused::field('user_id', 'target_not_active', 'Only an active account can be given this role.');
+                }
+                if ($target->hasRole($role->value)) {
+                    throw RoleGrantRefused::field('user_id', 'already_holds_role', 'This account already holds the role.');
+                }
+                $this->assertCombinable($target, $role); // M-2: refused now, not only at approval
+            } elseif (! $target->hasRole($role->value)) {
+                throw RoleGrantRefused::field('user_id', 'does_not_hold_role', 'This account does not hold the role.');
             }
-            if ($target->hasRole($role->value)) {
-                throw RoleGrantRefused::field('user_id', 'already_holds_role', 'This account already holds the role.');
-            }
-            // An old request that nobody decided is closed first, so it does not block a new one.
+            // An old request that nobody decided is closed first, so it does not block a new one. The user row is already locked (L-1 order).
             RoleGrantRequest::query()->where('target_user_id', $target->id)->where('role', $role->value)->where('status', 'PENDING')
-                ->where('expires_at', '<=', now())->lockForUpdate()->get()->each(fn (RoleGrantRequest $old) => $this->markExpired($old));
+                ->where('expires_at', '<=', $now)->lockForUpdate()->get()->each(fn (RoleGrantRequest $old) => $this->markExpired($old, $now));
             if (RoleGrantRequest::query()->where('target_user_id', $target->id)->where('role', $role->value)->where('status', 'PENDING')->exists()) {
                 throw new RoleGrantRefused('request_already_pending', 'A request for this account and role is already waiting for a second SUPER_ADMIN.', ErrorCode::InvalidStateTransition);
             }
 
             DB::table('role_grant_requests')->insert([
-                'id' => $id, 'target_user_id' => $target->id, 'role' => $role->value, 'status' => 'PENDING', 'requested_by' => $actor->id,
-                'request_reason' => $reason, 'expires_at' => now()->addHours((int) config('rbac.grant_requests.expiry_hours')), 'created_at' => now(), 'updated_at' => now(),
+                'id' => $id, 'target_user_id' => $target->id, 'role' => $role->value, 'action' => $action, 'status' => 'PENDING', 'requested_by' => $actor->id,
+                'request_reason' => $reason, 'expires_at' => $now->addHours((int) config('rbac.grant_requests.expiry_hours')), 'created_at' => $now, 'updated_at' => $now,
             ]);
-            $this->audit->record('rbac.role_grant_requested', 'role_grant_request', $id, ['target_user_id' => $target->id, 'role' => $role->value, 'reason' => $reason]);
+            $this->audit->record('rbac.role_grant_requested', 'role_grant_request', $id, ['target_user_id' => $target->id, 'role' => $role->value, 'action' => $action, 'reason' => $reason]);
 
-            /** @var list<string> $others */
-            $others = User::role(Role::SuperAdmin->value)->where('status', UserStatus::Active->value)->where('users.id', '<>', $actor->id)->pluck('users.id')->all();
-            $this->notices->requested($others, $id);
+            $this->notices->requested($this->activeSuperAdmins(except: [$actor->id]), $id);
         });
 
         return RoleGrantRequest::query()->findOrFail($id);
     }
 
-    /** A different SUPER_ADMIN approves: the role is granted now, in this transaction. */
+    /** A different SUPER_ADMIN approves: the role is granted (or removed) now, in this transaction. */
     public function approve(string $id, User $actor, ?string $reason): RoleGrantRequest
     {
-        $request = DB::transaction(function () use ($id, $actor, $reason) {
+        // The grantee never changes on a request (terms_fixed trigger), so it can be read before any lock to take the locks in order.
+        $targetId = RoleGrantRequest::query()->whereKey($id)->value('target_user_id') ?? throw RoleGrantRefused::notFound();
+
+        $request = DB::transaction(function () use ($id, $targetId, $actor, $reason) {
+            $target = User::query()->whereKey($targetId)->lockForUpdate()->first();
             $request = $this->lock($id);
             if ($request->requested_by === $actor->id) {
                 throw RoleGrantRefused::forbidden('self_approval', 'You cannot approve a request you made. A different SUPER_ADMIN must approve it.');
             }
             if ($request->target_user_id === $actor->id) {
-                throw RoleGrantRefused::forbidden('own_grant', 'You cannot approve a role for your own account.');
+                throw RoleGrantRefused::forbidden('own_grant', 'You cannot approve a role change for your own account.');
             }
             $this->assertOpen($request);
-            $now = CarbonImmutable::now(); // read after the lock, once: the expiry test and `decided_at` use the same instant (PostgreSQL checks decided_at < expires_at)
+            $now = $this->clock->now(); // read after the locks, once: the expiry test and `decided_at` use the same instant (PostgreSQL checks decided_at < expires_at)
             if ($this->closeIfExpired($request, $now)) {
                 return null; // commit the expiry, then say so
             }
@@ -93,20 +115,27 @@ final class RoleGrantRequests
             if (! $requester instanceof User || $requester->status !== UserStatus::Active || ! $requester->hasRole(Role::SuperAdmin->value)) {
                 throw new RoleGrantRefused('requester_not_eligible', 'The person who made this request can no longer ask for access. Reject it and make a new request.', ErrorCode::InvalidStateTransition);
             }
-            $target = User::query()->whereKey($request->target_user_id)->lockForUpdate()->first();
-            if (! $target instanceof User || $target->status !== UserStatus::Active) {
-                throw new RoleGrantRefused('target_not_eligible', 'The account is no longer active. Reject this request.', ErrorCode::InvalidStateTransition);
+            $role = Role::from($request->role);
+            $revoke = $request->action === self::REVOKE;
+            if (! $target instanceof User || ($revoke ? ! $target->hasRole($role->value) : $target->status !== UserStatus::Active)) {
+                throw new RoleGrantRefused('target_not_eligible', $revoke ? 'The account no longer holds the role. Reject this request.' : 'The account is no longer active. Reject this request.', ErrorCode::InvalidStateTransition);
             }
 
             DB::table('role_grant_requests')->where('id', $request->id)->update([
                 'status' => 'APPROVED', 'decided_by' => $actor->id, 'decided_at' => $now, 'decision_reason' => $reason, 'updated_at' => $now,
             ]);
-            $role = Role::from($request->role);
-            $this->roles->assign($target, $role); // writes rbac.role_assigned
+            if ($revoke) {
+                $this->roles->revokeApproved($target, $role); // writes rbac.role_revoked
+                $this->realtime->terminateForUser($target->id, 'role_removed'); // a lost role must not keep its channels
+            } else {
+                $this->roles->assignApproved($target, $role); // writes rbac.role_assigned; the combination trigger refuses SUPER_ADMIN + FINANCE_OFFICER
+            }
             $this->audit->record('rbac.role_grant_approved', 'role_grant_request', $request->id, [
-                'target_user_id' => $target->id, 'role' => $role->value, 'requested_by' => $request->requested_by, 'reason' => $reason,
+                'target_user_id' => $target->id, 'role' => $role->value, 'action' => $request->action, 'requested_by' => $request->requested_by, 'reason' => $reason,
             ]);
+            // M-1: the grantee and every active SUPER_ADMIN learn that a privileged change was approved, so silent collusion becomes visible.
             $this->notices->approved($target->id, $request->id);
+            $this->notices->approvedToAdmins($this->activeSuperAdmins(except: [$target->id]), $request->id);
 
             return $request;
         });
@@ -143,9 +172,10 @@ final class RoleGrantRequests
     public function expireDue(int $limit = 200): int
     {
         return DB::transaction(function () use ($limit) {
-            $due = RoleGrantRequest::query()->where('status', 'PENDING')->where('expires_at', '<=', now())->orderBy('expires_at')->limit($limit)
+            $now = $this->clock->now();
+            $due = RoleGrantRequest::query()->where('status', 'PENDING')->where('expires_at', '<=', $now)->orderBy('expires_at')->limit($limit)
                 ->lock('for update skip locked')->get();
-            $due->each(fn (RoleGrantRequest $request) => $this->markExpired($request));
+            $due->each(fn (RoleGrantRequest $request) => $this->markExpired($request, $now));
 
             return $due->count();
         });
@@ -158,7 +188,7 @@ final class RoleGrantRequests
             $request = $this->lock($id);
             $assertActor($request);
             $this->assertOpen($request);
-            $now = CarbonImmutable::now();
+            $now = $this->clock->now();
             if ($this->closeIfExpired($request, $now)) {
                 return false;
             }
@@ -191,15 +221,35 @@ final class RoleGrantRequests
         if ($request->expires_at->greaterThan($now)) {
             return false;
         }
-        $this->markExpired($request);
+        $this->markExpired($request, $now);
 
         return true;
     }
 
-    private function markExpired(RoleGrantRequest $request): void
+    private function markExpired(RoleGrantRequest $request, CarbonImmutable $now): void
     {
-        DB::table('role_grant_requests')->where('id', $request->id)->where('status', 'PENDING')->update(['status' => 'EXPIRED', 'decided_at' => now(), 'updated_at' => now()]);
+        DB::table('role_grant_requests')->where('id', $request->id)->where('status', 'PENDING')->update(['status' => 'EXPIRED', 'decided_at' => $now, 'updated_at' => $now]);
         // The platform did this, not the person whose request or click found it.
         $this->audit->record('rbac.role_grant_expired', 'role_grant_request', $request->id, ['target_user_id' => $request->target_user_id, 'role' => $request->role], system: true);
+    }
+
+    /** sec-financegrant M-2: the request is refused at once when the grant could never be approved (SUPER_ADMIN with FINANCE_OFFICER, D-32). */
+    private function assertCombinable(User $target, Role $role): void
+    {
+        foreach ($role->incompatibleWith() as $incompatible) {
+            if ($target->hasRole($incompatible->value)) {
+                throw RoleCombinationNotAllowed::between($role, $incompatible);
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $except
+     * @return list<string>
+     */
+    private function activeSuperAdmins(array $except): array
+    {
+        /** @var list<string> */
+        return User::role(Role::SuperAdmin->value)->where('status', UserStatus::Active->value)->whereNotIn('users.id', $except)->pluck('users.id')->all();
     }
 }

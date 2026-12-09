@@ -109,16 +109,15 @@ final class AdminUsersController
         $wanted = collect($request->roles())->map->value;
         $held = $target->getRoleNames();
 
-        // A sensitive role is not granted here: it needs a second SUPER_ADMIN's approval (HAG-87). Removing one stays a single step.
+        // FINANCE_OFFICER and SUPER_ADMIN are not granted here, and SUPER_ADMIN is not removed here: each needs a second SUPER_ADMIN's approval
+        // (HAG-87, sec-financegrant H-1). Removing FINANCE_OFFICER stays a single step.
         $gated = $wanted->diff($held)->filter(fn (string $role) => Role::from($role)->needsSecondApproval());
         if ($gated->isNotEmpty()) {
             throw ValidationException::withMessages(['roles' => [$gated->implode(', ').' needs a second SUPER_ADMIN to approve it. Make a request with POST /admin/role-grant-requests.']]);
         }
-
-        // Never leave the platform without a SUPER_ADMIN.
-        if ($held->contains(Role::SuperAdmin->value) && ! $wanted->contains(Role::SuperAdmin->value)
-            && User::role(Role::SuperAdmin->value)->count() <= 1) {
-            throw ValidationException::withMessages(['roles' => ['This is the last SUPER_ADMIN account; add another before removing this role.']]);
+        $gatedRemoval = $held->diff($wanted)->filter(fn (string $role) => Role::from($role)->needsSecondApprovalToRevoke());
+        if ($gatedRemoval->isNotEmpty()) {
+            throw ValidationException::withMessages(['roles' => ['Removing '.$gatedRemoval->implode(', ').' needs a second SUPER_ADMIN to approve it. Make a request with POST /admin/role-grant-requests and action REVOKE.']]);
         }
 
         DB::transaction(function () use ($target, $wanted, $held, $request) {

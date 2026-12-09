@@ -14,7 +14,7 @@ function user_with(RoleName ...$roles): User
 {
     $user = User::factory()->create();
     foreach ($roles as $role) {
-        app(RoleAssignment::class)->assign($user, $role);
+        app(RoleAssignment::class)->assignApproved($user, $role);
     }
 
     return $user->refresh();

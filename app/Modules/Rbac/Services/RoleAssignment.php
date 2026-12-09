@@ -6,6 +6,7 @@ use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Exceptions\RoleCombinationNotAllowed;
+use App\Modules\Rbac\Exceptions\RoleGrantRefused;
 use App\Modules\Users\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -16,12 +17,25 @@ use Illuminate\Support\Facades\DB;
  * clear domain error first and turns a lost race into the same error.
  *
  * Every change is written to the audit log in the same transaction.
+ *
+ * A role that needs a second SUPER_ADMIN (Role::needsSecondApproval, needsSecondApprovalToRevoke) is refused by assign() and revoke(), the
+ * methods other modules reach through AssignsRoles. Only the approval path (RoleGrantRequests::approve) and the shell bootstrap
+ * (rbac:bootstrap-super-admin) call assignApproved() / revokeApproved(), which are not on the contract (sec-financegrant L-4).
  */
 final class RoleAssignment implements AssignsRoles
 {
     public function __construct(private readonly RecordsAudit $audit) {}
 
     public function assign(User $user, Role $role): void
+    {
+        if ($role->needsSecondApproval()) {
+            throw RoleGrantRefused::field('roles', 'role_needs_approval', $role->value.' needs a second SUPER_ADMIN to approve it. Make a request with POST /admin/role-grant-requests.');
+        }
+        $this->assignApproved($user, $role);
+    }
+
+    /** @internal Only for RoleGrantRequests::approve and the rbac:bootstrap-super-admin command. */
+    public function assignApproved(User $user, Role $role): void
     {
         if ($user->hasRole($role->value)) {
             return;
@@ -51,6 +65,15 @@ final class RoleAssignment implements AssignsRoles
     }
 
     public function revoke(User $user, Role $role): void
+    {
+        if ($role->needsSecondApprovalToRevoke()) {
+            throw RoleGrantRefused::field('roles', 'role_needs_approval', 'Removing '.$role->value.' needs a second SUPER_ADMIN to approve it. Make a request with POST /admin/role-grant-requests and action REVOKE.');
+        }
+        $this->revokeApproved($user, $role);
+    }
+
+    /** @internal Only for RoleGrantRequests::approve. */
+    public function revokeApproved(User $user, Role $role): void
     {
         if (! $user->hasRole($role->value)) {
             return;

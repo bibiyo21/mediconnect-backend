@@ -106,9 +106,19 @@ it('lets a SUPER_ADMIN change roles, enforcing D-32 and refusing self-changes', 
     expect(DB::table('audit_logs')->where('action', 'user.roles_changed')->count())->toBe(1);
 });
 
-it('allows removing a SUPER_ADMIN while another remains', function () {
+it('neither grants nor removes SUPER_ADMIN in one step: both need a second SUPER_ADMIN (sec-financegrant H-1)', function () {
     [, $headers] = admin_session(Role::SuperAdmin);
     $other = account(Role::SuperAdmin);
+    $puppet = patient_account();
 
-    $this->putJson("/api/v1/admin/users/{$other->id}/roles", ['roles' => [], 'reason' => 'Leaving the team'], $headers)->assertOk()->assertJsonPath('data.roles', []);
+    $this->putJson("/api/v1/admin/users/{$puppet->id}/roles", ['roles' => ['PATIENT', 'SUPER_ADMIN'], 'reason' => 'Make a second admin'], $headers)
+        ->assertStatus(422)->assertJsonPath('code', 'VALIDATION_FAILED')->assertJsonValidationErrorFor('roles');
+    $this->putJson("/api/v1/admin/users/{$other->id}/roles", ['roles' => [], 'reason' => 'Leaving the team'], $headers)
+        ->assertStatus(422)->assertJsonValidationErrorFor('roles');
+
+    expect($puppet->refresh()->getRoleNames()->all())->toBe(['PATIENT'])
+        ->and($other->refresh()->getRoleNames()->all())->toBe(['SUPER_ADMIN'])
+        ->and(DB::table('audit_logs')->whereIn('action', ['rbac.role_revoked', 'user.roles_changed'])->whereIn('subject_id', [$puppet->id, $other->id])->count())->toBe(0);
+    // Other roles on a SUPER_ADMIN still change in one step while SUPER_ADMIN stays.
+    $this->putJson("/api/v1/admin/users/{$other->id}/roles", ['roles' => ['SUPER_ADMIN', 'PATIENT'], 'reason' => 'Also a patient'], $headers)->assertOk();
 });

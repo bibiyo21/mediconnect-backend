@@ -29,17 +29,29 @@ enum Role: string
     }
 
     /**
-     * Roles that one SUPER_ADMIN cannot grant alone: a second SUPER_ADMIN must approve (HAG-87, sec-p6 M-1). Revoking stays single-step.
-     * Keep this in step with the `role` CHECK of role_grant_requests.
+     * Roles that one SUPER_ADMIN cannot grant alone: a second SUPER_ADMIN must approve (HAG-87, sec-p6 M-1). SUPER_ADMIN is gated too, or one
+     * SUPER_ADMIN could mint a second account to approve its own requests (sec-financegrant H-1); the first two are bootstrapped from the shell
+     * (`rbac:bootstrap-super-admin`). Keep this in step with the CHECK of role_grant_requests.
      */
     public function needsSecondApproval(): bool
     {
-        return $this === self::FinanceOfficer;
+        return $this === self::FinanceOfficer || $this === self::SuperAdmin;
+    }
+
+    /**
+     * Roles that one SUPER_ADMIN cannot remove alone (sec-financegrant H-1: removing the honest SUPER_ADMINs would silence the approval
+     * notices). Revoking FINANCE_OFFICER stays one step: taking money access away is always safe.
+     */
+    public function needsSecondApprovalToRevoke(): bool
+    {
+        return $this === self::SuperAdmin;
     }
 
     /**
      * Roles that may not be held together with this one (D-32: the grant
-     * reviewer cannot also be a grant requester).
+     * reviewer cannot also be a grant requester; sec-financegrant M-2: a
+     * SUPER_ADMIN does not move payout money, so it never holds FINANCE_OFFICER).
+     * Keep in step with the model_has_roles_combination_guard trigger.
      *
      * @return list<self>
      */
@@ -47,7 +59,9 @@ enum Role: string
     {
         return match ($this) {
             self::Admin => [self::SuperAdmin, self::MedicalAdmin],
-            self::SuperAdmin, self::MedicalAdmin => [self::Admin],
+            self::SuperAdmin => [self::Admin, self::FinanceOfficer],
+            self::MedicalAdmin => [self::Admin],
+            self::FinanceOfficer => [self::SuperAdmin],
             default => [],
         };
     }

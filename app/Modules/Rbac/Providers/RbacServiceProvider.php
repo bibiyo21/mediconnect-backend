@@ -2,6 +2,7 @@
 
 namespace App\Modules\Rbac\Providers;
 
+use App\Modules\Rbac\Console\BootstrapSuperAdmin;
 use App\Modules\Rbac\Console\ExpireRoleGrantRequests;
 use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
@@ -36,7 +37,7 @@ final class RbacServiceProvider extends ServiceProvider
         RateLimiter::for('role-grant-read', fn (Request $request) => Limit::perMinute((int) config('rbac.grant_requests.limits.read_per_minute'))->by('role-grant-read:'.$who($request)));
 
         if ($this->app->runningInConsole()) {
-            $this->commands([ExpireRoleGrantRequests::class]);
+            $this->commands([ExpireRoleGrantRequests::class, BootstrapSuperAdmin::class]);
         }
 
         Route::middleware('api')->prefix('api/v1')->group(__DIR__.'/../Routes/api.php');

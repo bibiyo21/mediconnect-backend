@@ -16,9 +16,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * Two-person grant of FINANCE_OFFICER (HAG-87). One SUPER_ADMIN asks, a different SUPER_ADMIN approves within 72 hours, and only then does the
- * account get the role. Every call needs an active SUPER_ADMIN; each change also needs a fresh MFA step-up and an `Idempotency-Key`.
- * Revoking FINANCE_OFFICER is not here: it stays one step in `PUT /admin/users/{id}/roles`.
+ * Two-person change of FINANCE_OFFICER and SUPER_ADMIN (HAG-87, sec-financegrant H-1). One SUPER_ADMIN asks, a different SUPER_ADMIN approves
+ * within 72 hours, and only then does the account get (or, for SUPER_ADMIN with action REVOKE, lose) the role. Every call needs an active
+ * SUPER_ADMIN; each change also needs a fresh MFA step-up and an `Idempotency-Key`. Revoking FINANCE_OFFICER is not here: it stays one step in
+ * `PUT /admin/users/{id}/roles`. One account never holds both SUPER_ADMIN and FINANCE_OFFICER.
  */
 final class RoleGrantRequestsController
 {
@@ -41,29 +42,30 @@ final class RoleGrantRequestsController
     }
 
     /**
-     * Ask for a role to be granted.
+     * Ask for a role to be granted or (SUPER_ADMIN only) removed.
      *
-     * Creates a PENDING request that expires after 72 hours. The role is not granted. Every other SUPER_ADMIN gets a generic notice. You cannot
-     * ask for your own account; a second open request for the same account and role is refused with 409 `request_already_pending`.
+     * Creates a PENDING request that expires after 72 hours. Nothing changes yet. Every other active SUPER_ADMIN gets a generic notice. You cannot
+     * ask for your own account; a second open request for the same account and role is refused with 409 `request_already_pending`. A grant that
+     * would give one account SUPER_ADMIN and FINANCE_OFFICER (or ADMIN with SUPER_ADMIN) is refused with 422.
      */
     public function store(CreateRoleGrantRequest $request): JsonResponse
     {
-        $created = $this->requests->request($this->user($request), (string) $request->validated('user_id'), Role::from((string) $request->validated('role')), (string) $request->validated('reason'));
+        $created = $this->requests->request($this->user($request), (string) $request->validated('user_id'), Role::from((string) $request->validated('role')), (string) $request->validated('reason'), (string) ($request->validated('action') ?? RoleGrantRequests::GRANT));
 
         return ApiResponse::success(new RoleGrantRequestResource($this->reader->find($created->id)), message: 'The request was made. A different SUPER_ADMIN must approve it within 72 hours.', status: 201);
     }
 
     /**
-     * Approve a request and grant the role.
+     * Approve a request: the role is granted (or removed) now.
      *
      * Must be a different SUPER_ADMIN from the requester (and not the grantee): otherwise 403. An expired request answers 409 `request_expired`.
-     * The grantee gets a generic notice.
+     * The grantee and every active SUPER_ADMIN get a generic notice.
      */
     public function approve(ApproveRoleGrantRequest $request, string $id): JsonResponse
     {
         $this->requests->approve($id, $this->user($request), $request->validated('reason'));
 
-        return ApiResponse::success(new RoleGrantRequestResource($this->reader->find($id)), message: 'The role was granted.');
+        return ApiResponse::success(new RoleGrantRequestResource($this->reader->find($id)), message: 'The request was approved and the role was changed.');
     }
 
     /** Reject a request, with a reason. A different SUPER_ADMIN from the requester; the requester cancels instead. */

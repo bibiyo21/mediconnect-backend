@@ -30,7 +30,7 @@ function account(Role ...$roles): User
 {
     $user = User::factory()->create(['password' => TEST_PASSWORD]);
     foreach ($roles as $role) {
-        app(RoleAssignment::class)->assign($user, $role);
+        app(RoleAssignment::class)->assignApproved($user, $role); // test set-up: gated roles (SUPER_ADMIN, FINANCE_OFFICER) without the two-person flow
     }
 
     return $user->refresh();
