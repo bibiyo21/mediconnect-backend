@@ -9,16 +9,31 @@ use Illuminate\Support\Str;
 
 /**
  * Double-entry postings of captured and returned money. Rows are append-only; PostgreSQL refuses an unbalanced posting at commit and a
- * second capture of a payment. Commission and gateway fees are posted separately later.
+ * second capture of a payment. The platform's commission moves out of the doctor's payable in its own posting (and back, in proportion,
+ * when money is refunded). Gateway fees are posted separately later.
  */
 final class PaymentLedger
 {
+    public function __construct(private readonly CommissionRules $commissions) {}
+
     /** Usable money is owed to the doctor (before commission); money that cannot be used is owed back to the patient. */
     public function capture(Payment $payment, ?string $doctorProfileId): void
     {
         $this->post('PAYMENT_CAPTURE', $payment->id, null, $payment->amount, $payment->currency, (string) $payment->provider_payment_id, [
             ['GATEWAY_CLEARING', 'D', null, null],
             $doctorProfileId !== null ? ['DOCTOR_PAYABLE', 'C', 'DOCTOR', $doctorProfileId] : ['REFUND_PAYABLE', 'C', null, null],
+        ]);
+    }
+
+    /** The platform's share of a capture, moved out of the doctor's payable. Nothing is posted for a zero commission (the snapshot still records the rule). */
+    public function commission(Payment $payment, string $doctorProfileId, int $commission): void
+    {
+        if ($commission <= 0) {
+            return;
+        }
+        $this->post('COMMISSION', $payment->id, null, $commission, $payment->currency, (string) $payment->provider_payment_id, [
+            ['DOCTOR_PAYABLE', 'D', 'DOCTOR', $doctorProfileId],
+            ['PLATFORM_COMMISSION', 'C', 'PLATFORM', null],
         ]);
     }
 
@@ -31,10 +46,25 @@ final class PaymentLedger
         if ($doctor === null) {
             return;
         }
+        $this->reverseCommission($refund, $providerRefundId, (string) $doctor);
         $this->post('ADJUSTMENT', $refund->payment_id, $refund->id, $refund->amount, $refund->currency, $providerRefundId, [
             ['DOCTOR_PAYABLE', 'D', 'DOCTOR', (string) $doctor],
             ['REFUND_PAYABLE', 'C', null, null],
         ]);
+    }
+
+    /** The refunded share of the commission goes back to the doctor's payable first, so the release that follows takes the whole refund from one place. */
+    private function reverseCommission(Refund $refund, string $providerRefundId, string $doctor): void
+    {
+        $amount = $this->commissions->reversalFor($refund->payment_id, $refund->id, $refund->amount);
+        if ($amount <= 0) {
+            return;
+        }
+        $original = DB::table('payment_transactions')->where('payment_id', $refund->payment_id)->where('transaction_type', 'COMMISSION')->value('id');
+        $this->post('REVERSAL', $refund->payment_id, $refund->id, $amount, $refund->currency, $providerRefundId, [
+            ['PLATFORM_COMMISSION', 'D', 'PLATFORM', null],
+            ['DOCTOR_PAYABLE', 'C', 'DOCTOR', $doctor],
+        ], $original === null ? null : (string) $original);
     }
 
     public function refund(Refund $refund, string $providerRefundId): void
@@ -46,13 +76,13 @@ final class PaymentLedger
     }
 
     /** @param list<array{0: string, 1: string, 2: string|null, 3: string|null}> $lines account, direction, owner type, owner id */
-    private function post(string $type, string $paymentId, ?string $refundId, int $amount, string $currency, string $reference, array $lines): void
+    private function post(string $type, string $paymentId, ?string $refundId, int $amount, string $currency, string $reference, array $lines, ?string $reverses = null): void
     {
         $id = (string) Str::uuid7();
         $at = now();
         DB::table('payment_transactions')->insert([
             'id' => $id, 'transaction_type' => $type, 'payment_id' => $paymentId, 'refund_id' => $refundId,
-            'amount' => $amount, 'currency' => $currency, 'provider_reference' => $reference, 'occurred_at' => $at,
+            'reverses_transaction_id' => $reverses, 'amount' => $amount, 'currency' => $currency, 'provider_reference' => $reference, 'occurred_at' => $at,
         ]);
         DB::table('financial_ledger')->insert(array_map(fn (array $line) => [
             'payment_transaction_id' => $id, 'account_type' => $line[0], 'direction' => $line[1], 'account_owner_type' => $line[2],

@@ -1,6 +1,9 @@
 <?php
 
 use App\Modules\Appointments\Contracts\CancellationRefunds;
+use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Appointments\DTOs\PayableAppointment;
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Patients\Models\Dependent;
 use App\Modules\Patients\Models\PatientProfile;
@@ -18,7 +21,10 @@ use App\Modules\Payments\Gateways\FakePaymentGateway;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
 use App\Modules\Payments\Jobs\ProcessRefund;
 use App\Modules\Payments\Jobs\ReconcilePayments;
+use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
+use App\Modules\Payments\Services\CommissionRules;
+use App\Modules\Payments\Services\PaymentLedger;
 use App\Modules\Payments\Services\PaymentSettlement;
 use App\Modules\Payments\Services\SystemRefunds;
 use App\Modules\Rbac\Enums\Role;
@@ -31,6 +37,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 
@@ -1237,3 +1244,272 @@ it('previews only the money a cancel would ask for', function (string $case, ?st
     'amount mismatch' => ['amount mismatch', null, null],
     'amount mismatch, confirmed by hand' => ['amount mismatch, confirmed by hand', 'FULL', null],
 ]);
+
+/*
+ * Commission (D-21, owner 2026-12-09): rules are seeded only, start at 0%, the platform bears the gateway fee. The rule used is
+ * snapshotted on the payment at capture; a refund returns the commission in proportion to the refunded share.
+ */
+
+/** Ends the seeded PLATFORM rule on the day before the test clock and starts a new one, as a rate change would. */
+function set_platform_rate(?int $basisPoints, ?int $fixed = null): void
+{
+    DB::table('platform_commissions')->where('scope_type', 'PLATFORM')->whereNull('effective_until')->update(['effective_until' => '2027-03-02 00:00:00+00']);
+    DB::table('platform_commissions')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'PLATFORM', 'rate_basis_points' => $basisPoints, 'fixed_amount' => $fixed,
+        'gateway_fee_bearer' => 'PLATFORM', 'effective_from' => '2027-03-02 00:00:00+00']);
+}
+
+/** @return array<string, int> net credit (credit minus debit) per account, and the grand total of debits minus credits */
+function ledger_balances(): array
+{
+    $rows = DB::table('financial_ledger')->selectRaw("account_type, SUM(CASE WHEN direction = 'C' THEN amount ELSE -amount END)::bigint AS net")->groupBy('account_type')->orderBy('account_type')->pluck('net', 'account_type')->all();
+    $rows = array_map('intval', $rows);
+    ksort($rows);
+    $rows['TOTAL'] = array_sum($rows);
+
+    return $rows;
+}
+
+function approve_and_send(string $refundId): void
+{
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    decide($staff, $refundId)->assertOk();
+    app(SystemRefunds::class)->send($refundId);
+    app(ReconcilePayments::class)->handle();
+}
+
+function provider_percent_rule(PayableAppointment $of, string $scope, int $bps, ?string $from = null, ?string $until = null, string $currency = 'PHP'): string
+{
+    $id = (string) Str::uuid7();
+    DB::table('platform_commissions')->insert(['id' => $id, 'scope_type' => $scope, 'scope_id' => match ($scope) {
+        'SERVICE' => $of->doctorServiceId, 'DOCTOR' => $of->doctorProfileId, 'CLINIC' => $of->clinicId, default => null
+    },
+        'rate_basis_points' => $bps, 'currency' => $currency, 'gateway_fee_bearer' => 'PLATFORM', 'effective_from' => $from ?? '2000-01-01 00:00:00+00', 'effective_until' => $until]);
+
+    return $id;
+}
+
+it('seeds one PLATFORM rule at 0 basis points with the platform bearing the gateway fee, and posts no commission at 0%', function () {
+    $rule = DB::table('platform_commissions')->sole();
+    expect($rule)->scope_type->toBe('PLATFORM')->scope_id->toBeNull()->rate_basis_points->toBe(0)->gateway_fee_bearer->toBe('PLATFORM');
+
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $payment = pay($this->headers, $booking['appointment'])->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid, 'evt_zero')->assertOk();
+
+    expect(DB::table('payment_commission_snapshots')->where('payment_id', $payment)->first())
+        ->platform_commission_id->toBe($rule->id)->scope_type->toBe('PLATFORM')->rate_basis_points->toBe(0)->gateway_fee_bearer->toBe('PLATFORM')
+        ->captured_amount->toBe(65000)->commission_amount->toBe(0)
+        ->and(ledger_lines())->toBe(['PAYMENT_CAPTURE GATEWAY_CLEARING D 65000', 'PAYMENT_CAPTURE DOCTOR_PAYABLE C 65000'])
+        ->and(DB::table('payment_transactions')->whereIn('transaction_type', ['COMMISSION', 'REVERSAL'])->count())->toBe(0);
+});
+
+it('chooses the most specific rule in force: service, then doctor, then clinic, then platform', function () {
+    $of = new PayableAppointment((string) Str::uuid7(), (string) Str::uuid7(), AppointmentStatus::PendingPayment, 65000, 'PHP', null, (string) Str::uuid7(), (string) Str::uuid7());
+    $rules = app(CommissionRules::class);
+    $at = CarbonImmutable::now();
+    $bps = fn (?PayableAppointment $x = null) => $rules->resolve($x ?? $of, 'PHP', $at)?->rate_basis_points;
+    $online = new PayableAppointment($of->id, $of->doctorProfileId, $of->status, 65000, 'PHP', null, null, $of->doctorServiceId);
+
+    expect($bps())->toBe(0); // only the seeded platform rule
+    provider_percent_rule($of, 'CLINIC', 1000);
+    expect($bps())->toBe(1000)->and($bps($online))->toBe(0); // an online booking has no clinic
+    provider_percent_rule($of, 'DOCTOR', 500);
+    expect($bps())->toBe(500)->and($bps($online))->toBe(500);
+    provider_percent_rule($of, 'SERVICE', 200);
+    expect($bps())->toBe(200)->and($bps($online))->toBe(200);
+    $other = new PayableAppointment($of->id, (string) Str::uuid7(), $of->status, 65000, 'PHP', null, (string) Str::uuid7(), (string) Str::uuid7());
+    expect($bps($other))->toBe(0)->and($rules->resolve($of, 'USD', $at))->toBeNull();
+});
+
+it('applies a rule only inside its dates, and the later rule of a scope once the earlier one ends', function () {
+    $of = new PayableAppointment((string) Str::uuid7(), (string) Str::uuid7(), AppointmentStatus::PendingPayment, 65000, 'PHP', null, null, null);
+    provider_percent_rule($of, 'DOCTOR', 700, '2027-03-01 00:00:00+00', '2027-04-01 00:00:00+00');
+    provider_percent_rule($of, 'DOCTOR', 900, '2027-04-01 00:00:00+00');
+    provider_percent_rule($of, 'DOCTOR', 100, '1999-01-01 00:00:00+00', '2000-01-01 00:00:00+00');
+    $rules = app(CommissionRules::class);
+    $rate = fn (string $at) => $rules->resolve($of, 'PHP', CarbonImmutable::parse($at))?->rate_basis_points;
+
+    expect($rate('2027-02-28 23:59:59+00'))->toBe(0)->and($rate('2027-03-01 00:00:00+00'))->toBe(700)->and($rate('2027-03-31 23:59:59+00'))->toBe(700)
+        ->and($rate('2027-04-01 00:00:00+00'))->toBe(900)->and($rate('1999-06-01 00:00:00+00'))->toBe(100);
+});
+
+it('refuses overlapping rules of one scope, out-of-range rates, changed terms and deleted rules', function () {
+    $of = new PayableAppointment((string) Str::uuid7(), (string) Str::uuid7(), AppointmentStatus::PendingPayment, 65000, 'PHP', null, null, null);
+    $id = provider_percent_rule($of, 'DOCTOR', 700, '2027-03-01 00:00:00+00', '2027-04-01 00:00:00+00');
+    $refused = function (callable $do): string {
+        try {
+            DB::transaction($do);
+        } catch (QueryException $e) {
+            return (string) $e->getCode();
+        }
+
+        return 'none';
+    };
+
+    expect($refused(fn () => provider_percent_rule($of, 'DOCTOR', 800, '2027-03-15 00:00:00+00')))->toBe('23P01')
+        ->and($refused(fn () => provider_percent_rule($of, 'CLINIC', 10001)))->toBe('23514')
+        ->and($refused(fn () => DB::table('platform_commissions')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC', 'scope_id' => null, 'rate_basis_points' => 1, 'gateway_fee_bearer' => 'PLATFORM', 'effective_from' => '2000-01-01 00:00:00+00'])))->toBe('23514')
+        ->and($refused(fn () => DB::table('platform_commissions')->where('id', $id)->update(['rate_basis_points' => 0])))->not->toBe('none')
+        ->and($refused(fn () => DB::table('platform_commissions')->where('id', $id)->delete()))->not->toBe('none')
+        ->and($refused(fn () => DB::table('platform_commissions')->where('id', $id)->update(['effective_until' => '2027-03-20 00:00:00+00'])))->toBe('none');
+});
+
+it('posts commission at capture and returns it in proportion on a partial refund, with a balanced ledger at every step', function () {
+    set_platform_rate(333); // 65000 × 3.33% = 2164.5, kept at 2164
+    $case = paid_with_percent($this->headers, $this->slots[0], 33);
+    expect(ledger_lines())->toBe([
+        'PAYMENT_CAPTURE GATEWAY_CLEARING D 65000', 'PAYMENT_CAPTURE DOCTOR_PAYABLE C 65000',
+        'COMMISSION DOCTOR_PAYABLE D 2164', 'COMMISSION PLATFORM_COMMISSION C 2164',
+    ])->and(ledger_balances())->toBe(['DOCTOR_PAYABLE' => 62836, 'GATEWAY_CLEARING' => -65000, 'PLATFORM_COMMISSION' => 2164, 'TOTAL' => 0]);
+
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk();
+    $refund = DB::table('refunds')->sole();
+    approve_and_send($refund->id);
+
+    // 33% of 65000 = 21450 refunded. Commission returned = floor(2164 × 21450 / 65000) = 714; the platform keeps 1450.
+    expect(refund_row($refund->id)->status)->toBe('SUCCEEDED')->and($refund->amount)->toBe(21450)
+        ->and(array_slice(ledger_lines(), 4))->toBe([
+            'REVERSAL PLATFORM_COMMISSION D 714', 'REVERSAL DOCTOR_PAYABLE C 714',
+            'ADJUSTMENT DOCTOR_PAYABLE D 21450', 'ADJUSTMENT REFUND_PAYABLE C 21450',
+            'REFUND REFUND_PAYABLE D 21450', 'REFUND GATEWAY_CLEARING C 21450',
+        ])
+        // Gateway holds 43550 for us: the platform's 1450 and the doctor's 42100. No money created or lost.
+        ->and(ledger_balances())->toBe(['DOCTOR_PAYABLE' => 42100, 'GATEWAY_CLEARING' => -43550, 'PLATFORM_COMMISSION' => 1450, 'REFUND_PAYABLE' => 0, 'TOTAL' => 0])
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->value('reverses_transaction_id'))
+        ->toBe(DB::table('payment_transactions')->where('transaction_type', 'COMMISSION')->value('id'));
+});
+
+it('returns all of the commission on a full refund and leaves nothing with the platform or the doctor', function () {
+    set_platform_rate(1000, 25); // 6500 + 25 fixed = 6525
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    approve_and_send($case['refund']);
+
+    expect(DB::table('payment_commission_snapshots')->where('payment_id', $case['payment'])->value('commission_amount'))->toBe(6525)
+        ->and(array_slice(ledger_lines(), 4, 2))->toBe(['REVERSAL PLATFORM_COMMISSION D 6525', 'REVERSAL DOCTOR_PAYABLE C 6525'])
+        ->and(ledger_balances())->toBe(['DOCTOR_PAYABLE' => 0, 'GATEWAY_CLEARING' => 0, 'PLATFORM_COMMISSION' => 0, 'REFUND_PAYABLE' => 0, 'TOTAL' => 0]);
+});
+
+it('keeps the rule of the capture when rules change later, and refuses to change a snapshot', function () {
+    set_platform_rate(1000);
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    // The rate is raised to 50% after the capture; the refund still uses the 10% that was applied.
+    DB::table('platform_commissions')->whereNull('effective_until')->where('rate_basis_points', 1000)->update(['effective_until' => '2027-03-03 00:00:01+00']);
+    DB::table('platform_commissions')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'PLATFORM', 'rate_basis_points' => 5000, 'gateway_fee_bearer' => 'DOCTOR', 'effective_from' => '2027-03-03 00:00:01+00']);
+    $snapshot = fn () => DB::table('payment_commission_snapshots')->where('payment_id', $case['payment'])->first();
+    $before = $snapshot();
+
+    approve_and_send($case['refund']);
+
+    expect($snapshot())->toEqual($before)->and($before)->rate_basis_points->toBe(1000)->commission_amount->toBe(6500)->gateway_fee_bearer->toBe('PLATFORM')
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->value('amount'))->toBe(6500)
+        ->and(ledger_balances())->toBe(['DOCTOR_PAYABLE' => 0, 'GATEWAY_CLEARING' => 0, 'PLATFORM_COMMISSION' => 0, 'REFUND_PAYABLE' => 0, 'TOTAL' => 0]);
+    foreach ([fn () => DB::table('payment_commission_snapshots')->update(['commission_amount' => 0]), fn () => DB::table('payment_commission_snapshots')->delete()] as $change) {
+        expect(fn () => DB::transaction($change))->toThrow(QueryException::class);
+    }
+});
+
+it('posts commission and its reversal once, however often they are asked for', function () {
+    set_platform_rate(500);
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    $payment = Payment::query()->findOrFail($case['payment']);
+    $appointment = app(PayableAppointments::class)->find($case['appointment']);
+    gateway_says($case['payment'], PaymentStatus::Paid, 'evt_again')->assertOk(); // a second delivery of the same capture
+    approve_and_send($case['refund']);
+
+    $rules = app(CommissionRules::class);
+    expect($rules->snapshot($payment, $appointment))->toBe(3250)->and($rules->snapshot($payment, $appointment))->toBe(3250)
+        ->and(DB::table('payment_commission_snapshots')->where('payment_id', $case['payment'])->count())->toBe(1)
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'COMMISSION')->count())->toBe(1)
+        ->and($rules->reversalFor($case['payment'], $case['refund'], 65000))->toBe(0) // already returned for this refund
+        ->and(fn () => DB::transaction(fn () => app(PaymentLedger::class)->commission($payment, $appointment->doctorProfileId, 3250)))->toThrow(QueryException::class)
+        ->and(fn () => DB::transaction(fn () => app(PaymentLedger::class)->releaseDoctorShare(Refund::query()->findOrFail($case['refund']), 'again')))->toThrow(QueryException::class);
+    expect(DB::table('payment_transactions')->whereIn('transaction_type', ['COMMISSION', 'REVERSAL'])->count())->toBe(2)
+        ->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+it('owes no commission on money that goes straight back to the payer', function () {
+    set_platform_rate(1000);
+    $case = cancelled_with_open_payment($this->headers, $this->slots[0]);
+    gateway_says($case['payment'], PaymentStatus::Paid, 'evt_cancelled')->assertOk();
+    app(ReconcilePayments::class)->handle();
+
+    expect(DB::table('payment_commission_snapshots')->count())->toBe(0)
+        ->and(ledger_lines())->toBe(['PAYMENT_CAPTURE GATEWAY_CLEARING D 65000', 'PAYMENT_CAPTURE REFUND_PAYABLE C 65000', 'REFUND REFUND_PAYABLE D 65000', 'REFUND GATEWAY_CLEARING C 65000']);
+});
+
+it('returns commission by the same rule across many refunds of one payment: never more than taken, all of it once everything is refunded', function () {
+    mt_srand(81);
+    for ($i = 0; $i < 300; $i++) {
+        $captured = mt_rand(1, 5_000_000);
+        $commission = mt_rand(0, $captured);
+        $cuts = [0, $captured];
+        for ($n = mt_rand(0, 4); $n > 0; $n--) {
+            $cuts[] = mt_rand(0, $captured);
+        }
+        sort($cuts);
+        $before = 0;
+        $returned = 0;
+        for ($k = 1; $k < count($cuts); $k++) {
+            $refund = $cuts[$k] - $cuts[$k - 1];
+            if ($refund === 0) {
+                continue;
+            }
+            $part = CommissionRules::reversal($commission, $captured, $before, $refund, $returned);
+            expect($part)->toBeGreaterThanOrEqual(0)->and($part)->toBeLessThanOrEqual($refund);
+            $before += $refund;
+            $returned += $part;
+            expect($returned)->toBeLessThanOrEqual($commission);
+        }
+        expect($before)->toBe($captured)->and($returned)->toBe($commission);
+    }
+    // No overflow on large amounts (centavos near the 64-bit limit divided in parts).
+    expect(CommissionRules::share(9_000_000_000_000_000_000, 5000, 10000))->toBe(4_500_000_000_000_000_000);
+    // The reversal's own product (commission × refunded) passes 64 bits from about 30 million PHP: it must not overflow.
+    expect(CommissionRules::share(4_000_000_000, 4_000_000_000, 5_000_000_000))->toBe(3_200_000_000)
+        ->and(CommissionRules::reversal(4_000_000_000, 5_000_000_000, 0, 5_000_000_000, 0))->toBe(4_000_000_000)
+        ->and(CommissionRules::share(PHP_INT_MAX, PHP_INT_MAX - 1, PHP_INT_MAX))->toBe(PHP_INT_MAX - 1);
+});
+
+it('counts only cancellation refunds and reversals of the commission posting when returning commission', function () {
+    set_platform_rate(1000); // 6500 on 65000
+    $case = paid_then_cancelled($this->headers, $this->slots[0]);
+    $payment = Payment::query()->findOrFail($case['payment']);
+    $commissionTx = DB::table('payment_transactions')->where('payment_id', $payment->id)->where('transaction_type', 'COMMISSION')->value('id');
+    $captureTx = DB::table('payment_transactions')->where('payment_id', $payment->id)->where('transaction_type', 'PAYMENT_CAPTURE')->value('id');
+    $now = now();
+    // An earlier ADMIN refund of half the payment never released the doctor's share, so it must not count towards the commission returned.
+    DB::table('refunds')->insert(['id' => (string) Str::uuid7(), 'payment_id' => $payment->id, 'amount' => 32500, 'currency' => 'PHP', 'reason_code' => 'ADMIN', 'status' => 'SUCCEEDED',
+        'approved_by' => DB::table('users')->value('id'), 'approved_at' => $now, 'created_at' => $now, 'updated_at' => $now]);
+    // A reversal of some other posting of the payment is not a return of commission.
+    DB::table('payment_transactions')->insert(['id' => (string) Str::uuid7(), 'transaction_type' => 'REVERSAL', 'payment_id' => $payment->id, 'amount' => 100, 'currency' => 'PHP',
+        'occurred_at' => $now, 'reverses_transaction_id' => $captureTx]);
+
+    expect($commissionTx)->not->toBeNull()
+        ->and(app(CommissionRules::class)->reversalFor($payment->id, $case['refund'], 32500))->toBe(3250);
+});
+
+it('prices a fixed-amount-only rule at the fixed amount, and charges nothing when no rule is in force', function () {
+    set_platform_rate(null, 1200);
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $payment = pay($this->headers, $booking['appointment'])->json('data.id');
+    gateway_says($payment, PaymentStatus::Paid, 'evt_fixed')->assertOk();
+    expect(DB::table('payment_commission_snapshots')->where('payment_id', $payment)->first())
+        ->rate_basis_points->toBeNull()->fixed_amount->toBe(1200)->commission_amount->toBe(1200)->gateway_fee_bearer->toBe('PLATFORM')
+        ->and(ledger_lines())->toContain('COMMISSION PLATFORM_COMMISSION C 1200');
+
+    DB::table('platform_commissions')->whereNull('effective_until')->update(['effective_until' => '2027-03-02 00:00:01+00']);
+    $second = pay_booking($this->headers, $this->slots[1]);
+    $other = pay($this->headers, $second['appointment'])->json('data.id');
+    gateway_says($other, PaymentStatus::Paid, 'evt_norule')->assertOk();
+    expect(DB::table('payment_commission_snapshots')->where('payment_id', $other)->first())
+        ->platform_commission_id->toBeNull()->scope_type->toBeNull()->commission_amount->toBe(0)->gateway_fee_bearer->toBe('PLATFORM');
+});
+
+it('refuses to roll the commission tables back once a commission has been posted', function () {
+    set_platform_rate(1000);
+    paid_with_percent($this->headers, $this->slots[0], 10);
+    $migration = require base_path('database/migrations/2026_12_12_003800_create_platform_commissions.php');
+
+    expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'COMMISSION postings exist')
+        ->and(Schema::hasTable('payment_commission_snapshots'))->toBeTrue();
+});

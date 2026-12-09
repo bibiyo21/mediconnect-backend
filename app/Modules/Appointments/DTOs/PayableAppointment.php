@@ -15,5 +15,8 @@ final readonly class PayableAppointment
         public int $feeAmount,
         public string $currency,
         public ?CarbonImmutable $holdExpiresAt,
+        /** The clinic of an in-person booking (null online) and the doctor's service: the scopes a commission rule can name. */
+        public ?string $clinicId = null,
+        public ?string $doctorServiceId = null,
     ) {}
 }

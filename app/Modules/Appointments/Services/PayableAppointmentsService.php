@@ -14,6 +14,7 @@ use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Models\AppointmentStatusHistory;
 use App\Modules\Clinics\Contracts\ClinicAccess;
+use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
@@ -148,7 +149,9 @@ final class PayableAppointmentsService implements PayableAppointments
     private function payable(Appointment $appointment, ?AppointmentSlotReservation $hold): PayableAppointment
     {
         return new PayableAppointment($appointment->id, $appointment->doctor_profile_id, AppointmentStatus::from($appointment->status),
-            $appointment->fee_amount, $appointment->currency, $hold?->getAttribute('expires_at'));
+            $appointment->fee_amount, $appointment->currency, $hold?->getAttribute('expires_at'),
+            $appointment->clinic_location_id === null ? null : ClinicLocation::query()->whereKey($appointment->clinic_location_id)->value('clinic_id'),
+            $appointment->getAttribute('doctor_service_id'));
     }
 
     private function lockHold(string $appointmentId): ?AppointmentSlotReservation

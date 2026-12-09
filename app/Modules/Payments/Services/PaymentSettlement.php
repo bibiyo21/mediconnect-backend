@@ -31,6 +31,7 @@ final class PaymentSettlement
         private readonly PaymentGatewayInterface $gateway,
         private readonly PayableAppointments $appointments,
         private readonly PaymentLedger $ledger,
+        private readonly CommissionRules $commissions,
         private readonly PaymentNotices $notices,
         private readonly RecordsAudit $audit,
     ) {}
@@ -121,6 +122,10 @@ final class PaymentSettlement
         $from = $payment->status;
         $payment->forceFill(['status' => PaymentStatus::Paid, 'paid_at' => CarbonImmutable::now(), 'confirmed_via' => $via->value, 'failure_code' => null, 'version' => $payment->version + 1])->save();
         $this->ledger->capture($payment, $outcome === PaidOutcome::Confirmed ? $appointment->doctorProfileId : null);
+        if ($outcome === PaidOutcome::Confirmed) {
+            // Only usable money earns commission; money that is going straight back to the payer owes none.
+            $this->ledger->commission($payment, $appointment->doctorProfileId, $this->commissions->snapshot($payment, $appointment));
+        }
         $this->audit->record('payments.captured', 'payment', $payment->id,
             ['from' => $from->value, 'via' => $via->value, 'amount' => $payment->amount, 'currency' => $payment->currency, 'outcome' => $outcome->value], system: true);
 
