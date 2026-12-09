@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -45,6 +45,18 @@ final class AppointmentDetailResource extends AppointmentResource
              * @var array{id: string, proposed_by: 'DOCTOR'|'CLINIC', starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null
              */
             'reschedule_proposal' => $this->resource['reschedule_proposal'],
+            /**
+             * Single read (GET) only, absent on write answers. What cancelling now would give the patient or guardian; null for everyone
+             * else and when `cancel` is not in `allowed_actions`. `refund_eligibility` is the policy entitlement (this patient preview is only
+             * FULL or NONE), null when there is nothing to refund (free or unpaid). Word a refund only from `refund_request_amount`: what the
+             * cancel would ask staff to refund from captured money, null when it would ask for nothing (also possible with FULL); staff still
+             * decide it, no money moves by itself. `free_cancel_until` is when the answer changes: free up to and including the free-cancel
+             * cutoff (past once NONE), or before the start while the appointment is flagged `needs_rescheduling`. Judged at the time of this
+             * read: send `expected_refund_eligibility` with the cancel.
+             *
+             * @var array{refund_eligibility: 'FULL'|'PARTIAL'|'NONE'|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null
+             */
+            'cancellation_preview' => $this->when(array_key_exists('cancellation_preview', $this->resource), fn () => $this->resource['cancellation_preview'] ?? null),
             /** The service mode this booking is for; a move must offer a time of the same mode. */
             'doctor_service_mode_id' => (string) $this->resource['appointment']->getAttribute('doctor_service_mode_id'),
         ];

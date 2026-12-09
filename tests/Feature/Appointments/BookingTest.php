@@ -1276,7 +1276,7 @@ it('flags an open reschedule proposal on the list and the single read, for every
     $viewers = [[$this->headers, ''], [$doctor, '?as=doctor'], [$staff, "?as=clinic&clinic_id={$this->clinicId}"]];
     $assertFlag = function (bool $expected) use ($viewers, $id, $other) {
         foreach ($viewers as [$headers, $list]) {
-            expect(collect(read($headers, $list)->assertOk()->json('data'))->pluck('has_open_reschedule_proposal', 'id')->all())->toBe([$id => $expected, $other => false])
+            expect(collect(read($headers, $list)->assertOk()->json('data'))->pluck('has_open_reschedule_proposal', 'id')->sortKeys()->all())->toBe(collect([$id => $expected, $other => false])->sortKeys()->all())
                 ->and(read($headers, "/{$id}")->assertOk()->json('data.has_open_reschedule_proposal'))->toBe($expected);
         }
     };
@@ -1290,10 +1290,84 @@ it('flags an open reschedule proposal on the list and the single read, for every
     answer($this->headers, $id, $answer['reschedule_proposal']['id'], 'decline')->assertOk()->assertJsonPath('data.has_open_reschedule_proposal', false);
     $assertFlag(false);
 
+    $offer = function (int $slot) use ($staff, $id, $assertFlag): string {
+        $proposal = propose($staff, $id, $this->slots[$slot])->assertCreated()->json('data.reschedule_proposal.id');
+        $assertFlag(true);
+
+        return $proposal;
+    };
+    answer($staff, $id, $offer(4), 'withdraw')->assertOk();
+    $assertFlag(false);
+
+    answer($this->headers, $id, $offer(4), 'accept')->assertOk();
+    $assertFlag(false);
+
     // Expired but not yet marked by the job: no longer open.
-    propose($staff, $id, $this->slots[4])->assertCreated();
+    $offer(5);
     DB::table('appointment_reschedule_proposals')->where('status', 'PENDING')->update(['expires_at' => now()]);
     $assertFlag(false);
+
+    // A cancellation supersedes the open proposal.
+    $offer(6);
+    act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk();
+    $assertFlag(false);
+});
+
+it('shows the flag and the cancellation preview to a guardian, and neither row nor read to unrelated providers', function () {
+    app('auth')->forgetGuards();
+    $childId = $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Lia', 'last_name' => 'Santos', 'date_of_birth' => '2020-01-01', 'sex' => 'FEMALE', 'relationship' => 'CHILD',
+        'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], keyed($this->headers))->assertCreated()->json('data.id');
+    $id = book($this->headers, take_hold($this->headers, $this->slots[0], ['patient_profile_id' => $childId]))->assertCreated()->json('data.id');
+    DB::table('appointment_slot_reservations')->where('appointment_id', $id)->update(['status' => 'CONVERTED']);
+    DB::table('appointments')->where('id', $id)->update(['status' => 'CONFIRMED']);
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId)[1];
+    propose($staff, $id, $this->slots[2])->assertCreated()->assertJsonMissingPath('data.cancellation_preview');
+
+    expect(read($this->headers, '')->assertOk()->json('data.0.has_open_reschedule_proposal'))->toBeTrue();
+    $detail = read($this->headers, "/{$id}")->assertOk()->json('data');
+    // Confirmed with no captured payment: entitled, but there is no money to ask for.
+    expect($detail['has_open_reschedule_proposal'])->toBeTrue()
+        ->and($detail['cancellation_preview'])->toBe(['refund_eligibility' => 'FULL', 'refund_request_amount' => null, 'free_cancel_until' => '2027-03-07T01:00:00Z']);
+
+    app('auth')->forgetGuards();
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/clinics/{$this->clinicId}/locations", ['name' => 'Branch', 'address_line1' => '1 Rizal St', 'city' => 'Pasig', 'postal_code' => '1600', 'phone' => '+63 2 8000 0000'], $manager)->assertCreated();
+    $branch = (string) DB::table('clinic_locations')->where('clinic_id', $this->clinicId)->where('name', 'Branch')->value('id');
+    app('auth')->forgetGuards();
+    $elsewhere = clinic_member($this->clinicId, Role::ClinicStaff, $branch)[1];
+    app('auth')->forgetGuards();
+    $otherDoctor = verified_doctor('7654321', 'ACTIVE')[1];
+
+    expect(read($elsewhere, "?as=clinic&clinic_id={$this->clinicId}")->assertOk()->json('data'))->toBe([])
+        ->and(read($otherDoctor, '?as=doctor')->assertOk()->json('data'))->toBe([]);
+    read($elsewhere, "/{$id}")->assertNotFound();
+    read($otherDoctor, "/{$id}")->assertNotFound();
+
+    Dependent::query()->where('dependent_patient_profile_id', $childId)->update(['authorization_status' => 'REVOKED', 'revoked_at' => now()]);
+    read($this->headers, "/{$id}")->assertNotFound();
+});
+
+it('gives no cancellation preview to providers, on lists, or once the patient may not cancel', function () {
+    $id = paid_booking($this->headers, $this->slots[0]);
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId)[1];
+    app('auth')->forgetGuards();
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    app('auth')->forgetGuards();
+    $doctor = session_for(User::findOrFail($this->doctor->user_id));
+
+    foreach ([$staff, $manager, $doctor] as $provider) {
+        $data = read($provider, "/{$id}")->assertOk()->json('data');
+        expect($data['allowed_actions'])->toContain('cancel')->and($data)->toHaveKey('cancellation_preview', null);
+    }
+    expect(read($this->headers, '')->assertOk()->json('data.0'))->not->toHaveKey('cancellation_preview');
+
+    $free = book($this->headers, take_hold($this->headers, $this->freeSlots[0]))->assertCreated()->json('data.id');
+    expect(read($this->headers, "/{$free}")->json('data.cancellation_preview'))->toBe(['refund_eligibility' => null, 'refund_request_amount' => null, 'free_cancel_until' => null]);
+
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 09:00', 'Asia/Manila')); // the start
+    $patient = session_for($this->patient);
+    expect(read($patient, "/{$id}")->assertOk()->json('data'))->toHaveKey('cancellation_preview', null);
 });
 
 it('reads open proposals once per list page, not per row', function () {
@@ -1327,7 +1401,8 @@ it('gives a clinic staff caller exactly these appointment fields (whitelist)', f
     $nested($row);
 
     $detail = read($staff, "/{$id}")->assertOk()->json('data');
-    expect($keys($detail))->toBe($sorted(...$fields, ...['history', 'allowed_actions', 'reschedule_proposal', 'doctor_service_mode_id']))
+    expect($keys($detail))->toBe($sorted(...$fields, ...['history', 'allowed_actions', 'reschedule_proposal', 'doctor_service_mode_id', 'cancellation_preview']))
+        ->and($detail['cancellation_preview'])->toBeNull()
         ->and($keys($detail['reschedule_proposal']))->toBe($sorted('id', 'proposed_by', 'starts_at', 'ends_at', 'expires_at', 'free_cancel_until_if_accepted'));
     $nested($detail);
 

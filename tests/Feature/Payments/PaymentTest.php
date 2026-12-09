@@ -17,6 +17,7 @@ use App\Modules\Payments\Gateways\FakePaymentGateway;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
 use App\Modules\Payments\Jobs\ProcessRefund;
 use App\Modules\Payments\Jobs\ReconcilePayments;
+use App\Modules\Payments\Models\Refund;
 use App\Modules\Payments\Services\PaymentSettlement;
 use App\Modules\Payments\Services\SystemRefunds;
 use App\Modules\Rbac\Enums\Role;
@@ -710,11 +711,11 @@ function paid_then_cancelled(array $headers, string $slotId, ?array $canceller =
     return ['appointment' => $booking['appointment'], 'payment' => $payment, 'refund' => DB::table('refunds')->where('payment_id', $payment)->value('id')];
 }
 
-function cancel_it(array $headers, string $appointmentId, string $reason = 'OTHER', ?string $key = null): TestResponse
+function cancel_it(array $headers, string $appointmentId, string $reason = 'OTHER', ?string $key = null, array $extra = []): TestResponse
 {
     app('auth')->forgetGuards();
 
-    return test()->postJson("/api/v1/appointments/{$appointmentId}/cancel", ['reason' => $reason], [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+    return test()->postJson("/api/v1/appointments/{$appointmentId}/cancel", ['reason' => $reason, ...$extra], [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
 }
 
 function decide(array $headers, string $refundId, string $decision = 'approve', ?string $key = null): TestResponse
@@ -1109,3 +1110,116 @@ it('opens a refund request for a late patient cancel after the doctor blocked th
 
     expect(DB::table('refunds')->sole())->status->toBe('REQUESTED')->reason_code->toBe('PATIENT_CANCELLATION')->amount->toBe(65000);
 });
+
+it('previews exactly what the patient cancel then records and asks for, writing nothing', function (string $at, bool $flagged, ?string $kept, bool $paid, ?string $eligibility, ?int $amount, ?string $until) {
+    $booking = pay_booking($this->headers, $this->slots[0]); // Monday 09:00; free cancel until Sunday 09:00 Manila
+    if ($paid) {
+        $payment = pay($this->headers, $booking['appointment'])->json('data.id');
+        gateway_says($payment, PaymentStatus::Paid)->assertOk();
+        // The amount must come from the captured payment, not from the booked fee.
+        DB::table('payments')->where('id', $payment)->update(['amount' => 65001]);
+    }
+    DB::table('appointments')->where('id', $booking['appointment'])->update(['needs_rescheduling' => $flagged, 'free_cancel_until' => $kept]);
+    $this->travelTo(CarbonImmutable::parse($at, 'Asia/Manila'));
+    $patient = session_for($this->patient);
+
+    DB::enableQueryLog();
+    $preview = pay_read($patient, "appointments/{$booking['appointment']}")->assertOk()->json('data.cancellation_preview');
+    $writes = collect(DB::getQueryLog())->pluck('query')
+        ->filter(fn (string $sql) => preg_match('/^(insert|update|delete)|for update/i', $sql) === 1 && preg_match('/"(appointment\w*|payment\w*|refunds|financial_ledger|audit_logs)"/', $sql) === 1);
+    DB::disableQueryLog();
+
+    expect($writes->all())->toBe([])->and($preview)->toBe([
+        'refund_eligibility' => $eligibility,
+        'refund_request_amount' => $amount === null ? null : ['amount' => $amount, 'currency' => 'PHP'],
+        'free_cancel_until' => $until,
+    ]);
+
+    cancel_it($patient, $booking['appointment'])->assertOk()->assertJsonPath('data.refund_eligibility', $preview['refund_eligibility']);
+    expect(DB::table('refunds')->value('amount'))->toBe($preview['refund_request_amount']['amount'] ?? null);
+    expect(pay_read($patient, "appointments/{$booking['appointment']}")->json('data.cancellation_preview'))->toBeNull();
+})->with([
+    'before the cutoff' => ['2027-03-05 12:00', false, null, true, 'FULL', 65001, '2027-03-07T01:00:00Z'],
+    'at the cutoff' => ['2027-03-07 09:00', false, null, true, 'FULL', 65001, '2027-03-07T01:00:00Z'],
+    'past the cutoff' => ['2027-03-07 09:00:01', false, null, true, 'NONE', null, '2027-03-07T01:00:00Z'],
+    'flagged before the cutoff (D-22a)' => ['2027-03-05 12:00', true, null, true, 'FULL', 65001, '2027-03-08T01:00:00Z'],
+    'flagged past the cutoff (D-22a)' => ['2027-03-08 08:59', true, null, true, 'FULL', 65001, '2027-03-08T01:00:00Z'],
+    'kept cutoff (D-22b)' => ['2027-03-05 12:00', false, '2027-03-04T00:00:00Z', true, 'NONE', null, '2027-03-04T00:00:00Z'],
+    'kept cutoff, flagged' => ['2027-03-05 12:00', true, '2027-03-04T00:00:00Z', true, 'FULL', 65001, '2027-03-08T01:00:00Z'],
+    'unpaid' => ['2027-03-03 10:05', false, null, false, null, null, null],
+]);
+
+it('cancels nothing when the refund outcome is no longer the one the caller was shown', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]); // Monday 09:00; free cancel until Sunday 09:00 Manila
+    $id = $booking['appointment'];
+    gateway_says(pay($this->headers, $id)->json('data.id'), PaymentStatus::Paid)->assertOk();
+    $this->travelTo(CarbonImmutable::parse('2027-03-07 09:00:00', 'Asia/Manila'));
+    $patient = session_for($this->patient);
+    $shown = pay_read($patient, "appointments/{$id}")->json('data.cancellation_preview.refund_eligibility');
+    expect($shown)->toBe('FULL');
+    $history = DB::table('appointment_status_history')->count();
+    $expecting = fn (?string $value, string $key) => cancel_it($patient, $id, key: $key, extra: ['expected_refund_eligibility' => $value]);
+
+    // Also wrong in the patient's favour, and "nothing to refund" on a paid booking.
+    foreach (['NONE', 'PARTIAL', null] as $wrong) {
+        $expecting($wrong, (string) Str::uuid7())->assertStatus(409)->assertJsonPath('reason_code', 'refund_changed');
+    }
+    $expecting('MAYBE', (string) Str::uuid7())->assertStatus(422);
+
+    $this->travelTo(CarbonImmutable::parse('2027-03-07 09:00:01', 'Asia/Manila'));
+    $key = (string) Str::uuid7();
+    $expecting($shown, $key)->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION')->assertJsonPath('reason_code', 'refund_changed');
+    $expecting($shown, $key)->assertStatus(409)->assertJsonPath('reason_code', 'refund_changed');
+    expect(DB::table('appointments')->first(['status', 'refund_eligibility']))->toEqual((object) ['status' => 'CONFIRMED', 'refund_eligibility' => null])
+        ->and(DB::table('appointment_status_history')->count())->toBe($history)
+        ->and(DB::table('refunds')->count())->toBe(0);
+
+    $expecting('NONE', (string) Str::uuid7())->assertOk()->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.refund_eligibility', 'NONE');
+    // A booking that can no longer be cancelled keeps its own refusal.
+    $expecting('FULL', (string) Str::uuid7())->assertStatus(409)->assertJsonMissingPath('reason_code');
+});
+
+it('cancels when the expected outcome still holds', function (bool $paid, ?string $expected) {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    if ($paid) {
+        gateway_says(pay($this->headers, $id)->json('data.id'), PaymentStatus::Paid)->assertOk();
+    }
+
+    cancel_it($this->headers, $id, extra: ['expected_refund_eligibility' => $expected])->assertOk()->assertJsonPath('data.refund_eligibility', $expected);
+})->with(['paid, FULL' => [true, 'FULL'], 'unpaid, nothing to refund' => [false, null]]);
+
+it('previews only the money a cancel would ask for', function (string $case, ?string $eligibility, ?int $amount) {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    $first = pay($this->headers, $id)->json('data.id');
+    if ($case === 'earlier refund') {
+        gateway_says($first, PaymentStatus::Paid)->assertOk();
+        $refund = new Refund;
+        $refund->forceFill(['payment_id' => $first, 'amount' => 100, 'currency' => 'PHP', 'reason_code' => 'SERVICE_ISSUE', 'status' => 'REQUESTED'])->save();
+    } elseif ($case === 'duplicate capture') {
+        gateway_says($first, PaymentStatus::Failed);
+        $second = pay($this->headers, $id)->json('data.id');
+        gateway_says($second, PaymentStatus::Paid, 'evt_2')->assertOk();
+        gateway_says($first, PaymentStatus::Paid, 'evt_3')->assertOk();
+        DB::table('payments')->where('id', $second)->update(['amount' => 65001]);
+    } else {
+        fake_gateway()->settle(provider_id($first), PaymentStatus::Paid, 100);
+        post_webhook(...fake_gateway()->webhook(provider_id($first), 'payment.paid', 'evt_1'))->assertOk();
+        expect(DB::table('payments')->value('failure_code'))->toBe('AMOUNT_MISMATCH');
+        if ($case === 'amount mismatch, confirmed by hand') {
+            DB::table('appointments')->where('id', $id)->update(['status' => 'CONFIRMED']);
+        }
+    }
+    $refunds = DB::table('refunds')->count();
+
+    $preview = pay_read($this->headers, "appointments/{$id}")->assertOk()->json('data.cancellation_preview');
+    expect($preview['refund_eligibility'])->toBe($eligibility)->and($preview['refund_request_amount']['amount'] ?? null)->toBe($amount);
+
+    cancel_it($this->headers, $id, extra: ['expected_refund_eligibility' => $eligibility])->assertOk();
+    expect(DB::table('refunds')->count())->toBe($refunds + ($amount === null ? 0 : 1))
+        ->and(DB::table('refunds')->where('reason_code', 'PATIENT_CANCELLATION')->value('amount'))->toBe($amount);
+})->with([
+    'earlier refund' => ['earlier refund', 'FULL', null],
+    'duplicate capture' => ['duplicate capture', 'FULL', 65001],
+    'amount mismatch' => ['amount mismatch', null, null],
+    'amount mismatch, confirmed by hand' => ['amount mismatch, confirmed by hand', 'FULL', null],
+]);

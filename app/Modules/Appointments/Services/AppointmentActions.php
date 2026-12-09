@@ -34,20 +34,25 @@ final class AppointmentActions
         private readonly CancellationRefunds $refunds,
     ) {}
 
-    public function cancel(string $appointmentId, User $actor, CancellationReason $reason): Appointment
+    /** @param  string|false|null  $expectedEligibility  the outcome the caller was shown (null: nothing to refund); false: no guard */
+    public function cancel(string $appointmentId, User $actor, CancellationReason $reason, string|false|null $expectedEligibility = false): Appointment
     {
-        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason) {
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason, $expectedEligibility) {
             $party = $this->access->party($actor, $appointment, 'appointments.cancel') ?? $this->refuse($actor, $appointment);
             if (! in_array($reason, CancellationReason::forParty($party), true)) {
                 throw ValidationException::withMessages(['reason' => ['This reason is not available to you.']]);
             }
             // A status that can never be cancelled keeps the state machine's own refusal.
-            if ($party === CancellationParty::Patient && AppointmentStateMachine::allows(AppointmentStatus::from($appointment->status), AppointmentStatus::Cancelled)
-                && ! AppointmentStateMachine::patientMayCancel($appointment)) {
+            $cancellable = AppointmentStateMachine::allows(AppointmentStatus::from($appointment->status), AppointmentStatus::Cancelled);
+            if ($party === CancellationParty::Patient && $cancellable && ! AppointmentStateMachine::patientMayCancel($appointment)) {
                 throw new InvalidAppointmentTransition('This appointment has started or you are checked in. Please speak to the clinic.', 'patient_cancel_closed');
             }
 
             $eligibility = $this->refundEligibility($appointment, $party, $reason);
+            // Judged on the locked row, so what the caller agreed to is what gets recorded.
+            if ($cancellable && $expectedEligibility !== false && $expectedEligibility !== $eligibility?->value) {
+                throw new InvalidAppointmentTransition('The refund outcome has changed. Nothing was cancelled; please review it and confirm again.', 'refund_changed');
+            }
             $this->states->apply($appointment, AppointmentStatus::Cancelled, $actor, $this->actorType($party), $reason->value, [
                 'cancelled_by_party' => $party->value,
                 'cancellation_reason' => $reason->value,
@@ -63,6 +68,29 @@ final class AppointmentActions
 
             return $appointment;
         });
+    }
+
+    /**
+     * What a cancel by the patient or guardian would record and ask for if made now. Reads only: the same eligibility rule and the same
+     * payment choice as cancel(), nothing written or locked. Who may see it is the caller's job.
+     *
+     * `free_cancel_until` is when that answer changes: the free-cancel cutoff (in the past once the answer is NONE), or the start while the
+     * appointment is flagged `needs_rescheduling` (D-22a; clearing the flag restores the cutoff). Null when there is nothing to refund.
+     *
+     * @return array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}
+     */
+    public function cancellationPreview(Appointment $appointment): array
+    {
+        $eligibility = $this->refundEligibility($appointment, CancellationParty::Patient, CancellationReason::Other);
+        if ($eligibility === null) {
+            return ['refund_eligibility' => null, 'refund_request_amount' => null, 'free_cancel_until' => null];
+        }
+
+        return [
+            'refund_eligibility' => $eligibility->value,
+            'refund_request_amount' => $this->refunds->wouldRequest($appointment->id, $eligibility, true, $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null),
+            'free_cancel_until' => ($this->freeAsFlagged($appointment) ? $appointment->starts_at : $appointment->freeCancelUntil())->utc()->toIso8601ZuluString(),
+        ];
     }
 
     public function checkIn(string $appointmentId, User $actor): Appointment
@@ -116,11 +144,15 @@ final class AppointmentActions
             return RefundEligibility::fromPercent($rule('doctor_cancel_refund_percent'));
         }
 
-        $now = CarbonImmutable::now();
-        $free = $now->lte($appointment->freeCancelUntil())
-            || ($appointment->getAttribute('needs_rescheduling') && $now->lt($appointment->starts_at));
+        $free = CarbonImmutable::now()->lte($appointment->freeCancelUntil()) || $this->freeAsFlagged($appointment);
 
         return $free ? RefundEligibility::Full : RefundEligibility::None;
+    }
+
+    /** D-22a: a flagged appointment is free to cancel until it starts. */
+    private function freeAsFlagged(Appointment $appointment): bool
+    {
+        return $appointment->getAttribute('needs_rescheduling') && CarbonImmutable::now()->lt($appointment->starts_at);
     }
 
     private function releaseTime(Appointment $appointment): void

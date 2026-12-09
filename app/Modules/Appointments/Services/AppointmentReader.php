@@ -31,6 +31,7 @@ final class AppointmentReader
         private readonly AppointmentPaymentOffer $payments,
         private readonly RescheduleProposals $proposals,
         private readonly ClinicAccess $clinics,
+        private readonly AppointmentActions $cancellations,
     ) {}
 
     /**
@@ -123,19 +124,26 @@ final class AppointmentReader
     /**
      * One appointment with its history and the actions open to this caller.
      *
+     * @param  bool  $withCancellationPreview  the single read only; the preview is null unless this caller, as the patient or guardian, may cancel
      * @return array<string, mixed>
      */
-    public function detail(User $user, Appointment $appointment): array
+    public function detail(User $user, Appointment $appointment, bool $withCancellationPreview = false): array
     {
         $proposal = RescheduleProposal::openFor($appointment->id);
 
+        $actions = $this->allowedActions($user, $appointment, $proposal);
+        $preview = $withCancellationPreview ? ['cancellation_preview' => in_array('cancel', $actions, true)
+            && $this->access->party($user, $appointment, 'appointments.cancel') === CancellationParty::Patient
+                ? $this->cancellations->cancellationPreview($appointment) : null] : [];
+
         return [
+            ...$preview,
             ...$this->present($user, [$appointment])[0],
             // One read decides both, so the flag cannot disagree with the proposal if it expires in between.
             'has_open_reschedule_proposal' => $proposal !== null,
             'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal),
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
-            'allowed_actions' => $this->allowedActions($user, $appointment, $proposal),
+            'allowed_actions' => $actions,
         ];
     }
 

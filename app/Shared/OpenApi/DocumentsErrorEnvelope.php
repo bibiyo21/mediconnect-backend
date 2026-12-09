@@ -45,6 +45,8 @@ final class DocumentsErrorEnvelope
         'not_appointment_day', 'within_grace',
         // A patient's cancel after the start or after check-in (6.1).
         'patient_cancel_closed',
+        // A cancel whose refund outcome no longer matches expected_refund_eligibility.
+        'refund_changed',
         // Rescheduling an appointment (6.3).
         'reschedule_patient_only', 'reschedule_not_confirmed', 'reschedule_started', 'reschedule_window_closed', 'reschedule_other_patient', 'reschedule_other_service', 'reschedule_price_differs',
         // Proposed new times (D-22b).
@@ -98,7 +100,7 @@ final class DocumentsErrorEnvelope
     /** Appointment refusals (Phase 6, 6.1), by operation. */
     private const APPOINTMENT_409 = [
         'POST appointments' => 'SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released).',
-        'POST appointments/{id}/cancel' => 'INVALID_STATE_TRANSITION: the appointment can no longer be cancelled (reason_code patient_cancel_closed: a patient after the start or after check-in), or CONCURRENT_MODIFICATION (retry).',
+        'POST appointments/{id}/cancel' => 'INVALID_STATE_TRANSITION: the appointment can no longer be cancelled (reason_code patient_cancel_closed: a patient after the start or after check-in), or the refund outcome differs from expected_refund_eligibility (reason_code refund_changed: nothing was cancelled; send a new Idempotency-Key), or CONCURRENT_MODIFICATION (retry).',
         'POST appointments/{id}/reschedule' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, reschedule_not_confirmed, reschedule_started, reschedule_window_closed, reschedule_other_patient, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the new hold ended or was used, or the time was taken or changed), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals' => 'INVALID_STATE_TRANSITION (reason_code proposal_open, proposal_provider_only, reschedule_not_confirmed, reschedule_started, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the time is taken, changed or too close to propose), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals/{proposalId}/accept' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, proposal_closed, reschedule_not_confirmed, reschedule_started, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the proposed time can no longer be given), or CONCURRENT_MODIFICATION (retry with the same key).',

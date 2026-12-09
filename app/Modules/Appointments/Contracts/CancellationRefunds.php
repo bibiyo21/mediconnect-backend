@@ -15,6 +15,13 @@ interface CancellationRefunds
      */
     public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, ?int $providerPercent, bool $system = false): void;
 
+    /**
+     * The amount request() would ask for if the booking were cancelled now; null when it would open no request. Writes and locks nothing.
+     *
+     * @return array{amount: int, currency: string}|null
+     */
+    public function wouldRequest(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent): ?array;
+
     /** Opens the requests of cancellations recorded before requests existed. Safe to repeat. Returns how many it opened. */
     public function openMissing(): int;
 }

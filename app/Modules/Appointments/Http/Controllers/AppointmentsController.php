@@ -59,7 +59,7 @@ final class AppointmentsController
         abort_unless($this->user($request)->can('appointments.view'), 403);
         $appointment = $this->reader->find($this->user($request), $id);
 
-        return ApiResponse::success(new AppointmentDetailResource($this->reader->detail($this->user($request), $appointment)));
+        return ApiResponse::success(new AppointmentDetailResource($this->reader->detail($this->user($request), $appointment, withCancellationPreview: true)));
     }
 
     /**
@@ -82,11 +82,15 @@ final class AppointmentsController
      * Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an
      * appointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an
      * appointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code
-     * `patient_cancel_closed`).
+     * `patient_cancel_closed`). Send `expected_refund_eligibility` to cancel only if the outcome is still the one shown; otherwise
+     * reason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.
      */
     public function cancel(CancelAppointmentRequest $request, string $id): JsonResponse
     {
-        return $this->respond($request, $this->actions->cancel($id, $this->user($request), CancellationReason::from((string) $request->validated('reason'))));
+        $expected = $request->validated();
+
+        return $this->respond($request, $this->actions->cancel($id, $this->user($request), CancellationReason::from((string) $request->validated('reason')),
+            array_key_exists('expected_refund_eligibility', $expected) ? $expected['expected_refund_eligibility'] : false));
     }
 
     /**

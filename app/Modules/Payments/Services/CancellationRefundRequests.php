@@ -11,6 +11,7 @@ use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -27,35 +28,32 @@ final class CancellationRefundRequests implements CancellationRefunds
         if ($eligibility === RefundEligibility::None) {
             return;
         }
-        // The payment that holds the booking: captured, with nothing already set aside to return it (an extra payment has its own row).
-        $payment = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)
-            ->where('status', PaymentStatus::Paid->value)
-            ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id'))
-            ->orderBy('created_at')->orderBy('id')->lockForUpdate()->first();
+        $payment = $this->holding($appointmentId)->lockForUpdate()->first();
         if ($payment === null) {
             return;
         }
-        $amount = $payment->amount;
-        if ($eligibility === RefundEligibility::Partial) {
-            // Only a provider cancellation has a percentage. Without a usable one in the snapshot, none is invented: a person handles it.
-            if ($patientSide || $providerPercent === null || $providerPercent < 1 || $providerPercent > 99) {
-                $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => 'PARTIAL_PERCENT_UNKNOWN'], system: $system);
+        $amount = $this->amount($payment, $eligibility, $patientSide, $providerPercent);
+        if (is_string($amount)) {
+            $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => $amount], system: $system);
+            if ($amount === 'PARTIAL_PERCENT_UNKNOWN') {
                 Log::warning('A partial refund entitlement needs manual handling', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
-
-                return;
             }
-            $amount = intdiv($payment->amount * $providerPercent, 100);
-            if ($amount === 0) {
-                $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => 'ROUNDS_TO_ZERO'], system: $system);
 
-                return;
-            }
+            return;
         }
         $reason = $patientSide ? 'PATIENT_CANCELLATION' : 'DOCTOR_CANCELLATION';
         $refund = new Refund;
         $refund->forceFill(['payment_id' => $payment->id, 'amount' => $amount, 'currency' => $payment->currency,
             'reason_code' => $reason, 'status' => 'REQUESTED', 'requested_by' => $requestedBy])->save();
         $this->audit->record('refunds.requested', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $reason, 'amount' => $refund->amount], system: $system);
+    }
+
+    public function wouldRequest(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent): ?array
+    {
+        $payment = $eligibility === RefundEligibility::None ? null : $this->holding($appointmentId)->first();
+        $amount = $payment === null ? null : $this->amount($payment, $eligibility, $patientSide, $providerPercent);
+
+        return is_int($amount) ? ['amount' => $amount, 'currency' => $payment->currency] : null;
     }
 
     public function openMissing(): int
@@ -77,5 +75,32 @@ final class CancellationRefundRequests implements CancellationRefunds
         }
 
         return $count() - $before;
+    }
+
+    /**
+     * The payment that holds the booking: captured, with nothing already set aside to return it (an extra payment has its own row).
+     *
+     * @return Builder<Payment>
+     */
+    private function holding(string $appointmentId): Builder
+    {
+        return Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)
+            ->where('status', PaymentStatus::Paid->value)
+            ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id'))
+            ->orderBy('created_at')->orderBy('id');
+    }
+
+    /** The amount to ask for, or the code for why none is asked (a FULL or PARTIAL entitlement only). */
+    private function amount(Payment $payment, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent): int|string
+    {
+        if ($eligibility !== RefundEligibility::Partial) {
+            return $payment->amount;
+        }
+        // Only a provider cancellation has a percentage. Without a usable one in the snapshot, none is invented: a person handles it.
+        if ($patientSide || $providerPercent === null || $providerPercent < 1 || $providerPercent > 99) {
+            return 'PARTIAL_PERCENT_UNKNOWN';
+        }
+
+        return intdiv($payment->amount * $providerPercent, 100) ?: 'ROUNDS_TO_ZERO';
     }
 }
