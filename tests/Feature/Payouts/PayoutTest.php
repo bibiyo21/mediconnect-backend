@@ -461,6 +461,44 @@ describe('idempotency and step-up', function () {
         expect(DB::table('payment_transactions')->where('transaction_type', 'PAYOUT_SETTLEMENT')->count())->toBe(1);
     });
 
+    it('replays a payout_status_changed 409 with the same key and body, and refuses the same key with another expected_status', function () {
+        ready_doctor($this);
+        $id = new_payout($this, 60000); // DRAFT
+
+        $approveKey = (string) Str::uuid7();
+        $approve = [...OK_REASON, 'expected_status' => 'APPROVED']; // stale: the payout is still DRAFT
+        step($id, 'approve', $this->checkerHeaders, $approve, $approveKey)->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertJsonPath('errors.current_status.0', 'DRAFT');
+        step($id, 'approve', $this->checkerHeaders, $approve, $approveKey)->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertHeader('Idempotency-Replayed', 'true');
+        step($id, 'approve', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'], $approveKey)->assertStatus(422)
+            ->assertJsonPath('code', 'IDEMPOTENCY_KEY_REUSED');
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('DRAFT');
+
+        step($id, 'approve', $this->checkerHeaders, OK_REASON)->assertOk()->assertJsonPath('data.status', 'APPROVED');
+
+        $payKey = (string) Str::uuid7();
+        $pay = ['bank_reference' => 'BDO-2027-0031', 'expected_status' => 'DRAFT']; // stale: the payout is APPROVED
+        step($id, 'mark-paid', $this->makerHeaders, $pay, $payKey)->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertJsonPath('errors.current_status.0', 'APPROVED');
+        step($id, 'mark-paid', $this->makerHeaders, $pay, $payKey)->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertHeader('Idempotency-Replayed', 'true');
+        step($id, 'mark-paid', $this->makerHeaders, ['bank_reference' => 'BDO-2027-0031', 'expected_status' => 'APPROVED'], $payKey)->assertStatus(422)
+            ->assertJsonPath('code', 'IDEMPOTENCY_KEY_REUSED');
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('APPROVED');
+
+        $cancelKey = (string) Str::uuid7();
+        $cancel = [...OK_REASON, 'expected_status' => 'DRAFT']; // stale: the payout is APPROVED
+        step($id, 'cancel', $this->checkerHeaders, $cancel, $cancelKey)->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertJsonPath('errors.current_status.0', 'APPROVED');
+        step($id, 'cancel', $this->checkerHeaders, $cancel, $cancelKey)->assertStatus(409)
+            ->assertJsonPath('reason_code', 'payout_status_changed')->assertHeader('Idempotency-Replayed', 'true');
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'APPROVED'], $cancelKey)->assertStatus(422)
+            ->assertJsonPath('code', 'IDEMPOTENCY_KEY_REUSED');
+        expect(DB::table('doctor_payouts')->where('id', $id)->value('status'))->toBe('APPROVED')
+            ->and(DB::table('audit_logs')->where('action', 'payouts.cancelled')->count())->toBe(0);
+    });
+
     it('needs a fresh step-up for every write', function () {
         ready_doctor($this);
         [, $weak] = admin_session(Role::FinanceOfficer, stepUp: false);
