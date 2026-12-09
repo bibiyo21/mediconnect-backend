@@ -76,6 +76,26 @@ function earn(DoctorProfile $doctor, int $amount, string $status = 'COMPLETED', 
     return ['appointment' => $appointment, 'payment' => $payment];
 }
 
+/**
+ * FIXTURE: ends an appointment made by earn() in a terminal status at $at, with the history row the state machine writes and the refund
+ * entitlement it records ('NONE', 'FULL', 'PARTIAL' or null). The real transitions are driven through HTTP in PaymentTest.
+ */
+function end_appointment(string $appointmentId, string $status, CarbonImmutable $at, ?string $eligibility = 'NONE'): void
+{
+    DB::table('appointments')->where('id', $appointmentId)->update(['status' => $status, 'refund_eligibility' => $eligibility]);
+    DB::table('appointment_status_history')->insert([
+        'appointment_id' => $appointmentId, 'from_status' => 'CONFIRMED', 'to_status' => $status, 'actor_type' => 'SYSTEM', 'occurred_at' => $at,
+    ]);
+}
+
+/** The withdrawable object of the admin read model: amount, completed and kept. @return array{amount: int, completed: int, kept: int} */
+function withdrawable_parts(array $headers, string $doctorId): array
+{
+    $data = po_read("admin/doctors/{$doctorId}/payout-account", $headers)->assertOk()->json('data.withdrawable');
+
+    return ['amount' => $data['amount'], 'completed' => $data['completed'], 'kept' => $data['kept']];
+}
+
 /** An open cancellation refund request on a payment, which holds its money back from payouts. */
 function open_refund(string $paymentId, string $status = 'REQUESTED'): string
 {

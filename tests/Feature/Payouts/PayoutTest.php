@@ -1023,3 +1023,95 @@ describe('idempotency across key changes', function () {
         po('POST', 'admin/payouts', $this->makerHeaders, $body, $key)->assertStatus(422)->assertJsonPath('code', 'IDEMPOTENCY_KEY_REUSED');
     });
 });
+
+describe('kept money (HAG-86): the doctor keeps it after a cancellation or a no-show', function () {
+    it('pays a late cancellation with no refund, only after the hold counted from the cancellation', function () {
+        $late = earn($this->doctor, 30000, 'CONFIRMED');
+        end_appointment($late['appointment'], 'CANCELLED', CarbonImmutable::now()->subDays(2), 'NONE'); // inside the 3-day hold
+        $old = earn($this->doctor, 20000, 'CONFIRMED');
+        end_appointment($old['appointment'], 'CANCELLED', CarbonImmutable::now()->subDays(4), 'NONE');
+
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 20000, 'completed' => 0, 'kept' => 20000]);
+
+        $this->travelTo(CarbonImmutable::now()->addDay()->addMinute()); // the first one passes its hold three days after it was cancelled
+        [, $maker] = admin_session(Role::FinanceOfficer);
+        expect(withdrawable_parts($maker, $this->doctor->id))->toBe(['amount' => 50000, 'completed' => 0, 'kept' => 50000]);
+    });
+
+    it('pays a no-show after the hold counted from the no-show time, and never a booking that is still open', function () {
+        $recent = earn($this->doctor, 15000, 'CONFIRMED');
+        end_appointment($recent['appointment'], 'NO_SHOW', CarbonImmutable::now()->subDays(2));
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(0);
+
+        $missed = earn($this->doctor, 40000, 'CONFIRMED');
+        end_appointment($missed['appointment'], 'NO_SHOW', CarbonImmutable::now()->subDays(4));
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 40000, 'completed' => 0, 'kept' => 40000]);
+        earn($this->doctor, 10000, 'CHECKED_IN');
+        earn($this->doctor, 10000, 'INTERRUPTED');
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(40000);
+    });
+
+    it('holds kept money back while a refund is open, and pays it when the refund is rejected', function () {
+        $case = earn($this->doctor, 60000, 'CONFIRMED');
+        end_appointment($case['appointment'], 'CANCELLED', CarbonImmutable::now()->subDays(10), 'FULL');
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(0); // entitled to a refund that was never opened: held, not kept
+
+        $refund = open_refund($case['payment']);
+        foreach (['REQUESTED', 'APPROVED', 'PROCESSING', 'FAILED'] as $status) {
+            DB::table('refunds')->where('id', $refund)->delete();
+            $refund = open_refund($case['payment'], $status);
+            expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(0);
+        }
+        DB::table('refunds')->where('id', $refund)->delete();
+        open_refund($case['payment'], 'REJECTED');
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 60000, 'completed' => 0, 'kept' => 60000]);
+    });
+
+    it('holds an open refund on a no-show the same way, and a refund decided on a non-entitled booking does not matter', function () {
+        $missed = earn($this->doctor, 40000, 'CONFIRMED');
+        end_appointment($missed['appointment'], 'NO_SHOW', CarbonImmutable::now()->subDays(10), 'PARTIAL');
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(0);
+        open_refund($missed['payment'], 'REJECTED');
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(40000);
+
+        $other = earn($this->doctor, 30000, 'CONFIRMED');
+        end_appointment($other['appointment'], 'CANCELLED', CarbonImmutable::now()->subDays(10), 'NONE');
+        $refund = open_refund($other['payment'], 'APPROVED'); // a manual refund on a booking with no entitlement still holds the money
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(40000);
+        DB::table('refunds')->where('id', $refund)->update(['status' => 'SUCCEEDED']);
+        expect(withdrawable($this->makerHeaders, $this->doctor->id))->toBe(70000);
+    });
+
+    it('counts completed and kept money once each, and a payout draws from the sum without ever exceeding the ledger', function () {
+        set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+        verify_account($this->checkerHeaders, $this->doctor->id)->assertOk();
+        earn($this->doctor, 100000, commission: 4000);
+        $kept = earn($this->doctor, 50000, 'CONFIRMED', commission: 2000);
+        end_appointment($kept['appointment'], 'CANCELLED', CarbonImmutable::now()->subDays(5), 'NONE');
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 144000, 'completed' => 96000, 'kept' => 48000])
+            ->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBe(144000);
+
+        new_payout($this, 90000); // 96,000 completed: it takes 90,000 of the completed part first
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 54000, 'completed' => 6000, 'kept' => 48000])
+            ->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBe(54000);
+        po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 54001])->assertStatus(422)->assertJsonPath('reason_code', 'exceeds_withdrawable');
+
+        new_payout($this, 54000); // draws the rest of the completed part and the kept part
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 0, 'completed' => 0, 'kept' => 0])
+            ->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBe(0)
+            ->and(account_balance('PAYOUT_CLEARING', $this->doctor->id))->toBe(144000);
+    });
+
+    it('returns a cancelled payout to the part it came from, and shows the parts without changing the amount', function () {
+        set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+        verify_account($this->checkerHeaders, $this->doctor->id)->assertOk();
+        earn($this->doctor, 60000);
+        $kept = earn($this->doctor, 70000, 'CONFIRMED');
+        end_appointment($kept['appointment'], 'NO_SHOW', CarbonImmutable::now()->subDays(5));
+        $id = new_payout($this, 90000);
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 40000, 'completed' => 0, 'kept' => 40000]);
+
+        step($id, 'cancel', $this->checkerHeaders, [...OK_REASON, 'expected_status' => 'DRAFT'])->assertOk();
+        expect(withdrawable_parts($this->makerHeaders, $this->doctor->id))->toBe(['amount' => 130000, 'completed' => 60000, 'kept' => 70000]);
+    });
+});

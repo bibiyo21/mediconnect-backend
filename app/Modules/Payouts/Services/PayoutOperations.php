@@ -33,7 +33,17 @@ final class PayoutOperations
     /** What the doctor could be paid now, without locking: for a screen, never to decide a write. */
     public function withdrawable(string $doctorProfileId): int
     {
-        return $this->ledger->withdrawable($doctorProfileId, (string) config('payouts.currency'), $this->completedBefore());
+        return $this->ledger->withdrawable($doctorProfileId, (string) config('payouts.currency'), $this->heldBefore());
+    }
+
+    /**
+     * The same amount split into its completed-appointment and kept-money parts (docs/financial-ledger.md §3.3).
+     *
+     * @return array{completed: int, kept: int}
+     */
+    public function withdrawableParts(string $doctorProfileId): array
+    {
+        return $this->ledger->withdrawableParts($doctorProfileId, (string) config('payouts.currency'), $this->heldBefore());
     }
 
     public function create(string $doctorProfileId, int $amount, User $maker): DoctorPayout
@@ -55,7 +65,7 @@ final class PayoutOperations
             if ($amount < $minimum) {
                 throw PayoutRefused::field('amount', 'below_minimum', "The amount is below the minimum payout of {$minimum} minor units.");
             }
-            $available = $this->ledger->withdrawable($doctorProfileId, $currency, $this->completedBefore());
+            $available = $this->ledger->withdrawable($doctorProfileId, $currency, $this->heldBefore());
             if ($amount > $available) {
                 throw PayoutRefused::field('amount', 'exceeds_withdrawable', 'The amount is more than the doctor can be paid now.');
             }
@@ -177,7 +187,8 @@ final class PayoutOperations
         $this->accounts->assertVerified($account); // an account can only be verified once, so this fails only for data from before verification existed
     }
 
-    private function completedBefore(): CarbonImmutable
+    /** Money becomes payable this many days after the terminal event (completion, cancellation or no-show). */
+    private function heldBefore(): CarbonImmutable
     {
         return CarbonImmutable::now()->subDays((int) config('payouts.hold_days_after_completion'));
     }

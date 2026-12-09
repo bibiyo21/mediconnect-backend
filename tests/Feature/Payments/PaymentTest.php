@@ -1577,6 +1577,91 @@ it('pays a doctor end to end: book, pay, complete (fixture), payout create, appr
         ->and(ledger_balances()['TOTAL'])->toBe(0);
 });
 
+/*
+ * HAG-86 (owner, 2026-12-09): money the doctor keeps from a cancelled or no-show appointment is payable after the hold counted from that event,
+ * with no refund still open. These tests drive the real cancel, refund and no-show paths; nothing about those states is a fixture.
+ */
+function finance_pair(): array
+{
+    return [admin_session(Role::FinanceOfficer)[1], admin_session(Role::FinanceOfficer)[1]];
+}
+
+function pay_out_all(array $maker, array $checker, string $doctorId, int $amount, string $reference): void
+{
+    set_account($maker, $doctorId)->assertOk();
+    verify_account($checker, $doctorId)->assertOk();
+    $payout = po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $doctorId, 'amount' => $amount])->assertCreated()->json('data.id');
+    po('POST', "admin/payouts/{$payout}/approve", $checker, ['reason' => 'Checked the amount and account'])->assertOk();
+    po('POST', "admin/payouts/{$payout}/mark-paid", $maker, ['bank_reference' => $reference])->assertOk()->assertJsonPath('data.status', 'PAID');
+}
+
+it('pays the remainder after a partial refund once the refund has settled and the hold has passed (kept money)', function () {
+    config(['payouts.account_change_hold_hours' => 0]);
+    set_platform_rate(1000);
+    $case = paid_with_percent($this->headers, $this->slots[0], 10);
+    cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
+    $refund = (string) DB::table('refunds')->where('payment_id', $case['payment'])->value('id'); // 10% of 65,000 = 6,500
+    $doctorId = $this->doctor->id;
+
+    // Four days on, with the refund still open: nothing is payable, not even the part that stays with the doctor.
+    $this->travelTo(CarbonImmutable::now()->addDays(4));
+    [$maker, $checker] = finance_pair();
+    expect(withdrawable($maker, $doctorId))->toBe(0);
+
+    decide($maker, $refund)->assertOk();
+    app(SystemRefunds::class)->send($refund);
+    app(ReconcilePayments::class)->handle();
+    expect(refund_row($refund)->status)->toBe('SUCCEEDED');
+    // 58,500 after the 10% commission, plus the 650 commission returned, less the 6,500 refunded.
+    expect(account_balance('DOCTOR_PAYABLE', $doctorId))->toBe(52650);
+
+    // The hold counts from the cancellation (four days ago), not from the refund: the remainder is payable now, as kept money.
+    [$maker, $checker] = finance_pair();
+    expect(po_read("admin/doctors/{$doctorId}/payout-account", $maker)->json('data.withdrawable'))->toBe(['amount' => 52650, 'currency' => 'PHP', 'completed' => 0, 'kept' => 52650]);
+
+    pay_out_all($maker, $checker, $doctorId, 52650, 'BDO-KEPT-0001');
+    expect(account_balance('DOCTOR_PAYABLE', $doctorId))->toBe(0)->and(withdrawable($maker, $doctorId))->toBe(0)->and(ledger_balances()['TOTAL'])->toBe(0);
+});
+
+it('pays a late cancellation and a no-show after their own holds, each counted once', function () {
+    config(['payouts.account_change_hold_hours' => 0]);
+    set_platform_rate(1000);
+    $late = pay_booking($this->headers, $this->slots[0]);
+    gateway_says(pay($this->headers, $late['appointment'])->json('data.id'), PaymentStatus::Paid, 'evt_late')->assertOk();
+    $missed = pay_booking($this->headers, $this->slots[1]);
+    gateway_says(pay($this->headers, $missed['appointment'])->json('data.id'), PaymentStatus::Paid, 'evt_missed')->assertOk();
+    $doctorId = $this->doctor->id;
+
+    // After the free-cancel cutoff the patient's cancel gives no refund: the doctor keeps the money.
+    $this->travelTo(CarbonImmutable::parse('2027-03-07 12:00', 'Asia/Manila'));
+    cancel_it(session_for($this->patient), $late['appointment'])->assertOk()->assertJsonPath('data.refund_eligibility', 'NONE');
+    // The second one starts at 09:25 on the 8th; the clinic records the no-show after the grace period.
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 10:30', 'Asia/Manila'));
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/appointments/{$missed['appointment']}/no-show", [], [...session_for($this->doctor->user->refresh()), 'Idempotency-Key' => (string) Str::uuid7()])->assertOk()->assertJsonPath('data.status', 'NO_SHOW');
+    expect(DB::table('refunds')->count())->toBe(0);
+
+    // 2027-03-09: neither hold has passed.
+    $this->travelTo(CarbonImmutable::parse('2027-03-09 12:00', 'Asia/Manila'));
+    [$maker, $checker] = finance_pair();
+    expect(withdrawable($maker, $doctorId))->toBe(0);
+
+    // 2027-03-10 13:00: three days after the cancellation (12:00 on the 7th), but not yet after the no-show (10:30 on the 8th).
+    $this->travelTo(CarbonImmutable::parse('2027-03-10 13:00', 'Asia/Manila'));
+    [$maker, $checker] = finance_pair();
+    expect(po_read("admin/doctors/{$doctorId}/payout-account", $maker)->json('data.withdrawable'))->toBe(['amount' => 58500, 'currency' => 'PHP', 'completed' => 0, 'kept' => 58500]);
+
+    // 2027-03-11 11:00: both are past their hold.
+    $this->travelTo(CarbonImmutable::parse('2027-03-11 11:00', 'Asia/Manila'));
+    [$maker, $checker] = finance_pair();
+    expect(withdrawable($maker, $doctorId))->toBe(117000)->and(account_balance('DOCTOR_PAYABLE', $doctorId))->toBe(117000);
+
+    pay_out_all($maker, $checker, $doctorId, 100000, 'BDO-KEPT-0002'); // draws from the sum: the rest cannot be drawn twice
+    expect(withdrawable($maker, $doctorId))->toBe(17000)->and(account_balance('DOCTOR_PAYABLE', $doctorId))->toBe(17000);
+    po('POST', 'admin/payouts', $maker, ['doctor_profile_id' => $doctorId, 'amount' => 50000])->assertStatus(422)->assertJsonPath('reason_code', 'exceeds_withdrawable');
+    expect(ledger_balances()['TOTAL'])->toBe(0);
+});
+
 /** A booking paid, completed (fixture) and with a DRAFT payout of the doctor's money; returns the payment, appointment, payout and Finance sessions. */
 function paid_out_booking(object $test): array
 {

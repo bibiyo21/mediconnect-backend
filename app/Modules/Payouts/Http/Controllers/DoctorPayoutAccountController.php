@@ -35,7 +35,7 @@ final class DoctorPayoutAccountController
         return ApiResponse::success(new PayoutSummaryResource([
             'doctor_profile_id' => $doctorProfileId,
             'account' => $this->accounts->active($doctorProfileId),
-            'withdrawable' => $this->operations->withdrawable($doctorProfileId),
+            'withdrawable' => $this->operations->withdrawableParts($doctorProfileId),
             'currency' => (string) config('payouts.currency'),
             'minimum_amount' => (int) config('payouts.minimum_amount'),
             'hold_days_after_completion' => (int) config('payouts.hold_days_after_completion'),
