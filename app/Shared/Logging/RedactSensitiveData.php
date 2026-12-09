@@ -34,6 +34,8 @@ final class RedactSensitiveData implements ProcessorInterface
         // Walk-in guests and registration (increment 5.5a): a guest's name and phone, the HMO name as typed, and priority or triage notes.
         'guest', 'guest_name', 'guest_phone', 'guest_name_encrypted', 'guest_phone_encrypted', 'guest_phone_hash',
         'hmo_card_name_text', 'hmo_card_name_encrypted', 'priority_note', 'triage_note', 'triage_note_encrypted',
+        // Payout destination accounts (increment 6.4): number, holder name, and their stored forms.
+        'account_name', 'account_number_encrypted', 'account_number_hash', 'account_name_encrypted',
         // The walk-in dedupe search term: a phone number or a name.
         'term',
     ];

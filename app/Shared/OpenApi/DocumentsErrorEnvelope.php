@@ -132,6 +132,7 @@ final class DocumentsErrorEnvelope
                 $this->documentWalkInOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentAppointmentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPaymentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
+                $this->documentPayoutOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
             }
             if (! str_contains($path->path, 'presence/')) {
                 continue;
@@ -236,6 +237,51 @@ final class DocumentsErrorEnvelope
         if ($key !== 'POST appointments') {
             $add(403, 'FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.');
         }
+    }
+
+    /** Payout refusals (Phase 6, doctor payouts), by operation. */
+    private const PAYOUT_WRITES = [
+        'POST admin/payouts' => ['409' => 'INVALID_STATE_TRANSITION (reason_code no_payout_account or payout_account_recent), or CONCURRENT_MODIFICATION (retry with the same key).', '422' => 'VALIDATION_FAILED; errors.amount with reason_code below_minimum or exceeds_withdrawable (the amount is checked against the ledger under lock).'],
+        'POST admin/payouts/{id}/approve' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: not waiting for approval; payout_account_changed: cancel it and make a new one), or CONCURRENT_MODIFICATION (retry).'],
+        'POST admin/payouts/{id}/mark-paid' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: not approved; payout_account_changed), or CONCURRENT_MODIFICATION (retry).', '422' => 'VALIDATION_FAILED; errors.bank_reference with reason_code reference_in_use when the reference is on another payout.'],
+        'POST admin/payouts/{id}/cancel' => ['409' => 'INVALID_STATE_TRANSITION (reason_code invalid_state: already paid or cancelled), or CONCURRENT_MODIFICATION (retry).'],
+        'PUT admin/doctors/{doctorProfileId}/payout-account' => ['409' => 'CONCURRENT_MODIFICATION (retry with the same key).', '422' => 'VALIDATION_FAILED; errors.account_number with reason_code account_in_use when the number is active for another doctor.'],
+    ];
+
+    private function documentPayoutOperation(Operation $operation, string $key, Reference $ref): void
+    {
+        $isRead = in_array($key, ['GET admin/payouts', 'GET admin/payouts/{id}', 'GET admin/doctors/{doctorProfileId}/payout-account'], true);
+        if (! $isRead && ! isset(self::PAYOUT_WRITES[$key])) {
+            return;
+        }
+        $add = function (int $code, string $description) use ($operation, $ref): void {
+            $operation->responses = array_values(array_filter($operation->responses ?? [], fn ($r) => ! ($r instanceof Response && (int) $r->code === $code)));
+            $operation->addResponse(Response::make($code)->setContent('application/json', $ref)->setDescription($description));
+        };
+        if ($isRead) {
+            $add(403, $key === 'GET admin/payouts'
+                ? 'FORBIDDEN: the caller lacks payouts.view, or holds it only at a scope with nothing to show (a clinic manager).'
+                : 'FORBIDDEN: the caller lacks payouts.view'.($key === 'GET admin/payouts/{id}' ? '.' : ' at global scope (a doctor has no access to the account in this version).'));
+            if ($key !== 'GET admin/payouts') {
+                $add(404, $key === 'GET admin/payouts/{id}' ? 'NOT_FOUND: no such payout, or it belongs to another doctor (its existence is not revealed).' : 'NOT_FOUND: no such doctor.');
+            }
+
+            return;
+        }
+        $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
+        $add(401, 'UNAUTHENTICATED, or STEP_UP_REQUIRED: a fresh step-up is needed.');
+        $add(403, 'FORBIDDEN: the caller lacks payouts.process; or, maker-checker, created the payout they are approving; or is the doctor being paid. IDEMPOTENCY_AUTHORITY_CHANGED: a replayed key, but your access changed; the first request may have succeeded, so read the current state.');
+        if ($key !== 'POST admin/payouts') {
+            $add(404, $key === 'PUT admin/doctors/{doctorProfileId}/payout-account' ? 'NOT_FOUND: no such doctor.' : 'NOT_FOUND: no such payout.');
+        } else {
+            $add(404, 'NOT_FOUND: no such doctor.');
+        }
+        foreach (self::PAYOUT_WRITES[$key] as $code => $description) {
+            $add((int) $code, $description);
+        }
+        $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+        $parameter->required = true;
+        $operation->addParameters([$parameter]);
     }
 
     private function documentPaymentOperation(Operation $operation, string $key, Reference $ref): void

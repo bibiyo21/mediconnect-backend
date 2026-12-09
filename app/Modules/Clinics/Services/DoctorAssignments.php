@@ -29,7 +29,7 @@ final class DoctorAssignments
     public function invite(ClinicLocation $location, string $licenceNumber, User $actor): DoctorClinicAssignment
     {
         /** @var DoctorProfile|null $doctor */
-        $doctor = DoctorProfile::where('prc_license_number_hash', Fingerprint::of('prc:'.$licenceNumber))
+        $doctor = DoctorProfile::whereIn('prc_license_number_hash', Fingerprint::allOf('prc:'.$licenceNumber))
             ->whereIn('onboarding_status', [OnboardingStatus::Verified->value, OnboardingStatus::Active->value])->first();
         if ($doctor === null) {
             throw ValidationException::withMessages(['prc_license_number' => ['No verified doctor on MediConnect has this licence number.']]);

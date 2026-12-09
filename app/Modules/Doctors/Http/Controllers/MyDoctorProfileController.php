@@ -153,13 +153,14 @@ final class MyDoctorProfileController
     private function setLicence(DoctorProfile $profile, string $number): bool
     {
         $hash = Fingerprint::of('prc:'.$number);
-        if ($hash === $profile->prc_license_number_hash) {
+        $hashes = Fingerprint::allOf('prc:'.$number); // also the digests under previous keys, so a rotation does not hide the same number
+        if (in_array($profile->prc_license_number_hash, $hashes, true)) {
             return false;
         }
         if ($profile->onboarding_status->licenceLocked()) {
             throw ValidationException::withMessages(['prc_license_number' => ['The licence number cannot change while it is being reviewed or after it was verified. Contact support.']]);
         }
-        if (DoctorProfile::where('prc_license_number_hash', $hash)->whereKeyNot($profile->id)->exists()) {
+        if (DoctorProfile::whereIn('prc_license_number_hash', $hashes)->whereKeyNot($profile->id)->exists()) {
             throw ValidationException::withMessages(['prc_license_number' => ['This licence number is already registered to another account.']]);
         }
         $profile->prc_license_number_encrypted = $number;

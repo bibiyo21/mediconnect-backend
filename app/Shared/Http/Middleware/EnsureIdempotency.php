@@ -61,7 +61,9 @@ final class EnsureIdempotency
         $user = $request->user();
         $scope = $user !== null ? 'user:'.$user->getAuthIdentifier() : 'ip:'.Fingerprint::ip($request->ip());
         $route = mb_substr($request->method().' '.($request->route()?->uri() ?? $request->path()), 0, 160);
-        $hash = hash('sha256', $request->method().'|'.$request->path().'|'.json_encode($this->canonical($request->all())));
+        // Keyed (HMAC), because a body can carry a low-entropy secret such as a bank account number, and a plain hash of it could be guessed.
+        $material = $request->method().'|'.$request->path().'|'.json_encode($this->canonical($request->all()));
+        $hash = Fingerprint::of($material);
 
         DB::table('idempotency_keys')->where(compact('scope', 'route', 'key'))->where('expires_at', '<', now())->delete();
 
@@ -74,7 +76,7 @@ final class EnsureIdempotency
                 'status' => 'IN_PROGRESS', 'expires_at' => now()->addHours(self::HOURS), 'created_at' => now(), 'updated_at' => now(),
             ]));
         } catch (UniqueConstraintViolationException) {
-            $existing = $this->existing($scope, $route, $key, $hash, $user === null ? null : (string) $user->getAuthIdentifier());
+            $existing = $this->existing($scope, $route, $key, $material, $user === null ? null : (string) $user->getAuthIdentifier());
 
             if ($existing instanceof Response) {
                 return $existing;
@@ -120,8 +122,24 @@ final class EnsureIdempotency
         return is_array($body) && ($body['code'] ?? null) === 'CONCURRENT_MODIFICATION';
     }
 
+    /**
+     * A stored hash matches if it is the keyed hash under the current key or a previous one (APP_PREVIOUS_KEYS, so a key rotation does not turn a
+     * replay into IDEMPOTENCY_KEY_REUSED), or the plain SHA-256 written before the hash was keyed.
+     * TODO(2026-12-12): drop the SHA-256 branch; such rows are at most 48 hours old and expire by then.
+     */
+    private function sameRequest(string $stored, string $material): bool
+    {
+        foreach ([...Fingerprint::allOf($material), hash('sha256', $material)] as $candidate) {
+            if (hash_equals($stored, $candidate)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @return Response|string a response to return, or the id of an abandoned key now owned by this request */
-    private function existing(string $scope, string $route, string $key, string $hash, ?string $userId): Response|string
+    private function existing(string $scope, string $route, string $key, string $material, ?string $userId): Response|string
     {
         $row = DB::table('idempotency_keys')->where(compact('scope', 'route', 'key'))->first();
 
@@ -129,7 +147,7 @@ final class EnsureIdempotency
             return ApiResponse::error(ErrorCode::IdempotencyInProgress);
         }
 
-        if (! hash_equals((string) $row->request_hash, $hash)) {
+        if (! $this->sameRequest((string) $row->request_hash, $material)) {
             return ApiResponse::error(ErrorCode::IdempotencyKeyReused);
         }
 
