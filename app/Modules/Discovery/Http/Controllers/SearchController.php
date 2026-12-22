@@ -4,9 +4,11 @@ namespace App\Modules\Discovery\Http\Controllers;
 
 use App\Modules\Discovery\Http\Requests\SearchClinicsRequest;
 use App\Modules\Discovery\Http\Requests\SearchDoctorsRequest;
+use App\Modules\Discovery\Http\Requests\SuggestHmosRequest;
 use App\Modules\Discovery\Http\Requests\SuggestSpecialtiesRequest;
 use App\Modules\Discovery\Http\Resources\ClinicSearchResultResource;
 use App\Modules\Discovery\Http\Resources\DoctorSearchResultResource;
+use App\Modules\Discovery\Http\Resources\HmoSuggestionResource;
 use App\Modules\Discovery\Http\Resources\SpecialtySuggestionResource;
 use App\Modules\Discovery\Services\DirectorySearch;
 use App\Modules\Discovery\Services\DoctorSearch;
@@ -52,6 +54,15 @@ final class SearchController
         $result = $search->specialties($request->validated('q'), (int) $request->validated('limit', 10));
 
         return ApiResponse::success(SpecialtySuggestionResource::collection($result['results']), meta: self::meta($result, $started));
+    }
+
+    /** HMO name autocomplete over verified organizations and aliases. To decide which organization a name is, use `/hmos/match`. */
+    public function hmos(SuggestHmosRequest $request, DirectorySearch $search): JsonResponse
+    {
+        $started = hrtime(true);
+        $result = $search->hmos($request->validated('q'), (int) $request->validated('limit', 10));
+
+        return ApiResponse::success(HmoSuggestionResource::collection($result['results']), meta: self::meta($result, $started));
     }
 
     /**

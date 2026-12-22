@@ -7,9 +7,11 @@ use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Clinics\Models\DoctorClinicAssignment;
 use App\Modules\Discovery\Jobs\IndexClinicSearchDocument;
 use App\Modules\Discovery\Jobs\IndexDoctorSearchDocument;
+use App\Modules\Discovery\Jobs\IndexHmoSearchDocument;
 use App\Modules\Discovery\Jobs\IndexSpecialtySearchDocument;
 use App\Modules\Doctors\Events\DoctorDirectoryChanged;
 use App\Modules\Doctors\Models\DoctorSpecialty;
+use App\Modules\Hmo\Events\HmoDirectoryChanged;
 use App\Modules\Scheduling\Events\AvailabilityUpdated;
 use App\Modules\Specialties\Events\SpecialtyCatalogChanged;
 
@@ -45,6 +47,11 @@ final class QueueSearchIndexing
         foreach (DoctorClinicAssignment::whereIn('clinic_location_id', $locations)->where('status', 'ACTIVE')->pluck('doctor_profile_id')->unique() as $doctorId) {
             IndexDoctorSearchDocument::dispatch((string) $doctorId);
         }
+    }
+
+    public function handleHmo(HmoDirectoryChanged $event): void
+    {
+        IndexHmoSearchDocument::dispatch($event->id);
     }
 
     public function handleSpecialty(SpecialtyCatalogChanged $event): void

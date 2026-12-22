@@ -3,8 +3,10 @@
 namespace App\Modules\Hmo\Services;
 
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Hmo\Events\HmoDirectoryChanged;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
+use App\Shared\Services\Outbox;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Throwable;
@@ -18,7 +20,7 @@ use Throwable;
  * A child row that would collide with a unique key at the destination stays on the source (still reachable through the redirect) and is
  * counted as skipped. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
  * only some plans would leave acceptance rows pointing at the wrong organization.
- * Import records keep their original ids (they are history). Typesense and cache refresh arrive with 7A-5.
+ * Import records keep their original ids (they are history). Search documents of both organizations are rebuilt through the outbox.
  */
 final class HmoMerger
 {
@@ -26,6 +28,7 @@ final class HmoMerger
         private readonly HmoDuplicates $duplicates,
         private readonly HmoDirectory $directory,
         private readonly RecordsAudit $audit,
+        private readonly Outbox $outbox,
     ) {}
 
     /** @return array{merge_id: string, source_hmo_id: string, destination_hmo_id: string, moved_counts: array<string, int>} */
@@ -75,6 +78,9 @@ final class HmoMerger
             DB::table('hmos')->where('id', $destinationId)->update(['updated_by' => $admin->id, 'updated_at' => now()]);
 
             $this->audit->record('hmo.merged', 'hmo', $sourceId, ['destination_hmo_id' => $destinationId, 'reason' => trim($reason), 'moved_counts' => $moved, 'merge_id' => $mergeId]);
+            // The source leaves the search index, the destination gains its aliases.
+            $this->outbox->record(new HmoDirectoryChanged($sourceId));
+            $this->outbox->record(new HmoDirectoryChanged($destinationId));
 
             return ['merge_id' => $mergeId, 'source_hmo_id' => $sourceId, 'destination_hmo_id' => $destinationId, 'moved_counts' => $moved];
         });

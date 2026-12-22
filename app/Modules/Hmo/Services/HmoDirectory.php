@@ -4,10 +4,12 @@ namespace App\Modules\Hmo\Services;
 
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Hmo\Contracts\HmoNameNormalizer;
+use App\Modules\Hmo\Events\HmoDirectoryChanged;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Hmo\Models\Hmo;
 use App\Modules\Users\Models\User;
 use App\Shared\Exceptions\InvalidValue;
+use App\Shared\Services\Outbox;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -24,6 +26,7 @@ final class HmoDirectory
         private readonly HmoNameNormalizer $normalizer,
         private readonly HmoDuplicates $duplicates,
         private readonly RecordsAudit $audit,
+        private readonly Outbox $outbox,
     ) {}
 
     /**
@@ -82,6 +85,7 @@ final class HmoDirectory
 
             $this->audit->record('hmo.created', 'hmo', $id, ['verification_status' => $hmo->verification_status, 'organization_type' => $data['organization_type']]);
             $this->duplicates->scan($id);
+            $this->outbox->record(new HmoDirectoryChanged($id));
 
             return $hmo->refresh();
         });
@@ -133,6 +137,7 @@ final class HmoDirectory
             if ($renamed) {
                 $this->duplicates->scan($id);
             }
+            $this->outbox->record(new HmoDirectoryChanged($id));
 
             return $hmo->refresh();
         });
@@ -174,6 +179,7 @@ final class HmoDirectory
             }
             $this->audit->record('hmo.alias_added', 'hmo', $hmoId, ['alias_id' => $id, 'alias_type' => $data['alias_type']]);
             $this->duplicates->scan($hmoId);
+            $this->outbox->record(new HmoDirectoryChanged($hmoId));
 
             return $id;
         });

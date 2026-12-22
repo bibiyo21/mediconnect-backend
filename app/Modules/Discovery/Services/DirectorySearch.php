@@ -3,11 +3,12 @@
 namespace App\Modules\Discovery\Services;
 
 use App\Modules\Clinics\Models\Clinic;
+use App\Modules\Hmo\Models\Hmo;
 use App\Modules\Specialties\Models\Specialty;
 use App\Shared\Contracts\SearchEngine;
 use App\Shared\Search\SearchUnavailable;
 
-/** Clinic search and specialty autocomplete, with the same cache, breaker and fallback as doctor search. */
+/** Clinic search, specialty and HMO autocomplete, with the same cache, breaker and fallback as doctor search. */
 final class DirectorySearch
 {
     public function __construct(
@@ -16,6 +17,7 @@ final class DirectorySearch
         private readonly SearchCache $cache,
         private readonly CircuitBreaker $breaker,
         private readonly DirectoryDocuments $documents,
+        private readonly HmoDocuments $hmoDocuments,
     ) {}
 
     /**
@@ -77,6 +79,44 @@ final class DirectorySearch
 
             return ['results' => array_values($rows->map(fn (Specialty $s) => self::specialty(['specialty_id' => $s->id, 'id' => $s->id, 'name' => $s->name, 'kind' => 'SPECIALTY', 'doctor_count' => 0]))->all()), 'found' => $rows->count(), 'page' => 1, 'per_page' => $limit];
         });
+    }
+
+    /**
+     * Autocomplete only, never an identity decision (§13.2: `/hmos/match` does that). The index only ranks ids; names come from
+     * PostgreSQL, so an organization that stopped being public is never shown, even while its document or a cached result lingers (D-29).
+     *
+     * @return array{results: list<array<string, mixed>>, found: int, page: int, per_page: int, degraded: bool, cache_hit: bool}
+     */
+    public function hmos(?string $text, int $limit): array
+    {
+        $q = QueryNormalizer::text($text);
+
+        $result = $this->run('hmos', ['q' => mb_strtolower($q), 'limit' => $limit], function () use ($q, $limit) {
+            $raw = $this->engine->search($this->collections->alias('hmos'), ['q' => $q === '' ? '*' : $q, 'query_by' => 'name,aliases,legal_name', 'query_by_weights' => '4,3,2', 'prefix' => true, 'num_typos' => 1, 'per_page' => $limit, 'sort_by' => $q === '' ? 'name:asc' : '_text_match:desc,name:asc']);
+
+            return ['results' => array_values(array_map(fn (array $h) => ['id' => (string) $h['document']['hmo_id']], (array) ($raw['hits'] ?? []))), 'found' => (int) ($raw['found'] ?? 0), 'page' => 1, 'per_page' => $limit];
+        }, function () use ($q, $limit) {
+            $like = '%'.addcslashes(mb_strtolower($q), '%_\\').'%';
+            $query = $this->hmoDocuments->listed()->when($q !== '', fn ($b) => $b->where(fn ($w) => $w
+                ->whereRaw('f_unaccent(lower(canonical_name)) LIKE f_unaccent(?)', [$like])
+                ->orWhereRaw('f_unaccent(lower(legal_name)) LIKE f_unaccent(?)', [$like])
+                ->orWhereRaw("EXISTS (SELECT 1 FROM hmo_aliases a WHERE a.hmo_id = hmos.id AND a.verification_status = 'VERIFIED' AND f_unaccent(lower(a.alias_name)) LIKE f_unaccent(?))", [$like])));
+            $ids = $query->orderBy('canonical_name')->orderBy('id')->limit($limit)->pluck('id');
+
+            return ['results' => array_values($ids->map(fn ($id) => ['id' => (string) $id])->all()), 'found' => $ids->count(), 'page' => 1, 'per_page' => $limit];
+        });
+
+        $ids = array_column($result['results'], 'id');
+        $listed = $this->hmoDocuments->listed()->whereKey($ids)->get()->keyBy('id');
+        $result['results'] = [];
+        foreach ($ids as $id) {
+            $hmo = $listed->get($id);
+            if ($hmo instanceof Hmo) {
+                $result['results'][] = ['id' => $hmo->id, 'name' => $hmo->getAttribute('canonical_name'), 'organization_type' => $hmo->getAttribute('organization_type')];
+            }
+        }
+
+        return $result;
     }
 
     /**

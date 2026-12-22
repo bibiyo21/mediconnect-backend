@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 
-/** HMO directory (Phase 7A): name normalization, matching, patient submissions, duplicate review, merge, plans and memberships. Import and search follow in 7A-2 and 7A-5. */
+/** HMO directory (Phase 7A): name normalization, matching, patient submissions, duplicate review, merge, plans and memberships. Import follows in 7A-2; search lives in Discovery. */
 final class HmoServiceProvider extends ServiceProvider
 {
     public function register(): void

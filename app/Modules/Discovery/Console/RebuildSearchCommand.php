@@ -5,9 +5,11 @@ namespace App\Modules\Discovery\Console;
 use App\Modules\Clinics\Models\Clinic;
 use App\Modules\Discovery\Jobs\IndexClinicSearchDocument;
 use App\Modules\Discovery\Jobs\IndexDoctorSearchDocument;
+use App\Modules\Discovery\Jobs\IndexHmoSearchDocument;
 use App\Modules\Discovery\Jobs\IndexSpecialtySearchDocument;
 use App\Modules\Discovery\Services\DirectoryDocuments;
 use App\Modules\Discovery\Services\DoctorDocuments;
+use App\Modules\Discovery\Services\HmoDocuments;
 use App\Modules\Discovery\Services\SearchCollections;
 use App\Modules\Discovery\Services\SearchIndexer;
 use App\Modules\Doctors\Models\DoctorProfile;
@@ -23,7 +25,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class RebuildSearchCommand extends Command
 {
-    protected $signature = 'search:rebuild {collection : doctors, clinics, specialties or all} {--chunk=500}';
+    protected $signature = 'search:rebuild {collection : doctors, clinics, specialties, hmos or all} {--chunk=500}';
 
     protected $description = 'Rebuild a search collection from PostgreSQL and swap it in without downtime';
 
@@ -31,9 +33,10 @@ final class RebuildSearchCommand extends Command
         'doctors' => 'doctors.directory_changed',
         'clinics' => 'clinics.directory_changed',
         'specialties' => 'specialties.catalog_changed',
+        'hmos' => 'hmos.directory_changed',
     ];
 
-    public function handle(SearchCollections $collections, SearchEngine $engine, SearchIndexer $indexer, DoctorDocuments $doctors, DirectoryDocuments $directory): int
+    public function handle(SearchCollections $collections, SearchEngine $engine, SearchIndexer $indexer, DoctorDocuments $doctors, DirectoryDocuments $directory, HmoDocuments $hmos): int
     {
         if (! $engine->healthy()) {
             $this->error('The search engine is not reachable.');
@@ -53,6 +56,7 @@ final class RebuildSearchCommand extends Command
                 'doctors' => DoctorProfile::where('onboarding_status', 'ACTIVE')->orderBy('id')->pluck('id'),
                 'clinics' => Clinic::where('status', 'ACTIVE')->orderBy('id')->pluck('id'),
                 'specialties' => Specialty::where('is_active', true)->orderBy('id')->pluck('id'),
+                'hmos' => $hmos->listed()->orderBy('id')->pluck('id'),
                 default => throw new \InvalidArgumentException("Unknown search collection: {$name}"),
             };
             foreach ($ids->chunk($chunk) as $batch) {
@@ -61,6 +65,7 @@ final class RebuildSearchCommand extends Command
                     $built = match ($name) {
                         'doctors' => $doctors->forDoctor((string) $id),
                         'clinics' => $directory->forClinic((string) $id),
+                        'hmos' => $hmos->forHmo((string) $id),
                         default => $directory->forSpecialty((string) $id),
                     };
                     array_push($documents, ...$built);
@@ -85,6 +90,7 @@ final class RebuildSearchCommand extends Command
             match ($name) {
                 'doctors' => IndexDoctorSearchDocument::dispatch((string) $id),
                 'clinics' => IndexClinicSearchDocument::dispatch((string) $id),
+                'hmos' => IndexHmoSearchDocument::dispatch((string) $id),
                 default => IndexSpecialtySearchDocument::dispatch((string) $id),
             };
         }

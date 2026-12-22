@@ -130,6 +130,19 @@ return [
                 'synonym_sets' => [env('SEARCH_SYNONYM_SET', 'medical')],
             ],
         ],
+        // Autocomplete only (7A): active, verified organizations and their verified aliases (D-29). No member data.
+        'hmos' => [
+            'version' => 1,
+            'schema' => [
+                'fields' => [
+                    ['name' => 'hmo_id', 'type' => 'string', 'facet' => true],
+                    ['name' => 'name', 'type' => 'string', 'sort' => true],
+                    ['name' => 'legal_name', 'type' => 'string'],
+                    ['name' => 'aliases', 'type' => 'string[]', 'optional' => true],
+                    ['name' => 'updated_at', 'type' => 'int64'],
+                ],
+            ],
+        ],
         'specialties' => [
             'version' => 1,
             'schema' => [

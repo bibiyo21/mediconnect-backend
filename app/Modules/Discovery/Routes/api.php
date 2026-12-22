@@ -9,6 +9,7 @@ Route::prefix('search')->middleware('throttle:60,1')->group(function () {
     Route::get('doctors', [SearchController::class, 'doctors']);
     Route::get('clinics', [SearchController::class, 'clinics']);
     Route::get('specialties', [SearchController::class, 'specialties']);
+    Route::get('hmos', [SearchController::class, 'hmos']);
 });
 
 /* Search curation (D-42): synonyms, zero-result queue, metrics. */
