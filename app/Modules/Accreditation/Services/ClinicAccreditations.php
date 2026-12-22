@@ -138,7 +138,8 @@ final class ClinicAccreditations
     {
         $seen = DB::table('hmo_clinic_accreditations')->where('id', $id)->first() ?? throw HmoRefused::notFound('The accreditation');
         $this->locks->transaction(function () use ($admin, $id, $to, $note, $seen) {
-            $this->locks->lockForUse($seen->hmo_id, $to === 'VERIFIED');
+            // Rejecting or withdrawing stays possible after a merge, so a row left on the merged organization can be closed.
+            $this->locks->lockForUse($seen->hmo_id, $to === 'VERIFIED', $to !== 'VERIFIED');
             $row = $this->lock($id);
             if ($row->hmo_id !== $seen->hmo_id) {
                 throw HmoRefused::busy();

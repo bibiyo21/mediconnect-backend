@@ -2,6 +2,7 @@
 
 use App\Modules\Accreditation\Contracts\HmoEligibility;
 use App\Modules\Hmo\Contracts\ErasesPatientMemberships;
+use App\Modules\Hmo\ValueObjects\MembershipNumber;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Services\RoleAssignment;
@@ -406,4 +407,107 @@ it('shows an organization the register no longer lists with a warning, refuses i
     expect(DB::table('appointments')->count())->toBe(1);
     hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
     hmo_decide($this->manager, hmo_check_id(), 'VERIFIED')->assertOk();
+});
+
+/* Review of the gate fixes: m-1 to m-8 and n-2. */
+
+it('ends a waiting source row that clashes at the destination, so nothing undecided stays on the merged organization (m-1)', function () {
+    DB::table('hmo_doctor_acceptance')->update(['verification_status' => 'SELF_REPORTED', 'verified_by' => null, 'verified_at' => null]);
+    DB::table('hmo_clinic_accreditations')->update(['verification_status' => 'PENDING']);
+    $destination = hmo_org('Sinag Care');
+    hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['verification_status' => 'SELF_REPORTED']);
+    hmo_waiting_accreditation($this->locationId, $destination, $this->reviewer);
+
+    expect(hmo_merge_into($this->hmo, $destination))->toMatchArray(['ended_hmo_doctor_acceptance' => 1, 'ended_hmo_clinic_accreditations' => 1,
+        'skipped_hmo_doctor_acceptance' => 0, 'skipped_hmo_clinic_accreditations' => 0]);
+    expect(DB::table('hmo_doctor_acceptance')->whereIn('verification_status', ['SELF_REPORTED', 'PENDING'])->pluck('hmo_id')->all())->toBe([$destination])
+        ->and(DB::table('hmo_clinic_accreditations')->where('verification_status', 'PENDING')->pluck('hmo_id')->all())->toBe([$destination])
+        ->and(DB::table('hmo_accreditation_events')->where('to_status', 'EXPIRED')->count())->toBe(1)
+        ->and(DB::table('audit_logs')->where('action', 'hmo.acceptance_ended')->count())->toBe(1);
+});
+
+it('lets an administrator reject or withdraw a row an earlier merge left on the merged organization, never verify it (m-1)', function () {
+    $destination = hmo_org('Sinag Care');
+    DB::table('hmos')->where('id', $this->hmo)->update(['status' => 'MERGED', 'merged_into_hmo_id' => $destination, 'is_active' => false]);
+    $acceptance = (string) DB::table('hmo_doctor_acceptance')->value('id');
+    $waiting = hmo_waiting_accreditation($this->locationId, $this->hmo, $this->reviewer, ['effective_from' => '2027-02-01']);
+    [, $admin] = admin_session();
+
+    hmo_call('POST', "admin/hmo-reviews/accreditations/{$waiting}/verify", $admin)->assertStatus(409)->assertJsonPath('reason_code', 'hmo_merged');
+    hmo_call('POST', "admin/hmo-reviews/accreditations/{$waiting}/reject", $admin, ['note' => 'Merged organization'])->assertOk();
+    hmo_call('POST', "admin/hmo-reviews/acceptances/{$acceptance}/reject", $admin, ['note' => 'Merged organization'])->assertOk();
+});
+
+it('does not let a lapsed verified row end a waiting renewal, and counts a longer request a merge replaced (m-2)', function () {
+    DB::table('hmo_doctor_acceptance')->update(['effective_until' => '2027-03-02']);
+    DB::table('hmo_clinic_accreditations')->update(['effective_until' => '2027-03-31']);
+    $destination = hmo_org('Sinag Care');
+    $renewal = hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['verification_status' => 'SELF_REPORTED', 'effective_until' => '2027-12-31']);
+    $pending = hmo_waiting_accreditation($this->locationId, $destination, $this->reviewer, ['effective_until' => '2027-12-31']);
+
+    expect(hmo_merge_into($this->hmo, $destination))->toMatchArray(['replaced_hmo_doctor_acceptance' => 0, 'ended_hmo_doctor_acceptance' => 1,
+        'replaced_hmo_clinic_accreditations' => 1, 'replaced_longer_waiting_requests' => 1]);
+    expect(DB::table('hmo_doctor_acceptance')->where('id', $renewal)->value('verification_status'))->toBe('SELF_REPORTED')
+        ->and(DB::table('hmo_clinic_accreditations')->where('id', $pending)->value('verification_status'))->toBe('EXPIRED');
+});
+
+it('records which acceptance a merge ended and who had verified it (m-3)', function () {
+    $destination = hmo_org('Sinag Care');
+    $short = hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['effective_until' => '2027-03-09']);
+    hmo_merge_into($this->hmo, $destination);
+
+    $log = DB::table('audit_logs')->where('action', 'hmo.acceptance_ended')->sole();
+    $merge = DB::table('hmo_merge_history')->sole();
+    expect($log->subject_id)->toBe($short)
+        ->and(json_decode($log->changes, true))->toMatchArray(['from' => 'VERIFIED', 'verified_by' => $this->reviewer, 'because' => 'merge', 'merge_id' => $merge->id, 'destination_hmo_id' => $destination]);
+});
+
+it('keeps the approval (LOA) rule of a verified row that loses in a merge (n-2)', function (string $winner) {
+    $destination = hmo_org('Sinag Care');
+    $other = hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['effective_until' => $winner === 'source' ? '2027-06-30' : null]);
+    DB::table('hmo_doctor_acceptance')->where('hmo_id', $this->hmo)->update(['effective_until' => $winner === 'source' ? null : '2027-06-30']);
+    DB::table('hmo_doctor_acceptance')->where('hmo_id', $winner === 'source' ? $destination : $this->hmo)->update(['loa_required' => true]);
+
+    expect(hmo_merge_into($this->hmo, $destination)['loa_required_kept_hmo_doctor_acceptance'])->toBe(1);
+    $live = DB::table('hmo_doctor_acceptance')->where('hmo_id', $destination)->where('verification_status', 'VERIFIED')->sole();
+    expect($live->loa_required)->toBeTrue()->and($live->id === $other)->toBe($winner === 'destination');
+})->with(['source', 'destination']);
+
+it('refuses to merge a listed organization into one the register does not list (m-4)', function () {
+    $destination = hmo_org('Sinag Care');
+    DB::table('hmos')->where('id', $destination)->update(['regulatory_status' => 'NOT_LISTED']);
+    [, $admin] = admin_session();
+
+    hmo_call('POST', "admin/hmos/{$this->hmo}/merge", $admin, ['destination_hmo_id' => $destination, 'reason' => 'Wrong direction'])
+        ->assertStatus(422)->assertJsonPath('reason_code', 'destination_not_on_register');
+    expect(DB::table('hmo_merge_history')->count())->toBe(0);
+});
+
+it('shows staff the organization a left-behind card belongs to now, and treats its copies as one card (m-5, m-8, n-1)', function () {
+    hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
+    $destination = hmo_org('Sinag Care');
+    $copy = hmo_membership($this->profile, $destination);
+    hmo_merge_into($this->hmo, $destination);
+
+    hmo_call('GET', "hmos/coverage-checks?clinic_location_id={$this->locationId}", $this->manager)->assertOk()->assertJsonPath('data.0.hmo_name', 'Sinag Care');
+
+    $child = hmo_child($this->headers);
+    hmo_call('POST', 'patients/me/hmo-memberships', $this->headers, ['patient_profile_id' => $child, 'hmo_id' => $destination, 'membership_number' => 'SYN-7777',
+        'member_name' => 'Synthetic Child', 'principal_member_id' => $this->card, 'relationship_to_principal' => 'CHILD'])->assertCreated();
+
+    DB::table('hmo_memberships')->where('id', $this->card)->update(['membership_number_hash' => MembershipNumber::from('SYN-0001')->blindIndexes()[0]]);
+    DB::table('hmo_memberships')->where('id', $copy)->update(['retired_at' => now()]);
+    hmo_call('POST', 'patients/me/hmo-memberships', $this->headers, ['patient_profile_id' => $this->profile, 'hmo_id' => $destination, 'membership_number' => 'SYN-0001',
+        'member_name' => 'Synthetic Member'])->assertStatus(409)->assertJsonPath('reason_code', 'membership_exists');
+});
+
+it('tells staff and the patient why a moved visit cannot be confirmed (m-6)', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    $list = fn () => hmo_call('GET', "hmos/coverage-checks?clinic_location_id={$this->locationId}", $this->manager)->assertOk()->json('data.0.blocking_reason');
+    expect($list())->toBeNull();
+
+    DB::table('hmo_memberships')->where('id', $this->card)->update(['valid_until' => '2027-03-10']);
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk();
+    expect($list()['code'])->toBe('membership_not_valid_on_date');
+    hmo_call('GET', "appointments/{$id}", $this->headers)->assertOk()->assertJsonPath('data.coverage.blocking_reason.code', 'membership_not_valid_on_date');
 });

@@ -1472,7 +1472,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code acceptance_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code acceptance_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1616,7 +1616,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code accreditation_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code accreditation_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -3359,6 +3359,16 @@
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
                     },
+                    "503": {
+                        "description": "DEPENDENCY_UNAVAILABLE (reason_code scanner_unavailable): the file could not be scanned for malware. Retry later.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
                     "403": {
                         "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
                         "content": {
@@ -4200,7 +4210,14 @@
                         "$ref": "#/components/responses/AuthenticationException"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationException"
+                        "description": "VALIDATION_FAILED: errors lists the invalid fields; reason_code same_hmo, destination_not_found, destination_not_active, destination_not_verified or destination_not_on_register (a listed organization is never merged into an unlisted one).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
@@ -27106,9 +27123,6 @@
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
                     },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationException"
-                    },
                     "409": {
                         "description": "QUEUE_NOT_STARTED (the doctor has not checked in; patient app only), REGISTRATION_NOT_ALLOWED (reason_code: remote_registration_off, mobile_not_verified, doctor_unavailable, doctor_checked_out, no_walkin_hours_today, doctor_not_active, location_not_active), QUEUE_CLOSED (reason_code: paused, closed, cutoff_passed, clinic_closed_today), QUEUE_FULL (patient app), CAPACITY_OVERRIDE_REQUIRED (staff and doctor: errors.current and errors.capacity; resend with capacity_override), ENTRY_ALREADY_LIVE (errors.entry_id), DAILY_LIMIT_REACHED (reason_code: live_entries_per_patient or patients_per_account_per_day; errors.limit), LATE_RISK_ACK_REQUIRED (send acknowledge_late_risk), CONCURRENT_MODIFICATION (retry with the same key: it is released). Reuse the Idempotency-Key only for a retry of the same body: any other 4xx is replayed for 48 hours.",
                         "content": {
@@ -27121,6 +27135,16 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "VALIDATION_FAILED: errors lists the invalid fields. For a saved HMO card the rules refused, reason_code is one of membership_not_found, membership_retired, membership_pending_organization, membership_not_valid_on_date, hmo_not_accepted, clinic_not_accredited or hmo_not_on_register.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -29286,7 +29310,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "HMO only. A visit is confirmed whatever coverage says. When the status is REJECTED or UNAVAILABLE the patient may consent to\npay (POST /hmos/coverage-checks/{id}/self-pay-consent) or cancel.",
+                        "description": "HMO only. A visit is confirmed whatever coverage says. When the status is REJECTED or UNAVAILABLE the patient may consent to\npay (POST /hmos/coverage-checks/{id}/self-pay-consent) or cancel. `blocking_reason` is set when coverage cannot be confirmed as the visit stands (for example after a move): warn the reader.",
                         "properties": {
                             "id": {
                                 "type": "string"
@@ -29316,6 +29340,24 @@
                             },
                             "self_pay_consented": {
                                 "type": "boolean"
+                            },
+                            "blocking_reason": {
+                                "type": [
+                                    "object",
+                                    "null"
+                                ],
+                                "properties": {
+                                    "code": {
+                                        "type": "string"
+                                    },
+                                    "message": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "code",
+                                    "message"
+                                ]
                             }
                         },
                         "required": [
@@ -29323,7 +29365,8 @@
                             "status",
                             "loa_required",
                             "checked_at",
-                            "self_pay_consented"
+                            "self_pay_consented",
+                            "blocking_reason"
                         ]
                     },
                     "doctor_service_mode_id": {
@@ -31283,6 +31326,25 @@
                             "null"
                         ]
                     },
+                    "blocking_reason": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Why coverage cannot be confirmed for this visit as it stands. Show it before staff call the HMO. Null when nothing blocks it.",
+                        "properties": {
+                            "code": {
+                                "type": "string"
+                            },
+                            "message": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "code",
+                            "message"
+                        ]
+                    },
                     "self_pay_consented": {
                         "type": "boolean",
                         "description": "The patient agreed to pay the fee themselves."
@@ -31302,6 +31364,7 @@
                     "membership_number_masked",
                     "loa_required",
                     "checked_at",
+                    "blocking_reason",
                     "self_pay_consented",
                     "created_at"
                 ],
@@ -33016,6 +33079,7 @@
                             "destination_not_found",
                             "destination_not_active",
                             "destination_not_verified",
+                            "destination_not_on_register",
                             "source_already_merged",
                             "version_required",
                             "file_too_large",
@@ -33548,8 +33612,8 @@
                         "type": "string"
                     },
                     "regulator_not_listed": {
-                        "type": "string",
-                        "description": "True when the regulator's register does not list this organization: show a warning. It cannot be used for a new visit (`hmo_not_on_register`). @var bool"
+                        "type": "boolean",
+                        "description": "True when the regulator's register does not list this organization: show a warning. It cannot be used for a new visit (`hmo_not_on_register`)."
                     }
                 },
                 "required": [

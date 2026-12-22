@@ -52,7 +52,15 @@ interface CoverageChecks
     /**
      * What anyone who may read the appointment is told. No membership data.
      *
-     * @return array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool}|null
+     * @return array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null
      */
     public function summary(string $appointmentId): ?array;
+
+    /**
+     * Why each unanswered check of a live visit could not be confirmed today, read without locks: for showing only, never to decide a write.
+     *
+     * @param  list<string>  $checkIds
+     * @return array<string, array{code: string, message: string}> keyed by check id; absent when nothing blocks it
+     */
+    public function blockingReasons(array $checkIds): array;
 }

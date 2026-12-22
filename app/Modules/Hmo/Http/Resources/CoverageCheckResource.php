@@ -31,6 +31,12 @@ final class CoverageCheckResource extends JsonResource
             'membership_number_masked' => $r->membership_number_last4 === null ? null : '••••'.$r->membership_number_last4,
             'loa_required' => $r->loa_required === null ? null : (bool) $r->loa_required,
             'checked_at' => $at($r->checked_at),
+            /**
+             * Why coverage cannot be confirmed for this visit as it stands. Show it before staff call the HMO. Null when nothing blocks it.
+             *
+             * @var array{code: string, message: string}|null
+             */
+            'blocking_reason' => $r->blocking_reason,
             /** The patient agreed to pay the fee themselves. */
             'self_pay_consented' => $r->self_pay_fallback_consent_id !== null,
             'created_at' => (string) $at($r->created_at),

@@ -21,5 +21,5 @@ interface OrganizationLocks
      * Inside {@see self::transaction()}: locks the organization FOR SHARE. 404 when unknown, 409 `hmo_merged` when merged away, and with
      * $requireListed 422 `hmo_not_verified` unless it is active and verified (D-29). Call it before locking any child row.
      */
-    public function lockForUse(string $hmoId, bool $requireListed = true): \stdClass;
+    public function lockForUse(string $hmoId, bool $requireListed = true, bool $allowMerged = false): \stdClass;
 }

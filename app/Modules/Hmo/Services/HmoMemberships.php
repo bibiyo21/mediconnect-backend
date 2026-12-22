@@ -209,7 +209,7 @@ final class HmoMemberships implements ErasesPatientMemberships
     private function assertConsistent(User $user, HmoMembership $m, bool $checkPlan = true, bool $checkPrincipal = true): void
     {
         // A card a merge had to leave behind belongs with the plans and cards of the organization the old one became.
-        $hmoIds = $m->hmo_id === null ? [] : [$this->redirects->resolve($m->hmo_id)['id'], $m->hmo_id];
+        $hmoIds = $m->hmo_id === null ? [] : $this->redirects->group($m->hmo_id);
         $planId = $m->getAttribute('hmo_plan_id');
         if ($checkPlan && $planId !== null && ! DB::table('hmo_plans')->where('id', $planId)->where('hmo_id', $hmoIds === [] ? null : $hmoIds[0])->where('verification_status', 'VERIFIED')->exists()) {
             throw HmoRefused::field('hmo_plan_id', 'plan_not_found', 'Choose a verified plan of this organization.');
@@ -235,7 +235,9 @@ final class HmoMemberships implements ErasesPatientMemberships
     private function assertNotSaved(HmoMembership $m, MembershipNumber $number): void
     {
         $query = DB::table('hmo_memberships')->where('patient_profile_id', $m->patient_profile_id)->whereNull('retired_at')->where('id', '<>', $m->id)
-            ->whereIn('membership_number_hash', $number->blindIndexes())->where('hmo_id', $m->hmo_id)->where('hmo_submission_id', $m->hmo_submission_id);
+            ->whereIn('membership_number_hash', $number->blindIndexes())->where('hmo_submission_id', $m->hmo_submission_id)
+            // The same card under an organization that was merged into this one is the same card.
+            ->when($m->hmo_id === null, fn ($q) => $q->whereNull('hmo_id'), fn ($q) => $q->whereIn('hmo_id', $this->redirects->group((string) $m->hmo_id)));
         if ($query->exists()) {
             throw new HmoRefused('membership_exists', 'This card is already saved for this patient.');
         }

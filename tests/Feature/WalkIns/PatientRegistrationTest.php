@@ -258,6 +258,10 @@ it('takes a saved HMO card of the patient who registers, checks it, and opens a 
     DB::table('hmo_clinic_accreditations')->insert(['id' => (string) Str::uuid7(), 'clinic_location_id' => $this->w['location'], 'hmo_id' => $hmo,
         'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'created_by' => $by]);
 
+    DB::table('hmos')->where('id', $hmo)->update(['regulatory_status' => 'NOT_LISTED']);
+    register_walkin($this->headers, $body)->assertStatus(422)->assertJsonPath('reason_code', 'hmo_not_on_register');
+    DB::table('hmos')->where('id', $hmo)->update(['regulatory_status' => 'UNKNOWN']);
+
     register_walkin($this->headers, $body)->assertCreated();
 
     expect(DB::table('walkin_queue_entries')->sole()->hmo_membership_id)->toBe($card)

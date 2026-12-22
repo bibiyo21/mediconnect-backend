@@ -14,4 +14,12 @@ final class HmoRedirects
 
         return $to === null ? ['id' => $id, 'redirected_from' => null] : ['id' => (string) $to, 'redirected_from' => $id];
     }
+
+    /** @return list<string> the organization the id stands for, then every organization merged into it */
+    public function group(string $id): array
+    {
+        $to = $this->resolve($id)['id'];
+
+        return array_values([$to, ...DB::table('hmo_redirects')->where('new_hmo_id', $to)->pluck('old_hmo_id')->map(fn ($old) => (string) $old)->all()]);
+    }
 }

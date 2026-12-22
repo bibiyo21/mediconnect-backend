@@ -65,7 +65,7 @@ final class CoverageDecisions
         // Patient names and visit times are read here (§26.2): who, where and how many, never whose.
         $this->audit->record('hmo.coverage_checks_viewed', 'clinic_location', $locationId, ['count' => count($rows)]);
 
-        return new LengthAwarePaginator($rows, $total, $perPage, $page);
+        return new LengthAwarePaginator($this->explain($rows), $total, $perPage, $page);
     }
 
     /** @param  array{status: string, expected_starts_at?: string|null, loa_reference?: string|null, notes?: string|null}  $data */
@@ -200,13 +200,27 @@ final class CoverageDecisions
 
     private function find(string $id): \stdClass
     {
-        return $this->query()->where('c.id', $id)->first($this->columns()) ?? throw HmoRefused::notFound('The coverage check');
+        return $this->explain([$this->query()->where('c.id', $id)->first($this->columns()) ?? throw HmoRefused::notFound('The coverage check')])[0];
+    }
+
+    /**
+     * @param  array<int, \stdClass>  $rows
+     * @return array<int, \stdClass> each with the reason it could not be confirmed now, or null
+     */
+    private function explain(array $rows): array
+    {
+        $reasons = $this->checks->blockingReasons(array_values(array_map(fn (\stdClass $r) => (string) $r->id, $rows)));
+        foreach ($rows as $row) {
+            $row->blocking_reason = $reasons[(string) $row->id] ?? null;
+        }
+
+        return $rows;
     }
 
     private function query(): Builder
     {
         return DB::table('hmo_coverage_checks as c')->join('hmo_memberships as m', 'm.id', '=', 'c.hmo_membership_id')
-            ->leftJoin('hmos as h', 'h.id', '=', 'm.hmo_id')
+            ->leftJoin('hmo_redirects as r', 'r.old_hmo_id', '=', 'm.hmo_id')->leftJoin('hmos as h', 'h.id', '=', DB::raw('COALESCE(r.new_hmo_id, m.hmo_id)'))
             ->leftJoin('appointments as a', 'a.id', '=', 'c.appointment_id')->leftJoin('walkin_queue_entries as e', 'e.id', '=', 'c.walkin_queue_entry_id')
             ->join('patient_profiles as pp', 'pp.id', '=', 'm.patient_profile_id');
     }

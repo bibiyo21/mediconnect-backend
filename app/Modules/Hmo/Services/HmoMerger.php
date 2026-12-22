@@ -19,8 +19,11 @@ use Throwable;
  *
  * A child row that would collide with a unique key at the destination stays on the source (still reachable through the redirect) and is
  * counted as skipped, except that a verified acceptance or accreditation is never lost to a weaker one: a destination row that is still
- * waiting, or verified for a shorter period, is ended (`replaced_*`) and the verified source row moves. A skipped card still books: its
- * organization is resolved through the redirect. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
+ * waiting, or verified for a shorter period, is ended (`replaced_*`) and the verified source row moves; a waiting row is only replaced by a
+ * source row that is still in date. A clashing source row that waits for review, or has lapsed, is ended (`ended_*`) and moves with the
+ * history, so nothing undecided stays on the merged organization. A verified row that loses passes on its `loa_required`. Every ended row is
+ * recorded (accreditation event, or an audit entry for an acceptance). A skipped card still books: its organization is resolved through the
+ * redirect. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
  * only some plans would leave acceptance rows pointing at the wrong organization.
  * Import records keep their original ids (they are history). Search documents of both organizations are rebuilt through the outbox.
  */
@@ -29,6 +32,15 @@ final class HmoMerger
     /** `a` is a verified row of the source, `x` the destination row on the same key that waits for review or is verified for a shorter period. */
     private const WEAKER = "a.hmo_id = ? AND x.hmo_id = ? AND a.verification_status = 'VERIFIED' AND (x.verification_status IN ('SELF_REPORTED', 'PENDING')
         OR (x.verification_status = 'VERIFIED' AND x.effective_until IS NOT NULL AND (a.effective_until IS NULL OR a.effective_until > x.effective_until)))";
+
+    /** `a` is a source row that would clash at the destination and has nothing to lose: still waiting, or verified but lapsed (today bound). */
+    private const STALE = "a.hmo_id = ? AND x.hmo_id = ? AND (a.verification_status IN ('SELF_REPORTED', 'PENDING')
+        OR (a.verification_status = 'VERIFIED' AND a.effective_until < ?::date))";
+
+    private const ACCREDITATION_KEY = 'a.clinic_location_id = x.clinic_location_id AND a.effective_from = x.effective_from';
+
+    private const ACCEPTANCE_KEY = 'a.doctor_profile_id = x.doctor_profile_id AND a.hmo_plan_id IS NOT DISTINCT FROM x.hmo_plan_id AND a.clinic_location_id IS NOT DISTINCT FROM x.clinic_location_id
+        AND a.consultation_type = x.consultation_type AND a.effective_from = x.effective_from';
 
     /** As ReviewRules::endedOn, with today bound: ended today, never before the row's own start. */
     private const END = "verification_status = 'EXPIRED', updated_at = now(),
@@ -70,13 +82,17 @@ final class HmoMerger
             if ($source->verification_status === 'VERIFIED' && $destination->verification_status !== 'VERIFIED') {
                 throw HmoRefused::field('destination_hmo_id', 'destination_not_verified', 'A verified organization can only be merged into another verified one.');
             }
+            // New visits are refused for an organization the register no longer lists, so patients of a listed one are never moved into it.
+            if ($source->regulatory_status !== 'NOT_LISTED' && $destination->regulatory_status === 'NOT_LISTED') {
+                throw HmoRefused::field('destination_hmo_id', 'destination_not_on_register', 'The organization to merge into is not on the regulator\'s current list. Merge in the other direction, or correct its status first.');
+            }
             $this->assertNoPlanCodeClash($sourceId, $destinationId);
 
-            $moved = $this->moveChildren($admin, $sourceId, $destinationId);
+            $mergeId = (string) Str::uuid7();
+            $moved = $this->moveChildren($admin, $sourceId, $destinationId, $mergeId);
             $moved['skipped_source_name_alias'] = $this->keepSourceNameResolvable($source, $destination);
             $this->closeDuplicateCandidates($admin, $sourceId, $destinationId);
 
-            $mergeId = (string) Str::uuid7();
             $snapshot = (string) DB::selectOne('SELECT to_jsonb(h)::text AS j FROM hmos h WHERE h.id = ?', [$sourceId])?->j;
             DB::table('hmo_merge_history')->insert([
                 'id' => $mergeId, 'source_hmo_id' => $sourceId, 'destination_hmo_id' => $destinationId, 'merged_by' => $admin->id, 'reason' => trim($reason),
@@ -116,7 +132,7 @@ final class HmoMerger
     }
 
     /** @return array<string, int> */
-    private function moveChildren(User $admin, string $source, string $destination): array
+    private function moveChildren(User $admin, string $source, string $destination, string $mergeId): array
     {
         $now = now();
         $moved = [];
@@ -127,8 +143,20 @@ final class HmoMerger
             // Rows a reviewer or the clinic is ending right now are waited for, so the comparison below sees their final status.
             DB::table($table)->whereIn('hmo_id', [$source, $destination])->orderBy('id')->lockForUpdate()->pluck('id');
         }
-        $moved['replaced_hmo_clinic_accreditations'] = $this->endWeakerAccreditations($admin, $source, $destination);
-        $moved['replaced_hmo_doctor_acceptance'] = $this->endWeakerAcceptances($source, $destination);
+        $today = now('Asia/Manila')->toDateString();
+        $because = ['merge_id' => $mergeId, 'source_hmo_id' => $source, 'destination_hmo_id' => $destination];
+        $moved['loa_required_kept_hmo_doctor_acceptance'] = $this->keepApprovalRule($source, $destination, $today, $because);
+        $moved['replaced_longer_waiting_requests'] = $this->countLongerWaiting('hmo_clinic_accreditations', self::ACCREDITATION_KEY, $source, $destination, $today)
+            + $this->countLongerWaiting('hmo_doctor_acceptance', self::ACCEPTANCE_KEY, $source, $destination, $today);
+
+        $accredited = [$source, $destination, $today];
+        $moved['replaced_hmo_clinic_accreditations'] = $this->endAccreditations($admin, 'x', "x.verification_status IN ('SELF_REPORTED', 'PENDING', 'VERIFIED')", self::ACCREDITATION_KEY, self::WEAKER, $accredited, $today,
+            'Replaced in a merge by the verified accreditation of the merged organization.');
+        $moved['replaced_hmo_doctor_acceptance'] = $this->endAcceptances('x', "x.verification_status NOT IN ('REJECTED', 'EXPIRED')", self::WEAKER, $accredited, $today, $because);
+        // Read after the replacements: a destination row just ended no longer clashes.
+        $moved['ended_hmo_clinic_accreditations'] = $this->endAccreditations($admin, 'a', "x.verification_status IN ('PENDING', 'VERIFIED')", self::ACCREDITATION_KEY, self::STALE, [$source, $destination, $today], $today,
+            'Ended in a merge: the organization it became already has a request or accreditation from the same date.');
+        $moved['ended_hmo_doctor_acceptance'] = $this->endAcceptances('a', "x.verification_status NOT IN ('REJECTED', 'EXPIRED')", self::STALE, [$source, $destination, $today], $today, $because);
         $moved['hmo_clinic_accreditations'] = DB::affectingStatement(
             'UPDATE hmo_clinic_accreditations a SET hmo_id = ?, updated_at = now() WHERE a.hmo_id = ?
              AND (a.verification_status IN (\'REJECTED\', \'EXPIRED\') OR NOT EXISTS (SELECT 1 FROM hmo_clinic_accreditations x WHERE x.hmo_id = ? AND x.clinic_location_id = a.clinic_location_id
@@ -155,30 +183,73 @@ final class HmoMerger
         return $moved;
     }
 
-    /** Each ended row keeps its place in the append-only accreditation history. */
-    private function endWeakerAccreditations(User $admin, string $source, string $destination): int
+    /** WEAKER replaces a waiting row only when the source row is still in date; it takes one binding more than the placeholders of the pair. */
+    private function condition(string $condition): string
     {
-        $rows = DB::select('SELECT x.id, x.verification_status FROM hmo_clinic_accreditations x JOIN hmo_clinic_accreditations a
-            ON a.clinic_location_id = x.clinic_location_id AND a.effective_from = x.effective_from WHERE '.self::WEAKER, [$source, $destination]);
+        return $condition === self::WEAKER ? '('.self::WEAKER.") AND (x.verification_status = 'VERIFIED' OR a.effective_until IS NULL OR a.effective_until >= ?::date)" : $condition;
+    }
+
+    /**
+     * Ends the rows of one side (`x` destination, `a` source) of the clashing pairs. Each keeps its place in the append-only history.
+     *
+     * @param  list<string>  $bindings  source, destination, today
+     */
+    private function endAccreditations(User $admin, string $side, string $live, string $key, string $condition, array $bindings, string $today, string $reason): int
+    {
+        $rows = DB::select("SELECT DISTINCT {$side}.id, {$side}.verification_status FROM hmo_clinic_accreditations x JOIN hmo_clinic_accreditations a ON {$key} WHERE {$live} AND ".$this->condition($condition), $bindings);
         foreach ($rows as $row) {
-            DB::update('UPDATE hmo_clinic_accreditations SET '.self::END.' WHERE id = ?', [now('Asia/Manila')->toDateString(), $row->id]);
+            DB::update('UPDATE hmo_clinic_accreditations SET '.self::END.' WHERE id = ?', [$today, $row->id]);
             DB::table('hmo_accreditation_events')->insert(['hmo_clinic_accreditation_id' => $row->id, 'from_status' => $row->verification_status, 'to_status' => 'EXPIRED',
-                'actor_id' => $admin->id, 'reason' => 'Replaced in a merge by the verified accreditation of the merged organization.']);
+                'actor_id' => $admin->id, 'reason' => $reason]);
         }
 
         return count($rows);
     }
 
-    private function endWeakerAcceptances(string $source, string $destination): int
+    /**
+     * Acceptances have no event table: the audit entry is the only record of which row ended and who had verified it.
+     *
+     * @param  list<string>  $bindings  source, destination, today
+     * @param  array<string, string>  $because
+     */
+    private function endAcceptances(string $side, string $live, string $condition, array $bindings, string $today, array $because): int
     {
-        $rows = DB::select('SELECT x.id FROM hmo_doctor_acceptance x JOIN hmo_doctor_acceptance a
-            ON a.doctor_profile_id = x.doctor_profile_id AND a.hmo_plan_id IS NOT DISTINCT FROM x.hmo_plan_id AND a.clinic_location_id IS NOT DISTINCT FROM x.clinic_location_id
-            AND a.consultation_type = x.consultation_type AND a.effective_from = x.effective_from WHERE '.self::WEAKER, [$source, $destination]);
+        $rows = DB::select("SELECT DISTINCT {$side}.id, {$side}.verification_status, {$side}.verified_by, {$side}.verified_at FROM hmo_doctor_acceptance x JOIN hmo_doctor_acceptance a ON ".self::ACCEPTANCE_KEY." WHERE {$live} AND ".$this->condition($condition), $bindings);
         foreach ($rows as $row) {
-            DB::update('UPDATE hmo_doctor_acceptance SET verified_by = NULL, verified_at = NULL, '.self::END.' WHERE id = ?', [now('Asia/Manila')->toDateString(), $row->id]);
+            DB::update('UPDATE hmo_doctor_acceptance SET verified_by = NULL, verified_at = NULL, '.self::END.' WHERE id = ?', [$today, $row->id]);
+            $this->audit->record('hmo.acceptance_ended', 'hmo_doctor_acceptance', $row->id,
+                ['from' => $row->verification_status, 'verified_by' => $row->verified_by, 'verified_at' => $row->verified_at, 'because' => 'merge', ...$because]);
         }
 
         return count($rows);
+    }
+
+    /**
+     * Two verified rows on the same key, one of which will lose: if either needs an approval (LOA) reference, both do.
+     *
+     * @param  array<string, string>  $because
+     */
+    private function keepApprovalRule(string $source, string $destination, string $today, array $because): int
+    {
+        $rows = DB::select('SELECT DISTINCT t.id FROM hmo_doctor_acceptance x JOIN hmo_doctor_acceptance a ON '.self::ACCEPTANCE_KEY."
+            JOIN hmo_doctor_acceptance t ON t.id IN (a.id, x.id) WHERE a.hmo_id = ? AND x.hmo_id = ? AND a.verification_status = 'VERIFIED' AND x.verification_status = 'VERIFIED'
+            AND (a.loa_required IS TRUE OR x.loa_required IS TRUE) AND (a.effective_until IS NULL OR a.effective_until >= ?::date) AND (x.effective_until IS NULL OR x.effective_until >= ?::date)
+            AND t.loa_required IS NOT TRUE", [$source, $destination, $today, $today]);
+        foreach ($rows as $row) {
+            DB::update('UPDATE hmo_doctor_acceptance SET loa_required = TRUE, updated_at = now() WHERE id = ?', [$row->id]);
+            $this->audit->record('hmo.acceptance_loa_required_kept', 'hmo_doctor_acceptance', $row->id, $because);
+        }
+
+        return count($rows);
+    }
+
+    /** Waiting rows about to be replaced that asked for a longer period than the verified row has: the administrator is told how many. */
+    private function countLongerWaiting(string $table, string $key, string $source, string $destination, string $today): int
+    {
+        $row = DB::selectOne("SELECT count(DISTINCT x.id) AS n FROM {$table} x JOIN {$table} a ON {$key} WHERE a.hmo_id = ? AND x.hmo_id = ? AND a.verification_status = 'VERIFIED'
+            AND x.verification_status IN ('SELF_REPORTED', 'PENDING') AND a.effective_until >= ?::date AND COALESCE(x.effective_until, 'infinity'::date) > a.effective_until", [$source, $destination, $today]);
+
+        return (int) $row?->n;
     }
 
     /**

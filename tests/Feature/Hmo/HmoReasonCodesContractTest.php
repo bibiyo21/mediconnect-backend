@@ -40,3 +40,12 @@ it('documents 403 on every permission-guarded HMO operation, 409 on every write 
     expect($checked)->toBeGreaterThan(40)
         ->and(array_map('strval', array_keys($paths['/hmos/submissions']['post']['responses'])))->toContain('200', '201');
 });
+
+it('documents the other answers the HMO rules add: 503 on an import, 422 reasons on a walk-in and a merge, and no hmo_merged on a rejection', function () {
+    $paths = json_decode(File::get(base_path('openapi/openapi.json')), true)['paths'];
+
+    expect($paths['/admin/hmos/imports']['post']['responses']['503']['description'])->toContain('scanner_unavailable')
+        ->and($paths['/walk-ins']['post']['responses']['422']['description'])->toContain('hmo_not_on_register', 'membership_not_valid_on_date')
+        ->and($paths['/admin/hmos/{id}/merge']['post']['responses']['422']['description'])->toContain('destination_not_on_register')
+        ->and($paths['/admin/hmo-reviews/acceptances/{id}/reject']['post']['responses']['409']['description'])->not->toContain('hmo_merged');
+});

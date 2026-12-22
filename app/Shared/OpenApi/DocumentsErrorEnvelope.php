@@ -62,7 +62,7 @@ final class DocumentsErrorEnvelope
         'not_found', 'busy', 'visit_moved', 'expected_starts_at_required', 'conflict_of_interest', 'hmo_not_on_register', 'hmo_not_verified', 'hmo_merged', 'invalid_name', 'invalid_period', 'plan_not_found', 'plan_code_conflict',
         'membership_not_found', 'membership_exists', 'membership_limit', 'principal_not_found', 'relationship_required',
         'submission_not_found', 'submission_already_decided', 'open_submission_limit', 'daily_submission_limit', 'matches_existing_hmo',
-        'source_required', 'alias_conflict', 'alias_names_another_hmo', 'duplicate_already_reviewed', 'same_hmo', 'destination_not_found', 'destination_not_active', 'destination_not_verified', 'source_already_merged',
+        'source_required', 'alias_conflict', 'alias_names_another_hmo', 'duplicate_already_reviewed', 'same_hmo', 'destination_not_found', 'destination_not_active', 'destination_not_verified', 'destination_not_on_register', 'source_already_merged',
         'version_required', 'file_too_large', 'malware_detected', 'scanner_unavailable',
         'doctor_not_verified', 'not_assigned', 'acceptance_exists', 'acceptance_closed', 'acceptance_already_decided', 'open_acceptance_limit', 'daily_acceptance_limit',
         'accreditation_exists', 'accreditation_closed', 'accreditation_already_decided', 'open_accreditation_limit', 'daily_accreditation_limit', 'documents_required', 'document_limit', 'document_not_available',
@@ -169,8 +169,8 @@ final class DocumentsErrorEnvelope
         'GET admin/hmo-reviews/accreditations/{id}/documents/{documentId}/file' => ['NOT_FOUND: no such document.', 'INVALID_STATE_TRANSITION (reason_code document_not_available: it has not passed the malware scan).'],
         'POST admin/hmo-reviews/acceptances/{id}/verify' => ['NOT_FOUND: no such acceptance.', 'INVALID_STATE_TRANSITION (reason_code acceptance_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'POST admin/hmo-reviews/accreditations/{id}/verify' => ['NOT_FOUND: no such accreditation.', 'INVALID_STATE_TRANSITION (reason_code accreditation_already_decided, documents_required or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
-        'POST admin/hmo-reviews/acceptances/{id}/reject' => ['NOT_FOUND: no such acceptance.', 'INVALID_STATE_TRANSITION (reason_code acceptance_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
-        'POST admin/hmo-reviews/accreditations/{id}/reject' => ['NOT_FOUND: no such accreditation.', 'INVALID_STATE_TRANSITION (reason_code accreditation_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmo-reviews/acceptances/{id}/reject' => ['NOT_FOUND: no such acceptance.', 'INVALID_STATE_TRANSITION (reason_code acceptance_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmo-reviews/accreditations/{id}/reject' => ['NOT_FOUND: no such accreditation.', 'INVALID_STATE_TRANSITION (reason_code accreditation_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).'],
     ];
 
     /** Operations with no request body or query to validate: Scramble would add a 422 that can never happen. */
@@ -196,6 +196,7 @@ final class DocumentsErrorEnvelope
                 $this->documentAppointmentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPaymentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPayoutOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
+                $this->documentHmoExtras($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentHmoIdempotency($operation, strtoupper((string) $method), ltrim($path->path, '/'), $ref);
                 $this->documentHmoPermission($operation, strtoupper((string) $method), ltrim($path->path, '/'), $ref);
                 foreach (self::HMO_REFUSALS[strtoupper((string) $method).' '.ltrim($path->path, '/')] ?? [] as $i => $text) {
@@ -233,6 +234,25 @@ final class DocumentsErrorEnvelope
                     $operation->addResponse(Response::make(422)->setContent('application/json', $ref)->setDescription('VALIDATION_FAILED. For a check-in the rules refused, reason_code is one of: '.self::CHECK_IN_REASONS.'; otherwise errors lists the invalid fields.'));
                 }
             }
+        }
+    }
+
+    /** Answers beyond 403, 404 and 409 that the HMO rules add to an operation. */
+    private function documentHmoExtras(Operation $operation, string $key, Reference $ref): void
+    {
+        $add = function (int $code, string $description) use ($operation, $ref): void {
+            $operation->responses = array_values(array_filter($operation->responses ?? [], fn ($r) => ! ($r instanceof Response && (int) $r->code === $code)
+                && ! ($code === 422 && $r instanceof Reference && str_contains((string) $r->fullName, 'ValidationException'))));
+            $operation->addResponse(Response::make($code)->setContent('application/json', $ref)->setDescription($description));
+        };
+        if ($key === 'POST admin/hmos/imports') {
+            $add(503, 'DEPENDENCY_UNAVAILABLE (reason_code scanner_unavailable): the file could not be scanned for malware. Retry later.');
+        }
+        if ($key === 'POST walk-ins') {
+            $add(422, 'VALIDATION_FAILED: errors lists the invalid fields. For a saved HMO card the rules refused, reason_code is one of membership_not_found, membership_retired, membership_pending_organization, membership_not_valid_on_date, hmo_not_accepted, clinic_not_accredited or hmo_not_on_register.');
+        }
+        if ($key === 'POST admin/hmos/{id}/merge') {
+            $add(422, 'VALIDATION_FAILED: errors lists the invalid fields; reason_code same_hmo, destination_not_found, destination_not_active, destination_not_verified or destination_not_on_register (a listed organization is never merged into an unlisted one).');
         }
     }
 

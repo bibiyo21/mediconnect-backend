@@ -3,6 +3,7 @@
 namespace App\Modules\Hmo\Services;
 
 use App\Modules\Accreditation\Contracts\HmoEligibility;
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Hmo\DTOs\CoverageRequest;
@@ -13,6 +14,15 @@ use Illuminate\Support\Str;
 
 final class CoverageChecksService implements CoverageChecks
 {
+    /** Why a visit cannot be confirmed now, worded for whoever reads the check (staff or patient). */
+    private const BLOCKING = [
+        'membership_retired' => 'The HMO card was removed.',
+        'membership_pending_organization' => 'The HMO is still waiting for review.',
+        'membership_not_valid_on_date' => 'The HMO card is not valid on the date of the visit.',
+        'hmo_not_accepted' => 'The doctor is not confirmed to accept this HMO here on the date of the visit.',
+        'clinic_not_accredited' => 'The clinic location is not confirmed as accredited by this HMO on the date of the visit.',
+    ];
+
     public function __construct(private readonly HmoEligibility $eligibility, private readonly HmoRedirects $redirects, private readonly RecordsAudit $audit) {}
 
     public function prepare(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest
@@ -120,7 +130,7 @@ final class CoverageChecksService implements CoverageChecks
     public function walkInSummaries(array $entryIds): array
     {
         $out = [];
-        foreach (DB::table('hmo_coverage_checks as c')->join('hmo_memberships as m', 'm.id', '=', 'c.hmo_membership_id')->leftJoin('hmos as h', 'h.id', '=', 'm.hmo_id')
+        foreach (DB::table('hmo_coverage_checks as c')->join('hmo_memberships as m', 'm.id', '=', 'c.hmo_membership_id')->leftJoin('hmo_redirects as r', 'r.old_hmo_id', '=', 'm.hmo_id')->leftJoin('hmos as h', 'h.id', '=', DB::raw('COALESCE(r.new_hmo_id, m.hmo_id)'))
             ->whereIn('c.walkin_queue_entry_id', $entryIds)->get(['c.walkin_queue_entry_id as entry_id', 'c.status', 'h.canonical_name']) as $row) {
             $out[(string) $row->entry_id] = ['status' => (string) $row->status, 'hmo_name' => $row->canonical_name];
         }
@@ -142,7 +152,32 @@ final class CoverageChecksService implements CoverageChecks
         }
         $at = fn (?string $time) => $time === null ? null : CarbonImmutable::parse($time)->utc()->toIso8601ZuluString();
 
-        return ['id' => $row->id, 'status' => $row->status, 'loa_required' => $row->loa_required, 'checked_at' => $at($row->checked_at), 'self_pay_consented' => $row->self_pay_fallback_consent_id !== null];
+        return ['id' => $row->id, 'status' => $row->status, 'loa_required' => $row->loa_required, 'checked_at' => $at($row->checked_at), 'self_pay_consented' => $row->self_pay_fallback_consent_id !== null,
+            'blocking_reason' => $this->blockingReasons([$row->id])[$row->id] ?? null];
+    }
+
+    public function blockingReasons(array $checkIds): array
+    {
+        $rows = DB::table('hmo_coverage_checks as c')->leftJoin('appointments as a', 'a.id', '=', 'c.appointment_id')
+            ->leftJoin('walkin_queue_entries as e', 'e.id', '=', 'c.walkin_queue_entry_id')->leftJoin('walkin_queues as q', 'q.id', '=', 'e.walkin_queue_id')
+            ->whereIn('c.id', $checkIds)->whereIn('c.status', ['PENDING', 'UNAVAILABLE'])->whereNull('c.self_pay_fallback_consent_id')
+            ->where(fn ($live) => $live->whereIn('a.status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live()))->orWhereIn('e.status', CoverageDecisions::OPEN_ENTRIES))
+            ->get(['c.id', 'c.hmo_membership_id', 'c.patient_profile_id', 'c.doctor_profile_id', 'c.clinic_location_id', 'a.starts_at', 'a.timezone', 'q.local_date']);
+        $out = [];
+        foreach ($rows as $row) {
+            $card = DB::table('hmo_memberships')->where('id', $row->hmo_membership_id)->where('patient_profile_id', $row->patient_profile_id)->first();
+            if ($card === null) {
+                continue;
+            }
+            $date = $row->starts_at === null ? (string) $row->local_date : CarbonImmutable::parse($row->starts_at)->setTimezone($row->timezone)->toDateString();
+            try {
+                $this->check($card, $row->doctor_profile_id, $row->clinic_location_id, 'IN_PERSON', $date);
+            } catch (HmoRefused $e) {
+                $out[(string) $row->id] = ['code' => $e->reasonCode(), 'message' => self::BLOCKING[$e->reasonCode()] ?? 'Coverage cannot be confirmed for this visit.'];
+            }
+        }
+
+        return $out;
     }
 
     /**

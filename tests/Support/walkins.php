@@ -30,6 +30,7 @@ use App\Modules\WalkIns\Services\WalkInReader;
 use App\Modules\WalkIns\Services\WalkInRegistration;
 use App\Shared\Contracts\Clock;
 use Carbon\CarbonImmutable;
+use Database\Seeders\SpecialtySeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -333,4 +334,18 @@ function walkin_arrived(array $w, array $staff, array $patientHeaders, string $p
     wi_post("{$entry}/arrive", $staff)->assertOk();
 
     return $entry;
+}
+
+/** A location, a doctor, an in-person service and a queue, committed (this suite has no wrapping transaction). */
+function registration_fixture(): array
+{
+    seed_roles();
+    test()->seed(SpecialtySeeder::class);
+    $location = directory_clinic();
+    $doctor = directory_doctor('ACTIVE', 'Dr. Ana Santos', $location);
+    $service = (string) DB::table('doctor_services')->where('doctor_profile_id', $doctor->id)->where('consultation_type', 'IN_PERSON')->value('id');
+    $queue = (string) Str::uuid7();
+    DB::table('walkin_queues')->insert(['id' => $queue, 'clinic_location_id' => $location->id, 'doctor_profile_id' => $doctor->id, 'local_date' => '2026-12-01']);
+
+    return [$doctor, $service, $queue];
 }

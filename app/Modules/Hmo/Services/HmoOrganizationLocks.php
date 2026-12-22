@@ -14,13 +14,13 @@ final class HmoOrganizationLocks implements OrganizationLocks
         return HmoTransaction::run($work);
     }
 
-    public function lockForUse(string $hmoId, bool $requireListed = true): \stdClass
+    public function lockForUse(string $hmoId, bool $requireListed = true, bool $allowMerged = false): \stdClass
     {
         $row = DB::table('hmos')->where('id', $hmoId)->sharedLock()->first();
         if ($row === null) {
             throw HmoRefused::notFound('The organization');
         }
-        if ($row->status === 'MERGED') {
+        if ($row->status === 'MERGED' && ! $allowMerged) {
             throw new HmoRefused('hmo_merged', 'This organization was merged into another. Choose the organization it became.');
         }
         if ($requireListed && ($row->status !== 'ACTIVE' || ! $row->is_active || $row->verification_status !== 'VERIFIED')) {

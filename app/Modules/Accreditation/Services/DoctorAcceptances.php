@@ -149,7 +149,8 @@ final class DoctorAcceptances
     {
         $seen = DB::table('hmo_doctor_acceptance')->where('id', $id)->first() ?? throw HmoRefused::notFound('The acceptance');
         $this->locks->transaction(function () use ($admin, $id, $verify, $note, $seen) {
-            $this->locks->lockForUse($seen->hmo_id, $verify);
+            // Rejecting or withdrawing stays possible after a merge, so a row left on the merged organization can be closed.
+            $this->locks->lockForUse($seen->hmo_id, $verify, ! $verify);
             $decision = $verify
                 ? ['verification_status' => 'VERIFIED', 'verified_by' => $admin->id, 'verified_at' => now()]
                 : ['verification_status' => 'REJECTED', 'verified_by' => null, 'verified_at' => null];

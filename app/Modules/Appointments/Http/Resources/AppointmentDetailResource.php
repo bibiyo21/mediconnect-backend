@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -61,7 +61,9 @@ final class AppointmentDetailResource extends AppointmentResource
              * HMO only. A visit is confirmed whatever coverage says. When the status is REJECTED or UNAVAILABLE the patient may consent to
              * pay (POST /hmos/coverage-checks/{id}/self-pay-consent) or cancel.
              *
-             * @var array{id: string, status: 'NOT_CHECKED'|'PENDING'|'VERIFIED'|'REJECTED'|'EXPIRED'|'UNAVAILABLE', loa_required: bool|null, checked_at: string|null, self_pay_consented: bool}|null
+             * `blocking_reason` is set when coverage cannot be confirmed as the visit stands (for example after a move): warn the reader.
+             *
+             * @var array{id: string, status: 'NOT_CHECKED'|'PENDING'|'VERIFIED'|'REJECTED'|'EXPIRED'|'UNAVAILABLE', loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null
              */
             'coverage' => $this->resource['coverage'],
             /** The service mode this booking is for; a move must offer a time of the same mode. */
