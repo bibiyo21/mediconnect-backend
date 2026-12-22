@@ -56,6 +56,8 @@ final class DocumentsErrorEnvelope
         'not_awaiting_payment', 'hold_expired', 'payment_in_progress',
         // HMO coverage and cards (7B-1).
         'coverage_already_decided', 'coverage_closed', 'coverage_not_failed', 'fee_changed', 'membership_in_use', 'membership_retired', 'membership_not_valid_on_date', 'membership_pending_organization', 'hmo_not_accepted', 'clinic_not_accredited', 'loa_reference_required',
+        // Register import (7A-2).
+        'import_closed', 'nothing_to_decide', 'record_invalid', 'organization_changed', 'review_incomplete', 'import_stale', 'import_outdated', 'import_date_differs',
     ];
 
     /** Business refusals of the walk-in routes, by operation (path suffix and method). */
@@ -116,6 +118,9 @@ final class DocumentsErrorEnvelope
 
     /** HMO coverage and card refusals (7B-1): 404 and 409 text by operation. */
     private const HMO_REFUSALS = [
+        'POST admin/hmos/imports' => [1 => 'INVALID_STATE_TRANSITION (reason_code import_date_differs: this file is already uploaded with another publication date), or CONCURRENT_MODIFICATION (retry).'],
+        'POST admin/hmos/imports/{id}/records/{recordId}/decision' => ['NOT_FOUND: no such import or row.', 'INVALID_STATE_TRANSITION (reason_code import_closed, nothing_to_decide, record_invalid or organization_changed: load the row again), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/imports/{id}/apply' => ['NOT_FOUND: no such import.', 'INVALID_STATE_TRANSITION (reason_code review_incomplete: a row is undecided or deferred; import_stale; import_outdated; import_closed), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'PATCH hmos/coverage-checks/{id}' => ['NOT_FOUND: no such check, or no authority at its location.', 'INVALID_STATE_TRANSITION (reason_code coverage_already_decided, coverage_closed, visit_moved, membership_retired, membership_not_valid_on_date, membership_pending_organization, hmo_not_accepted or clinic_not_accredited), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'POST hmos/coverage-checks/{id}/self-pay-consent' => ['NOT_FOUND: no such check, or it is not yours or your dependant\'s.', 'INVALID_STATE_TRANSITION (reason_code coverage_not_failed, coverage_closed or fee_changed), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'PATCH patients/me/hmo-memberships/{id}' => ['NOT_FOUND: not your or your dependant\'s live card.', 'INVALID_STATE_TRANSITION (reason_code membership_in_use: number, name, plan and dates are fixed while a visit\'s coverage is being checked or was confirmed; membership_exists), or CONCURRENT_MODIFICATION (retry).'],

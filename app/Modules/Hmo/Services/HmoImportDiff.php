@@ -33,7 +33,9 @@ final class HmoImportDiff
             $display = $row['trade_name'] !== '' ? $row['trade_name'] : $row['legal_name'];
             $legal = $this->normalize($row['legal_name']);
             $name = $this->normalize($display);
-            if ($legal === null || $name === null || mb_strlen($row['legal_name']) > 255 || mb_strlen($display) > 200) {
+            // A leading formula character would run in a spreadsheet the name is later exported to.
+            if ($legal === null || $name === null || mb_strlen($row['legal_name']) > 255 || mb_strlen($display) > 200
+                || preg_match('/^[=+\-@]/', $row['legal_name']) === 1 || preg_match('/^[=+\-@]/', $display) === 1) {
                 $errors[] = 'invalid_name';
             }
             if (mb_strlen($row['license_number']) > 64) {
@@ -55,11 +57,16 @@ final class HmoImportDiff
                 if ($throughMerge) {
                     $errors[] = 'matched_through_merge';
                 }
+                // An import never brings a rejected organization back to VERIFIED; an administrator does that in the directory.
+                if ($diff === 'CHANGED' && $directory['hmos'][$matched]->verification_status === 'REJECTED') {
+                    $errors[] = 'organization_rejected';
+                }
             }
 
             // Two rows for one organization, legal name or licence: neither can be applied.
             foreach (array_filter([
-                $matched === null ? null : 'id:'.$matched,
+                // An old and a new name of one merged organization are not a repeat.
+                $matched === null || $throughMerge ? null : 'id:'.$matched,
                 $legal === null ? null : 'name:'.$legal['normalized'],
                 $row['license_number'] === '' ? null : 'license:'.mb_strtolower($row['license_number']),
             ]) as $key) {
@@ -110,6 +117,12 @@ final class HmoImportDiff
         foreach ($levels as $i => $level) {
             $found = $this->resolve($directory, array_filter($directory['hmos'], $level));
             if ($found[0] !== []) {
+                // A licence that names one organization and a legal name that names another: nobody is picked.
+                $other = $i === 0 ? $this->resolve($directory, array_filter($directory['hmos'], $levels[1]))[0] : [];
+                if ($other !== [] && array_intersect($found[0], $other) === []) {
+                    return [[...$found[0], ...$other], false];
+                }
+
                 return $found;
             }
             if ($i === 1) {

@@ -26,6 +26,9 @@ final class HmoImports
 {
     private const ACTIONABLE = ['NEW', 'CHANGED', 'REMOVED'];
 
+    /** Fingerprint of an organization as a reviewer saw it. Content, not only `updated_at`, which has whole seconds and can tie. */
+    private const VERSION = "encode(sha256(convert_to(jsonb_build_array(h.canonical_name, h.legal_name, h.organization_type, h.ic_license_number, h.regulatory_status, h.verification_status, h.status, h.source_reference, h.source_date, h.updated_at)::text, 'UTF8')), 'hex')";
+
     public function __construct(
         private readonly HmoImportCsv $csv,
         private readonly HmoImportDiff $diff,
@@ -36,7 +39,8 @@ final class HmoImports
     ) {}
 
     /**
-     * Scans, stores and stages one file. The same file again returns the batch already staged or applied, unless that one was abandoned.
+     * Scans, stores and stages one file. The same file and date again returns the batch already staged or applied, unless that one was
+     * abandoned; another date is refused.
      *
      * @return array{batch: \stdClass, created: bool}
      */
@@ -60,14 +64,16 @@ final class HmoImports
 
         return $this->locked(function () use ($admin, $contents, $publicationDate, $rows, $sha) {
             $sourceId = $this->sourceId();
-            $existing = DB::table('hmo_import_batches')->where('hmo_data_source_id', $sourceId)->where('raw_file_sha256', $sha)->where('status', '<>', 'ABANDONED')->value('id');
+            $existing = DB::table('hmo_import_batches')->where('hmo_data_source_id', $sourceId)->where('raw_file_sha256', $sha)->where('status', '<>', 'ABANDONED')->first(['id', 'source_publication_date']);
             if ($existing !== null) {
-                return ['batch' => $this->find((string) $existing), 'created' => false];
+                if ((string) $existing->source_publication_date !== $publicationDate) {
+                    throw new HmoRefused('import_date_differs', 'This file was already uploaded with the publication date '.$existing->source_publication_date.'.');
+                }
+
+                return ['batch' => $this->find((string) $existing->id), 'created' => false];
             }
 
-            $listed = DB::table('hmo_import_records as r')->join('hmo_import_batches as b', 'b.id', '=', 'r.hmo_import_batch_id')
-                ->where('b.hmo_data_source_id', $sourceId)->where('b.status', 'APPLIED')->whereNotNull('r.applied_hmo_id')->pluck('r.applied_hmo_id')->map(fn ($id) => (string) $id)->values()->all();
-            $records = $this->diff->compare($rows, array_values($listed));
+            $records = $this->diff->compare($rows, $this->listed($sourceId));
 
             $id = (string) Str::uuid7();
             $path = "hmo-imports/{$id}.bin";
@@ -132,9 +138,10 @@ final class HmoImports
         return new LengthAwarePaginator($items, $total, $perPage, $page);
     }
 
-    public function decide(User $admin, string $batchId, string $recordId, string $decision): \stdClass
+    /** `$version` is the `current.version` the reviewer saw; an approval of a row that names an organization needs it. */
+    public function decide(User $admin, string $batchId, string $recordId, string $decision, ?string $version = null): \stdClass
     {
-        return $this->locked(function () use ($admin, $batchId, $recordId, $decision) {
+        return $this->locked(function () use ($admin, $batchId, $recordId, $decision, $version) {
             $this->open($batchId);
             $record = DB::table('hmo_import_records')->where('id', $recordId)->where('hmo_import_batch_id', $batchId)->first()
                 ?? throw HmoRefused::notFound('The import row');
@@ -144,14 +151,25 @@ final class HmoImports
             if ($decision === 'APPROVE' && $this->blocked($this->errors($record))) {
                 throw new HmoRefused('record_invalid', 'This row has errors and cannot be approved. Reject or defer it, or upload a corrected file.');
             }
-            DB::table('hmo_import_records')->where('id', $recordId)->update(['review_decision' => $decision, 'reviewed_by' => $admin->id, 'reviewed_at' => now(), 'updated_at' => now()]);
-            $this->audit->record('hmo.import_row_decided', 'hmo_import_batch', $batchId, ['record_id' => $recordId, 'decision' => $decision]);
+            $seen = null;
+            if ($decision === 'APPROVE' && $record->matched_hmo_id !== null) {
+                if ($version === null) {
+                    throw HmoRefused::field('organization_version', 'version_required', 'Send the version of the organization you reviewed.');
+                }
+                if ($version !== DB::table('hmos as h')->where('h.id', $record->matched_hmo_id)->selectRaw(self::VERSION.' as version')->value('version')) {
+                    throw new HmoRefused('organization_changed', 'The organization changed after you loaded this row. Load it again and decide.');
+                }
+                $seen = $version;
+            }
+            DB::table('hmo_import_records')->where('id', $recordId)->update(['review_decision' => $decision, 'reviewed_version' => $seen, 'reviewed_by' => $admin->id, 'reviewed_at' => now(), 'updated_at' => now()]);
+            $this->audit->record('hmo.import_row_decided', 'hmo_import_batch', $batchId, ['record_id' => $recordId, 'hmo_id' => $record->matched_hmo_id, 'previous_decision' => $record->review_decision, 'decision' => $decision]);
 
             return $this->recordQuery()->where('r.id', $recordId)->first() ?? throw HmoRefused::notFound('The import row');
         });
     }
 
-    /** Writes the approved rows, all or nothing. Refused while a change is undecided, or when the directory moved under a reviewed row. */
+    /** Writes the approved rows, all or nothing. Refused while a change is undecided or deferred (an applied file cannot be reopened), or
+     * when the whole file no longer compares as it did when it was staged. */
     public function apply(User $admin, string $batchId): \stdClass
     {
         return $this->locked(function () use ($admin, $batchId) {
@@ -162,11 +180,11 @@ final class HmoImports
                 throw new HmoRefused('import_outdated', 'A newer publication of this register was already applied.');
             }
             $records = DB::table('hmo_import_records')->where('hmo_import_batch_id', $batchId)->orderByRaw('row_number NULLS LAST')->orderBy('id')->get();
-            if ($records->contains(fn ($r) => in_array($r->diff_type, self::ACTIONABLE, true) && $r->review_decision === 'PENDING')) {
-                throw new HmoRefused('review_incomplete', 'Decide every new, changed and removed row first.');
+            if ($records->contains(fn ($r) => in_array($r->diff_type, self::ACTIONABLE, true) && in_array($r->review_decision, ['PENDING', 'DEFER'], true))) {
+                throw new HmoRefused('review_incomplete', 'Approve or reject every new, changed and removed row first.');
             }
             $approved = $records->where('review_decision', 'APPROVE');
-            $this->assertStillCurrent($batch, $approved->all());
+            $this->assertStillCurrent($batch, $records->all());
 
             $reference = config('hmo.import.source.name').' ('.config('hmo.import.source.url').'), published '.$batch->source_publication_date.', import '.$batchId;
             foreach ($records as $r) {
@@ -180,7 +198,10 @@ final class HmoImports
                 }
             }
             DB::table('hmo_import_batches')->where('id', $batchId)->update(['status' => 'APPLIED', 'applied_by' => $admin->id, 'applied_at' => now(), 'updated_at' => now()]);
-            $this->audit->record('hmo.import_applied', 'hmo_import_batch', $batchId, ['approved' => $approved->count()]);
+            $this->audit->record('hmo.import_applied', 'hmo_import_batch', $batchId, [
+                'approved' => $approved->count(), 'rejected' => $records->where('review_decision', 'REJECT')->count(),
+                'publication_date' => (string) $batch->source_publication_date, 'sha256' => (string) $batch->raw_file_sha256,
+            ]);
 
             return $this->find($batchId);
         });
@@ -217,29 +238,54 @@ final class HmoImports
     }
 
     /**
-     * Locks the matched organizations (id order, as a merge does) and refuses when one was merged or edited after its row was reviewed, or
-     * when a NEW row would now match something.
+     * Organizations an applied import of this source listed: every file line that matched or created one, whatever was decided.
      *
-     * @param  array<int, \stdClass>  $approved
+     * @return list<string>
      */
-    private function assertStillCurrent(\stdClass $batch, array $approved): void
+    private function listed(string $sourceId): array
     {
-        $ids = array_values(array_filter(array_map(fn (\stdClass $r) => $r->matched_hmo_id, $approved)));
-        $locked = DB::table('hmos')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get(['id', 'status', 'updated_at'])->keyBy('id');
+        return array_values(DB::table('hmo_import_records as r')->join('hmo_import_batches as b', 'b.id', '=', 'r.hmo_import_batch_id')
+            ->where('b.hmo_data_source_id', $sourceId)->where('b.status', 'APPLIED')->whereNotNull('r.row_number')
+            ->pluck(DB::raw('coalesce(r.applied_hmo_id, r.matched_hmo_id) as hmo_id'))->filter()->map(fn ($id) => (string) $id)->all());
+    }
 
-        $new = array_values(array_filter($approved, fn (\stdClass $r) => $r->diff_type === 'NEW'));
-        $again = $new === [] ? [] : $this->diff->compare(array_map(fn (\stdClass $r) => $this->row($r), $new), []);
+    /**
+     * Locks the matched organizations (id order, as a merge does), compares the whole file again and refuses when any row, its errors or
+     * the set of removals differs from what was staged, or an approved organization is not the version the reviewer saw.
+     *
+     * @param  array<int, \stdClass>  $records  in file order, removals last
+     */
+    private function assertStillCurrent(\stdClass $batch, array $records): void
+    {
+        $ids = array_values(array_filter(array_map(fn (\stdClass $r) => $r->matched_hmo_id, $records)));
+        DB::table('hmos')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get(['id']);
+        $versions = DB::table('hmos as h')->whereIn('h.id', $ids)->pluck(DB::raw(self::VERSION.' as version'), 'h.id');
+
+        $file = array_values(array_filter($records, fn (\stdClass $r) => $r->row_number !== null));
+        $again = $this->diff->compare(array_map(fn (\stdClass $r) => $this->row($r), $file), $this->listed((string) $batch->hmo_data_source_id));
+
+        $then = $now = $labels = [];
+        foreach ($records as $r) {
+            $key = $r->row_number ?? 'removed:'.$r->matched_hmo_id;
+            $labels[$key] = $r->row_number ?? $r->parsed_name;
+            $then[$key] = [$r->diff_type, $r->matched_hmo_id, $this->errors($r)];
+        }
+        foreach ($again as $r) {
+            $key = $r['row_number'] ?? 'removed:'.$r['matched_hmo_id'];
+            $labels[$key] ??= $r['row_number'] ?? $r['name'];
+            $now[$key] = [$r['diff_type'], $r['matched_hmo_id'], $r['errors']];
+        }
 
         $stale = [];
-        foreach ($approved as $r) {
-            $hmo = $r->matched_hmo_id === null ? null : $locked->get($r->matched_hmo_id);
-            if ($r->matched_hmo_id !== null && ($hmo === null || $hmo->status === 'MERGED' || ($hmo->updated_at !== null && strtotime((string) $hmo->updated_at) > strtotime((string) $r->reviewed_at)))) {
-                $stale[] = $r->row_number ?? $r->parsed_name;
+        foreach ($labels as $key => $label) {
+            if (($then[$key] ?? null) !== ($now[$key] ?? null)) {
+                $stale[$key] = $label;
             }
         }
-        foreach ($again as $i => $now) {
-            if ($now['diff_type'] !== 'NEW') {
-                $stale[] = $new[$i]->row_number;
+        foreach ($records as $r) {
+            if ($r->review_decision === 'APPROVE' && $r->matched_hmo_id !== null && $r->reviewed_version !== $versions->get($r->matched_hmo_id)) {
+                $key = $r->row_number ?? 'removed:'.$r->matched_hmo_id;
+                $stale[$key] = $labels[$key];
             }
         }
         if ($stale !== []) {
@@ -312,7 +358,7 @@ final class HmoImports
         return DB::table('hmo_import_records as r')->leftJoin('hmos as h', 'h.id', '=', 'r.matched_hmo_id')->select([
             'r.*', 'h.canonical_name as current_name', 'h.legal_name as current_legal_name', 'h.ic_license_number as current_license_number',
             'h.regulatory_status as current_regulatory_status', 'h.verification_status as current_verification_status', 'h.status as current_status',
-        ]);
+        ])->selectRaw(self::VERSION.' as current_version');
     }
 
     /**

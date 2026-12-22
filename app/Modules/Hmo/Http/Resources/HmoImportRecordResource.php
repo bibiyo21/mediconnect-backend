@@ -26,6 +26,8 @@ final class HmoImportRecordResource extends JsonResource
                 'license_number' => $r->current_license_number === null ? null : (string) $r->current_license_number,
                 'regulatory_status' => (string) $r->current_regulatory_status, 'verification_status' => (string) $r->current_verification_status,
                 'status' => (string) $r->current_status,
+                /** Send back as `organization_version` with the decision. */
+                'version' => (string) $r->current_version,
             ],
             /** `matched_through_merge` is informational; any other code blocks approval. */
             'validation_errors' => $errors,

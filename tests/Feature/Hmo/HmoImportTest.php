@@ -35,9 +35,13 @@ function imp_rows(array $headers, string $batch, string $query = ''): array
     return hmo_call('GET', "admin/hmos/imports/{$batch}/records?per_page=100{$query}", $headers)->assertOk()->json('data');
 }
 
-function imp_decide(array $headers, string $batch, string $record, string $decision = 'APPROVE'): TestResponse
+function imp_decide(array $headers, string $batch, string $record, string $decision = 'APPROVE', ?string $version = null): TestResponse
 {
-    return hmo_call('POST', "admin/hmos/imports/{$batch}/records/{$record}/decision", $headers, ['decision' => $decision]);
+    // What the reviewer's page holds; null for a NEW row, or for someone who cannot read the rows.
+    $listed = hmo_call('GET', "admin/hmos/imports/{$batch}/records?per_page=100", $headers)->json('data') ?? [];
+    $version ??= collect($listed)->firstWhere('id', $record)['current']['version'] ?? null;
+
+    return hmo_call('POST', "admin/hmos/imports/{$batch}/records/{$record}/decision", $headers, ['decision' => $decision, 'organization_version' => $version]);
 }
 
 function imp_apply(array $headers, string $batch): TestResponse
@@ -232,4 +236,132 @@ it('marks a merged side of a duplicate pair', function () {
 
     $pair = hmo_call('GET', 'admin/hmos/duplicates?status=RESOLVED', $admin)->assertOk()->json('data.0');
     expect([$pair['source']['merged'], $pair['candidate']['merged']])->toEqualCanonicalizing([true, false]);
+});
+
+it('refuses a file staged before another import was applied, for its unchanged rows and its removals', function () {
+    [, $admin] = admin_session();
+    imp_import($admin, imp_csv(['Tala Care Inc', '', 'TEST-CA-001']), '2026-09-30');
+    // Both are staged against the same directory.
+    $october = imp_upload($admin, imp_csv(['Tala Care Inc', '', 'TEST-CA-002'], ['Wrong Extra Inc', '', 'TEST-CA-009']))->json('data.id');
+    $november = imp_upload($admin, imp_csv(['Tala Care Inc', 'Tala Care Inc', 'TEST-CA-001']), '2026-11-30')->assertJsonPath('data.counts.unchanged', 1)->json('data.id');
+    foreach (imp_rows($admin, $october) as $row) {
+        imp_decide($admin, $october, $row['id'])->assertOk();
+    }
+    imp_apply($admin, $october)->assertOk();
+
+    imp_apply($admin, $november)->assertStatus(409)->assertJsonPath('reason_code', 'import_stale');
+    expect(DB::table('hmo_import_batches')->where('id', $november)->value('status'))->toBe('IN_REVIEW');
+});
+
+it('refuses a file that does not know an organization a later-applied import listed', function () {
+    [, $admin] = admin_session();
+    $wrong = imp_upload($admin, imp_csv(['Tala Care Inc'], ['Wrong Extra Inc']))->json('data.id');
+    $fixed = imp_upload($admin, imp_csv(['Tala Care Inc']), '2026-11-30')->json('data.id');
+    foreach (imp_rows($admin, $wrong) as $row) {
+        imp_decide($admin, $wrong, $row['id'])->assertOk();
+    }
+    imp_apply($admin, $wrong)->assertOk();
+    foreach (imp_rows($admin, $fixed) as $row) {
+        imp_decide($admin, $fixed, $row['id'])->assertOk();
+    }
+
+    imp_apply($admin, $fixed)->assertStatus(409)->assertJsonPath('reason_code', 'import_stale');
+});
+
+it('refuses a NEW row that became ambiguous after staging', function () {
+    [, $admin] = admin_session();
+    $batch = imp_upload($admin, imp_csv(['Tala Care Inc']))->json('data.id');
+    imp_decide($admin, $batch, imp_rows($admin, $batch)[0]['id'])->assertOk();
+    hmo_org('Tala Care Inc');
+    hmo_org('Tala Care Two', ['legal_name' => 'Tala Care Inc']);
+
+    imp_apply($admin, $batch)->assertStatus(409)->assertJsonPath('reason_code', 'import_stale');
+    expect(DB::table('hmos')->count())->toBe(2);
+});
+
+it('refuses an approval of an organization that changed, even within the same second, and never reverts a rejection', function () {
+    [, $admin] = admin_session();
+    $old = hmo_org('Bituin Health Plans', ['regulatory_status' => 'UNKNOWN']);
+    $batch = imp_upload($admin, imp_csv(['Bituin Health Plans']))->json('data.id');
+    $row = imp_rows($admin, $batch)[0];
+    $seen = $row['current']['version'];
+
+    // Same updated_at: only the content moved.
+    DB::table('hmos')->where('id', $old)->update(['verification_status' => 'REJECTED', 'verified_at' => null, 'verified_by' => null]);
+    imp_decide($admin, $batch, $row['id'], 'APPROVE', $seen)->assertStatus(409)->assertJsonPath('reason_code', 'organization_changed');
+    hmo_call('POST', "admin/hmos/imports/{$batch}/records/{$row['id']}/decision", $admin, ['decision' => 'APPROVE'])
+        ->assertStatus(422)->assertJsonValidationErrors('organization_version');
+    // Approved on a fresh page: the diff no longer matches what was staged.
+    imp_decide($admin, $batch, $row['id'])->assertOk();
+    imp_apply($admin, $batch)->assertStatus(409)->assertJsonPath('reason_code', 'import_stale');
+
+    $again = imp_upload($admin, imp_csv(['Bituin Health Plans', '', 'TEST-CA-001']), '2026-11-30')->assertCreated()->json('data.id');
+    $rejected = imp_rows($admin, $again)[0];
+    expect($rejected['validation_errors'])->toBe(['organization_rejected']);
+    imp_decide($admin, $again, $rejected['id'])->assertStatus(409)->assertJsonPath('reason_code', 'record_invalid');
+    expect(DB::table('hmos')->where('id', $old)->value('verification_status'))->toBe('REJECTED');
+});
+
+it('refuses to apply an approved row whose organization changed after the decision', function () {
+    [, $admin] = admin_session();
+    $old = hmo_org('Bituin Health Plans', ['regulatory_status' => 'UNKNOWN']);
+    $batch = imp_upload($admin, imp_csv(['Bituin Health Plans']))->json('data.id');
+    imp_decide($admin, $batch, imp_rows($admin, $batch)[0]['id'])->assertOk();
+    DB::table('hmos')->where('id', $old)->update(['canonical_name' => 'Bituin Care']);
+
+    imp_apply($admin, $batch)->assertStatus(409)->assertJsonPath('reason_code', 'import_stale');
+});
+
+it('does not close an import while a row is deferred', function () {
+    [, $admin] = admin_session();
+    $batch = imp_upload($admin, imp_csv(['Tala Care Inc']))->json('data.id');
+    $row = imp_rows($admin, $batch)[0]['id'];
+    imp_decide($admin, $batch, $row, 'DEFER')->assertOk();
+    imp_apply($admin, $batch)->assertStatus(409)->assertJsonPath('reason_code', 'review_incomplete');
+
+    imp_decide($admin, $batch, $row)->assertOk();
+    imp_apply($admin, $batch)->assertOk();
+});
+
+it('still raises REMOVED for an organization whose only listing was a rejected change', function () {
+    [, $admin] = admin_session();
+    hmo_org('Bituin Health Plans', ['regulatory_status' => 'UNKNOWN']);
+    $batch = imp_upload($admin, imp_csv(['Bituin Health Plans']))->json('data.id');
+    imp_decide($admin, $batch, imp_rows($admin, $batch)[0]['id'], 'REJECT')->assertOk();
+    imp_apply($admin, $batch)->assertOk();
+
+    imp_upload($admin, imp_csv(['Tala Care Inc']), '2026-11-30')->assertCreated()->assertJsonPath('data.counts.removed', 1);
+});
+
+it('flags a licence and a legal name that point at different organizations, and formula names', function () {
+    [, $admin] = admin_session();
+    hmo_org('Amihan Care', ['ic_license_number' => 'TEST-CA-001']);
+    hmo_org('Habagat Care');
+
+    $batch = imp_upload($admin, imp_csv(['Habagat Care', '', 'TEST-CA-001'], ['=HYPERLINK(1)']))->assertCreated()->json('data.id');
+    [$mixed, $formula] = imp_rows($admin, $batch);
+    expect($mixed['validation_errors'])->toBe(['ambiguous_match'])->and($formula['validation_errors'])->toContain('invalid_name');
+});
+
+it('does not call the old and new name of a merged organization a repeat', function () {
+    [, $admin] = admin_session();
+    $source = hmo_org('Lumang Care');
+    $destination = hmo_org('Bagong Care');
+    hmo_call('POST', "admin/hmos/{$source}/merge", $admin, ['destination_hmo_id' => $destination, 'reason' => 'Same organization under an old name'])->assertOk();
+
+    $batch = imp_upload($admin, imp_csv(['Lumang Care'], ['Bagong Care']))->assertCreated()->assertJsonPath('data.counts.invalid', 0)->json('data.id');
+    expect(imp_rows($admin, $batch)[1]['validation_errors'])->toBe([]);
+});
+
+it('refuses the same file with another publication date, and an inactive administrator on the command line', function () {
+    [, $admin] = admin_session();
+    $csv = imp_csv(['Tala Care Inc']);
+    imp_upload($admin, $csv)->assertCreated();
+    imp_upload($admin, $csv, '2026-09-30')->assertStatus(409)->assertJsonPath('reason_code', 'import_date_differs');
+
+    $user = account(Role::Admin);
+    DB::table('users')->where('id', $user->id)->update(['status' => 'SUSPENDED']);
+    $path = tempnam(sys_get_temp_dir(), 'imp');
+    file_put_contents($path, imp_csv(['Sinag Inc']));
+    $this->artisan('hmo:import', ['file' => $path, '--published' => '2026-10-31', '--by' => $user->email])->assertFailed();
 });

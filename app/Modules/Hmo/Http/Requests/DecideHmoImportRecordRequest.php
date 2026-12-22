@@ -15,6 +15,10 @@ final class DecideHmoImportRecordRequest extends FormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
-        return ['decision' => ['required', 'string', Rule::in(['APPROVE', 'REJECT', 'DEFER'])]];
+        return [
+            'decision' => ['required', 'string', Rule::in(['APPROVE', 'REJECT', 'DEFER'])],
+            /** `current.version` of the row as reviewed. Required to APPROVE a row whose `current` is not null. */
+            'organization_version' => ['nullable', 'string', 'size:64'],
+        ];
     }
 }

@@ -17,8 +17,8 @@ final class ImportHmoRegister extends Command
     public function handle(HmoImports $imports): int
     {
         $admin = User::query()->where('email', (string) $this->option('by'))->first();
-        if ($admin === null || ! $admin->can('hmos.import')) {
-            $this->error('--by must be the email of an account that holds hmos.import.');
+        if ($admin === null || ! $admin->isActive() || ! $admin->can('hmos.import')) {
+            $this->error('--by must be the email of an active account that holds hmos.import.');
 
             return self::FAILURE;
         }

@@ -30,17 +30,18 @@ final class AdminHmoImportsController
 
     /**
      * Upload the register as a CSV (multipart) and stage its diff. 201 for a new batch; the same file again answers 200 with the existing batch.
+     * 409 `import_date_differs` when it was uploaded with another date.
      * 422 for a file that is not the template or fails the malware scan, 503 when it cannot be scanned.
      */
     public function store(StartHmoImportRequest $request): JsonResponse
     {
         $result = $this->imports->start($this->user($request), (string) $request->upload()->getContent(), (string) $request->validated('publication_date'));
 
-        return ApiResponse::success(
-            new HmoImportBatchResource($result['batch']),
-            message: $result['created'] ? 'The file was staged for review.' : 'This file was already uploaded.',
-            status: $result['created'] ? 201 : 200,
-        );
+        if ($result['created']) {
+            return ApiResponse::success(new HmoImportBatchResource($result['batch']), message: 'The file was staged for review.', status: 201);
+        }
+
+        return ApiResponse::success(new HmoImportBatchResource($result['batch']), message: 'This file was already uploaded.');
     }
 
     public function show(string $id): JsonResponse
@@ -56,10 +57,10 @@ final class AdminHmoImportsController
         return ApiResponse::success(HmoImportRecordResource::collection($page->items()), meta: $this->meta($page));
     }
 
-    /** APPROVE, REJECT or DEFER one NEW, CHANGED or REMOVED row. 409 `import_closed`, `nothing_to_decide`, `record_invalid`. */
+    /** APPROVE, REJECT or DEFER one NEW, CHANGED or REMOVED row. 409 `import_closed`, `nothing_to_decide`, `record_invalid`, `organization_changed`. */
     public function decide(DecideHmoImportRecordRequest $request, string $id, string $recordId): JsonResponse
     {
-        $record = $this->imports->decide($this->user($request), $id, $recordId, (string) $request->validated('decision'));
+        $record = $this->imports->decide($this->user($request), $id, $recordId, (string) $request->validated('decision'), $request->validated('organization_version'));
 
         return ApiResponse::success(new HmoImportRecordResource($record), message: 'The decision was recorded.');
     }

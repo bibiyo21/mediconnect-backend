@@ -2927,7 +2927,7 @@
             },
             "post": {
                 "operationId": "adminHmoImports.store",
-                "summary": "Upload the register as a CSV (multipart) and stage its diff. 201 for a new batch; the same file again answers 200 with the existing batch.\n422 for a file that is not the template or fails the malware scan, 503 when it cannot be scanned",
+                "summary": "Upload the register as a CSV (multipart) and stage its diff. 201 for a new batch; the same file again answers 200 with the existing batch.\n409 `import_date_differs` when it was uploaded with another date.\n422 for a file that is not the template or fails the malware scan, 503 when it cannot be scanned",
                 "tags": [
                     "AdminHmoImports"
                 ],
@@ -2947,7 +2947,59 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "string"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/HmoImportBatchResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "This file was already uploaded."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/HmoImportBatchResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The file was staged for review."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
                                 }
                             }
                         }
@@ -2976,6 +3028,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code import_date_differs: this file is already uploaded with another publication date), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -3229,7 +3291,7 @@
         "/admin/hmos/imports/{id}/records/{recordId}/decision": {
             "post": {
                 "operationId": "adminHmoImports.decide",
-                "summary": "APPROVE, REJECT or DEFER one NEW, CHANGED or REMOVED row. 409 `import_closed`, `nothing_to_decide`, `record_invalid`",
+                "summary": "APPROVE, REJECT or DEFER one NEW, CHANGED or REMOVED row. 409 `import_closed`, `nothing_to_decide`, `record_invalid`, `organization_changed`",
                 "tags": [
                     "AdminHmoImports"
                 ],
@@ -3337,6 +3399,26 @@
                                 }
                             }
                         }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such import or row.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code import_closed, nothing_to_decide, record_invalid or organization_changed: load the row again), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -3432,6 +3514,26 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such import.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code review_incomplete: a row is undecided or deferred; import_stale; import_outdated; import_closed), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -30664,6 +30766,15 @@
                             "REJECT",
                             "DEFER"
                         ]
+                    },
+                    "organization_version": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "`current.version` of the row as reviewed. Required to APPROVE a row whose `current` is not null.",
+                        "minLength": 64,
+                        "maxLength": 64
                     }
                 },
                 "required": [
@@ -31455,7 +31566,15 @@
                             "membership_pending_organization",
                             "hmo_not_accepted",
                             "clinic_not_accredited",
-                            "loa_reference_required"
+                            "loa_reference_required",
+                            "import_closed",
+                            "nothing_to_decide",
+                            "record_invalid",
+                            "organization_changed",
+                            "review_incomplete",
+                            "import_stale",
+                            "import_outdated",
+                            "import_date_differs"
                         ]
                     },
                     "request_id": {
@@ -31710,6 +31829,10 @@
                             },
                             "status": {
                                 "type": "string"
+                            },
+                            "version": {
+                                "type": "string",
+                                "description": "Send back as `organization_version` with the decision."
                             }
                         },
                         "required": [
@@ -31719,7 +31842,8 @@
                             "license_number",
                             "regulatory_status",
                             "verification_status",
-                            "status"
+                            "status",
+                            "version"
                         ]
                     },
                     "validation_errors": {
