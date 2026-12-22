@@ -6,15 +6,18 @@ use Illuminate\Database\QueryException;
 use Sentry\Breadcrumb;
 use Sentry\Event;
 use Sentry\EventHint;
+use Sentry\Stacktrace;
 
 /**
  * before_send / before_breadcrumb for Sentry (config/sentry.php).
  *
  * Error reports leave the platform, so they get the strictest treatment:
- * request bodies and cookies are always dropped (they may hold clinical or
- * HMO data), headers, query strings, extra data, exception messages and
- * breadcrumbs go through the same redaction as the logs, and no personal
- * data is attached (send_default_pii stays false).
+ * request bodies, cookies and stack-frame variables are always dropped (they may
+ * hold clinical or HMO data), query strings are dropped except a few numeric
+ * paging parameters, everything else that carries text (headers, extra, tags,
+ * contexts, spans, transaction names, messages, breadcrumbs) goes through the
+ * same redaction as the logs, and no personal data is attached
+ * (send_default_pii stays false).
  */
 final class SentryScrubber
 {
@@ -25,24 +28,42 @@ final class SentryScrubber
         if ($request !== []) {
             unset($request['data'], $request['cookies']);
 
-            if (isset($request['headers']) && is_array($request['headers'])) {
-                $request['headers'] = RedactSensitiveData::scrubArray($request['headers']);
-            }
-
-            foreach (['query_string', 'url'] as $field) {
-                if (isset($request[$field]) && is_string($request[$field])) {
-                    $request[$field] = RedactSensitiveData::scrubMessage($request[$field]);
-                }
+            $queryString = $request['query_string'] ?? null;
+            unset($request['query_string']);
+            $request = self::clean($request);
+            if (is_string($queryString) && ($safe = RedactSensitiveData::safeQueryString($queryString)) !== '') {
+                $request['query_string'] = $safe;
             }
 
             $event->setRequest($request);
         }
 
-        $event->setExtra(RedactSensitiveData::scrubArray($event->getExtra()));
+        $event->setExtra(self::clean($event->getExtra()));
+        /** @var array<string, string> $tags */
+        $tags = self::clean($event->getTags());
+        $event->setTags($tags);
+
+        foreach ($event->getContexts() as $name => $context) {
+            $event->setContext($name, self::clean($context));
+        }
+
+        if ($event->getTransaction() !== null) {
+            $event->setTransaction(RedactSensitiveData::scrubMessage($event->getTransaction()));
+        }
 
         if ($event->getMessage() !== null) {
-            $event->setMessage(RedactSensitiveData::scrubMessage($event->getMessage()), $event->getMessageParams());
+            $formatted = $event->getMessageFormatted();
+            $event->setMessage(
+                RedactSensitiveData::scrubMessage($event->getMessage()),
+                array_values(self::clean($event->getMessageParams())),
+                $formatted === null ? null : RedactSensitiveData::scrubMessage($formatted),
+            );
         }
+
+        $event->setBreadcrumb(array_map(self::beforeBreadcrumb(...), $event->getBreadcrumbs()));
+
+        // Function arguments must never leave, whatever zend.exception_ignore_args says on this machine.
+        self::dropFrameVariables($event->getStacktrace());
 
         // A query error is reported as SQLSTATE plus the statement with placeholders: never the bindings.
         $query = $hint?->exception instanceof QueryException ? $hint->exception : null;
@@ -51,6 +72,7 @@ final class SentryScrubber
                 ? RedactSensitiveData::scrubQueryMessage($exception->getValue(), $query->getSql())
                 : $exception->getValue();
             $exception->setValue(RedactSensitiveData::scrubMessage($value));
+            self::dropFrameVariables($exception->getStacktrace());
         }
 
         return $event;
@@ -58,7 +80,7 @@ final class SentryScrubber
 
     /**
      * Performance transactions bypass before_send, so they get their own pass:
-     * the same request handling, plus span descriptions (SQL, URLs) redacted.
+     * the same handling, plus span descriptions (SQL, URLs), data and tags.
      */
     public static function beforeSendTransaction(Event $event, ?EventHint $hint = null): Event
     {
@@ -68,6 +90,12 @@ final class SentryScrubber
             if ($span->getDescription() !== null) {
                 $span->setDescription(RedactSensitiveData::scrubMessage($span->getDescription()));
             }
+
+            // Span::setData merges by key, and clean() keeps every key.
+            $span->setData(self::clean($span->getData()));
+            /** @var array<string, string> $tags */
+            $tags = self::clean($span->getTags());
+            $span->setTags($tags);
         }
 
         return $event;
@@ -79,10 +107,35 @@ final class SentryScrubber
             $breadcrumb = $breadcrumb->withMessage(RedactSensitiveData::scrubMessage($breadcrumb->getMessage()));
         }
 
-        foreach (RedactSensitiveData::scrubArray($breadcrumb->getMetadata()) as $name => $value) {
+        foreach (self::clean($breadcrumb->getMetadata()) as $name => $value) {
             $breadcrumb = $breadcrumb->withMetadata((string) $name, $value);
         }
 
         return $breadcrumb;
+    }
+
+    /**
+     * Redaction by key and by text. Objects (an exception in a log context, a model) become their
+     * class name: the SDK would otherwise serialize what is inside them.
+     *
+     * @param  array<mixed>  $data
+     * @return array<mixed>
+     */
+    private static function clean(array $data): array
+    {
+        array_walk_recursive($data, function (mixed &$value): void {
+            if (is_object($value)) {
+                $value = $value::class;
+            }
+        });
+
+        return RedactSensitiveData::scrubArray($data);
+    }
+
+    private static function dropFrameVariables(?Stacktrace $stacktrace): void
+    {
+        foreach ($stacktrace?->getFrames() ?? [] as $frame) {
+            $frame->setVars([]);
+        }
     }
 }

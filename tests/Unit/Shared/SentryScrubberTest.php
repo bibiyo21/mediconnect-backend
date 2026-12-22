@@ -1,10 +1,18 @@
 <?php
 
+use App\Shared\Logging\RedactSensitiveData;
 use App\Shared\Logging\SentryScrubber;
 use Monolog\Formatter\JsonFormatter;
+use Monolog\Level;
+use Monolog\LogRecord;
 use Sentry\Breadcrumb;
 use Sentry\Event;
 use Sentry\ExceptionDataBag;
+use Sentry\Frame;
+use Sentry\Options;
+use Sentry\Serializer\PayloadSerializer;
+use Sentry\Stacktrace;
+use Sentry\Tracing\Span;
 
 it('drops request bodies and cookies and redacts headers, URLs and messages', function () {
     $event = Event::createEvent();
@@ -42,6 +50,84 @@ it('never sends personal data or SQL bindings', function () {
     expect(config('sentry.send_default_pii'))->toBeFalse()
         ->and(config('sentry.breadcrumbs.sql_bindings'))->toBeFalse()
         ->and(config('sentry.before_send'))->toBe([SentryScrubber::class, 'beforeSend']);
+});
+
+it('keeps only numeric paging parameters of a query string', function () {
+    $event = Event::createEvent();
+    $event->setRequest([
+        'url' => 'https://api.example.ph/api/v1/hmos/search?q=ZZTYPED&page=2',
+        'query_string' => 'q=ZZTYPED&page=2&per_page=ZZTYPED',
+        'headers' => ['Referer' => ['https://app.example.ph/search?q=ZZTYPED raw ZZTYPED#ZZTYPED']],
+    ]);
+
+    $request = SentryScrubber::beforeSend($event)->getRequest();
+
+    expect($request['url'])->toBe('https://api.example.ph/api/v1/hmos/search?page=2')
+        ->and($request['query_string'])->toBe('page=2')
+        ->and($request['headers']['Referer'])->toBe(['https://app.example.ph/search']);
+});
+
+it('leaves SQL placeholders and questions alone', function (string $text) {
+    expect(RedactSensitiveData::scrubMessage($text))->toBe($text);
+})->with(['select * from a where b = ? and c in (?, ?) limit ?', 'Are you sure? Yes']);
+
+it('removes typed text from breadcrumbs, spans, contexts, tags and the transaction name', function () {
+    $data = [
+        'url' => '/search?q=ZZTYPED',
+        'from' => '/a?q=ZZTYPED',
+        'http.query' => 'q=ZZTYPED',
+        'http.fragment' => 'ZZTYPED',
+        'url.full' => 'http://search:8108/x?q=ZZTYPED',
+        'input' => 'hmo:x ZZTYPED',
+        'exception' => new RuntimeException('ZZTYPED'),
+    ];
+    $span = new Span;
+    $span->setDescription('GET http://search:8108/x?q=ZZTYPED');
+    $span->setData($data);
+    $span->setTags(['url' => '/x?q=ZZTYPED']);
+
+    $event = Event::createTransaction();
+    $event->setSpans([$span]);
+    $event->setTransaction('/search?q=ZZTYPED');
+    $event->setContext('trace', ['data' => $data]);
+    $event->setTags(['url' => '/x?q=ZZTYPED']);
+    $event->setMessage('failed %s', ['/x?q=ZZTYPED'], 'failed /x?q=ZZTYPED');
+    $event->setBreadcrumb([new Breadcrumb('info', 'default', 'http', 'GET /x?q=ZZTYPED', $data)]);
+
+    $out = SentryScrubber::beforeSendTransaction($event);
+
+    $sent = (new PayloadSerializer(new Options))->serialize($out);
+    $error = Event::createEvent();
+    $error->setBreadcrumb($out->getBreadcrumbs());
+    $error->setContext('trace', $out->getContexts()['trace']);
+    $error->setMessage((string) $out->getMessage(), $out->getMessageParams(), $out->getMessageFormatted());
+
+    expect($sent.(new PayloadSerializer(new Options))->serialize($error))->not->toContain('ZZTYPED');
+});
+
+it('never sends stack-frame variables', function () {
+    $frames = fn () => new Stacktrace([new Frame('search', 'a.php', 1, vars: ['memberName' => 'ZZTYPED'])]);
+    $exception = new ExceptionDataBag(new RuntimeException('boom'), $frames());
+    $event = Event::createEvent();
+    $event->setExceptions([$exception]);
+    $event->setStacktrace($frames());
+
+    $out = SentryScrubber::beforeSend($event);
+
+    expect($out->getExceptions()[0]->getStacktrace()->getFrames()[0]->getVars())->toBe([])
+        ->and($out->getStacktrace()->getFrames()[0]->getVars())->toBe([]);
+});
+
+it('keeps typed text out of application logs', function () {
+    $record = (new RedactSensitiveData)(new LogRecord(
+        new DateTimeImmutable,
+        'testing',
+        Level::Error,
+        'GET http://search:8108/x?q=ZZTYPED failed',
+        ['url' => '/x?q=ZZTYPED', 'q' => 'ZZTYPED', 'exception' => new RuntimeException('cURL error for /x?q=ZZTYPED')],
+    ));
+
+    expect(json_encode([$record->message, $record->context]))->not->toContain('ZZTYPED');
 });
 
 it('writes stderr logs as JSON', function () {

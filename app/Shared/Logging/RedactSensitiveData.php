@@ -44,13 +44,24 @@ final class RedactSensitiveData implements ProcessorInterface
         'submitted_name', 'original_input', 'review_note',
         // The walk-in dedupe search term: a phone number or a name.
         'term',
+        // Typed search and HMO text in a URL query, under the names Sentry and HTTP clients give it, and console arguments.
+        'q', 'query', 'search', 'http.query', 'url.query', 'http.fragment', 'url.fragment', 'input',
     ];
+
+    /** Keys whose string value is a URL or a path: the query string and fragment are cut off. */
+    private const URL_KEYS = ['url', 'url.full', 'http.url', 'referer', 'referrer', 'from', 'to'];
+
+    /** The only query parameters that may be kept, and only with a short numeric value. */
+    private const SAFE_QUERY_PARAMS = ['page', 'per_page', 'limit'];
 
     /**
      * Generic words that are sensitive only as the whole key: "code" (OTP) but
      * not "error_code" or "status_code". Not applied to free-text messages.
      */
-    private const EXACT_ONLY_KEYS = ['code', 'body', 'notes', 'tin', 'guest', 'term'];
+    private const EXACT_ONLY_KEYS = [
+        'code', 'body', 'notes', 'tin', 'guest', 'term',
+        'q', 'query', 'search', 'http.query', 'url.query', 'http.fragment', 'url.fragment', 'input',
+    ];
 
     public function __invoke(LogRecord $record): LogRecord
     {
@@ -65,15 +76,22 @@ final class RedactSensitiveData implements ProcessorInterface
      * @param  array<mixed>  $data
      * @return array<mixed>
      */
-    public static function scrubArray(array $data): array
+    public static function scrubArray(array $data, bool $urls = false): array
     {
         foreach ($data as $key => $value) {
             if (is_string($key) && self::isSensitiveKey($key)) {
                 $data[$key] = self::REDACTED;
-            } elseif (is_array($value)) {
-                $data[$key] = self::scrubArray($value);
+
+                continue;
+            }
+
+            // A header is a list of strings under its name, so "this is a URL" is inherited by the children.
+            $isUrl = is_string($key) ? in_array(strtolower($key), self::URL_KEYS, true) : $urls;
+
+            if (is_array($value)) {
+                $data[$key] = self::scrubArray($value, $isUrl);
             } elseif (is_string($value)) {
-                $data[$key] = self::scrubMessage($value);
+                $data[$key] = self::scrubMessage($isUrl ? self::scrubUrl($value) : $value);
             }
         }
 
@@ -162,9 +180,40 @@ final class RedactSensitiveData implements ProcessorInterface
         return implode("\n", $lines);
     }
 
+    /** A value known to be a URL or path: everything after "?" or "#" goes, except the safe parameters. */
+    public static function scrubUrl(string $url): string
+    {
+        $at = strcspn($url, '?#');
+        if ($at === strlen($url)) {
+            return $url;
+        }
+
+        $query = $url[$at] === '?' ? self::safeQueryString(explode('#', substr($url, $at + 1), 2)[0]) : '';
+
+        return substr($url, 0, $at).($query === '' ? '' : '?'.$query);
+    }
+
+    /** The allow-listed pairs of a query string; everything else (typed search and HMO text) is dropped. */
+    public static function safeQueryString(string $query): string
+    {
+        $safe = array_filter(explode('&', $query), function (string $pair): bool {
+            [$name, $value] = explode('=', $pair, 2) + [1 => ''];
+
+            return in_array($name, self::SAFE_QUERY_PARAMS, true) && preg_match('/^\d{1,6}$/D', $value) === 1;
+        });
+
+        return implode('&', $safe);
+    }
+
     public static function scrubMessage(string $message): string
     {
         $message = self::scrubQueryMessage($message);
+        // Query strings of URLs and paths inside free text. A "?" after a space, "(", "=" or "," is an SQL placeholder.
+        $message = preg_replace_callback(
+            '~(?<=[\w/%.\-\]}])\?[^\s"\'<>)]+~',
+            fn (array $m): string => ($safe = self::safeQueryString(substr($m[0], 1))) === '' ? '' : '?'.$safe,
+            $message,
+        ) ?? $message;
         $message = preg_replace('/\b(Bearer|Basic)\s+[A-Za-z0-9\-\._~\+\/=|]+/i', '$1 '.self::REDACTED, $message) ?? $message;
 
         $messageKeys = array_diff(self::SENSITIVE_KEYS, self::EXACT_ONLY_KEYS);

@@ -52,7 +52,7 @@ it('scrubs secrets inside messages', function (string $message, string $expected
     expect(RedactSensitiveData::scrubMessage($message))->toBe($expected);
 })->with([
     'bearer token' => ['Authorization: Bearer eyJhbGciOi.payload.sig', 'Authorization: Bearer '.R],
-    'query string' => ['GET /reset?token=abc123&email=a@b.c', 'GET /reset?token='.R.'&email=a@b.c'],
+    'query string' => ['GET /reset?token=abc123&email=a@b.c', 'GET /reset'],
     'json fragment' => ['{"password":"hunter2","name":"Ana"}', '{"password":'.R.',"name":"Ana"}'],
     'key value' => ['otp_code = 482913 sent', 'otp_code = '.R.' sent'],
     'error codes untouched' => ['error code=SLOT_UNAVAILABLE', 'error code=SLOT_UNAVAILABLE'],
@@ -61,5 +61,5 @@ it('scrubs secrets inside messages', function (string $message, string $expected
 it('scrubs string values nested in context too', function () {
     $record = (new RedactSensitiveData)(log_record('x', ['url' => '/cb?access_token=abc']));
 
-    expect($record->context['url'])->toBe('/cb?access_token='.R);
+    expect($record->context['url'])->toBe('/cb');
 });
