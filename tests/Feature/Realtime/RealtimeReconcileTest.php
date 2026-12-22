@@ -598,6 +598,11 @@ it('fails open and counts the run degraded when the credential lookup throws', f
         {
             throw new RuntimeException('db down');
         }
+
+        public function liveDeviceIds(array $deviceIds): array
+        {
+            return [];
+        }
     });
 
     $stats = app(RealtimeReconciler::class)->run();

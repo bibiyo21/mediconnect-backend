@@ -2,17 +2,21 @@
 
 namespace App\Modules\Notifications\Providers;
 
+use App\Modules\Notifications\Console\PurgeNotifications;
 use App\Modules\Notifications\Console\ReconcileRealtime;
 use App\Modules\Notifications\Console\TerminateRealtime;
 use App\Modules\Notifications\Contracts\PushGateway;
+use App\Modules\Notifications\Contracts\PushTokens;
 use App\Modules\Notifications\Contracts\SendsNotifications;
 use App\Modules\Notifications\Contracts\SendsOneTimeMessages;
 use App\Modules\Notifications\Contracts\SmsGateway;
 use App\Modules\Notifications\Contracts\TerminatesRealtimeSessions;
 use App\Modules\Notifications\Push\DisabledPushGateway;
+use App\Modules\Notifications\Push\FakePushGateway;
 use App\Modules\Notifications\Push\LogPushGateway;
 use App\Modules\Notifications\Push\PushConfigGuard;
 use App\Modules\Notifications\Realtime\RealtimeConfigGuard;
+use App\Modules\Notifications\Services\DeviceTokens;
 use App\Modules\Notifications\Services\MailConfigGuard;
 use App\Modules\Notifications\Services\NotificationService;
 use App\Modules\Notifications\Services\OneTimeMessageSender;
@@ -37,10 +41,13 @@ final class NotificationsServiceProvider extends ServiceProvider
 
         $this->app->singleton(TerminatesRealtimeSessions::class, RealtimeSessions::class);
 
-        // Push (plan Q11): only the log (LOCAL) and disabled drivers exist until the owner provides Firebase credentials.
+        $this->app->singleton(PushTokens::class, DeviceTokens::class);
+
+        // Push (plan Q11): only the log and fake (LOCAL) and disabled drivers exist until the owner provides Firebase credentials.
         $this->app->singleton(PushGateway::class, fn () => match ($driver = (string) config('services.push.driver')) {
             'log' => new LogPushGateway,
             'disabled' => new DisabledPushGateway,
+            'fake' => new FakePushGateway($this->app->make(PushTokens::class)),
             default => throw new InvalidArgumentException("Unknown PUSH_DRIVER [{$driver}]."),
         });
 
@@ -55,10 +62,13 @@ final class NotificationsServiceProvider extends ServiceProvider
         // Channel subscriptions: 60 a minute per user (a client joins a handful of channels at connect).
         // PUSH switches: 30 reads or writes a minute per user, a settings screen never needs more.
         RateLimiter::for('notification-preferences', fn (Request $request) => Limit::perMinute(30)->by('notification-preferences:'.($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()))));
+        // The inbox is polled by a badge; push registration happens once a sign-in.
+        RateLimiter::for('notification-inbox', fn (Request $request) => Limit::perMinute(120)->by('notification-inbox:'.($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()))));
+        RateLimiter::for('push-registration', fn (Request $request) => Limit::perMinute(20)->by('push-registration:'.($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()))));
         RateLimiter::for('broadcast-auth', fn (Request $request) => Limit::perMinute(60)->by('broadcast-auth:'.($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()))));
 
         if ($this->app->runningInConsole()) {
-            $this->commands([ReconcileRealtime::class, TerminateRealtime::class]);
+            $this->commands([PurgeNotifications::class, ReconcileRealtime::class, TerminateRealtime::class]);
         }
 
         PushConfigGuard::assertSafe((string) config('app.env'), (string) config('services.push.driver'));

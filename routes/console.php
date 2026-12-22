@@ -41,6 +41,8 @@ Schedule::job(new PruneFailedHints)->dailyAt('03:45');
 Schedule::command('presence:auto-checkout')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
 // Past-day walk-in queues (increment 5.8, D-O). Hourly, so each location's local midnight is covered; idempotent per queue.
 Schedule::command('walkins:close-past-days')->hourlyAt(15)->withoutOverlapping()->onOneServer();
+// In-app notifications past their retention period (6M-6).
+Schedule::command('notifications:purge')->dailyAt('03:50')->withoutOverlapping();
 // Realtime sweep (increment 5.6-0): closes sockets whose authorization or credential ended without a
 // terminate call. A command, not a queued job, so each tick starts with no stale model or permission state.
 Schedule::command('realtime:reconcile')->everyMinute()->withoutOverlapping(5)->onOneServer()->runInBackground();

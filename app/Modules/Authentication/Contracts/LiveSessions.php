@@ -19,4 +19,13 @@ interface LiveSessions
      * @return list<string>
      */
     public function liveUserIds(array $userIds): array;
+
+    /**
+     * Of the given device ids, those still signed in: not revoked, and holding an unexpired access token or an unused
+     * unexpired refresh token. A sign-in that simply ran out is not one.
+     *
+     * @param  list<string>  $deviceIds
+     * @return list<string>
+     */
+    public function liveDeviceIds(array $deviceIds): array;
 }

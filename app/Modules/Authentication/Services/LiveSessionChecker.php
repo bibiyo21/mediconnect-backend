@@ -43,6 +43,20 @@ final class LiveSessionChecker implements LiveSessions
         return array_map('strval', array_keys($live));
     }
 
+    public function liveDeviceIds(array $deviceIds): array
+    {
+        $now = now();
+
+        return array_values(array_map('strval', DB::table('user_devices as d')
+            ->whereIn('d.id', $deviceIds)->whereNull('d.revoked_at')
+            ->where(fn ($q) => $q
+                ->whereExists(fn ($t) => $t->from('personal_access_tokens as t')->whereColumn('t.user_device_id', 'd.id')
+                    ->where(fn ($e) => $e->whereNull('t.expires_at')->orWhere('t.expires_at', '>', $now)))
+                ->orWhereExists(fn ($r) => $r->from('auth_refresh_tokens as r')->whereColumn('r.user_device_id', 'd.id')
+                    ->whereNull('r.used_at')->whereNull('r.revoked_at')->where('r.expires_at', '>', $now)))
+            ->pluck('d.id')->all()));
+    }
+
     /**
      * @param  list<string>  $userIds
      * @return list<string>

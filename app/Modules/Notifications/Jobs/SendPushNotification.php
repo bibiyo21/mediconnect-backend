@@ -2,6 +2,7 @@
 
 namespace App\Modules\Notifications\Jobs;
 
+use App\Modules\Authentication\Contracts\LiveSessions;
 use App\Modules\Notifications\Contracts\PushGateway;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
@@ -70,8 +71,10 @@ final class SendPushNotification implements ShouldQueue
         try {
             $userId = (string) $notification->notifiable_id;
             $off = DB::table('notification_preferences')->where('user_id', $userId)->where('event_type', $notification->type)->where('channel', 'PUSH')->where('enabled', false)->exists();
-            $tokens = DB::table('device_tokens as t')->join('user_devices as d', 'd.id', '=', 't.user_device_id')
-                ->where('d.user_id', $userId)->whereNull('d.revoked_at')->whereNull('t.invalidated_at')->pluck('t.token')->map(fn ($t) => (string) $t)->all();
+            $registered = DB::table('device_tokens as t')->join('user_devices as d', 'd.id', '=', 't.user_device_id')
+                ->where('d.user_id', $userId)->whereNull('t.invalidated_at')->pluck('t.token', 't.user_device_id');
+            $signedIn = app(LiveSessions::class)->liveDeviceIds(array_values(array_map('strval', $registered->keys()->all())));
+            $tokens = $registered->only($signedIn)->map(fn ($t) => (string) $t)->values()->all();
 
             if ($off || $tokens === []) {
                 $this->finish($deliveryId, 'SKIPPED', null);

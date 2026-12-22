@@ -6,6 +6,8 @@ use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Users\Models\User;
 use Database\Seeders\RbacSeeder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use PragmaRX\Google2FA\Google2FA;
 use Tests\Support\FakeOneTimeMessages;
@@ -107,4 +109,13 @@ function patient_account(): User
 function signed_in(User $user): array
 {
     return bearer(native_login($user)->assertOk()->json('data.tokens.access_token'));
+}
+
+/** A live refresh token on a hand-made device: a push goes only to a device that is still signed in. */
+function sign_in_device(string $deviceId): void
+{
+    DB::table('auth_refresh_tokens')->insert([
+        'id' => (string) Str::uuid7(), 'user_device_id' => $deviceId, 'token_hash' => hash('sha256', Str::random(40)),
+        'family_id' => (string) Str::uuid7(), 'expires_at' => now()->addDay(), 'created_at' => now(),
+    ]);
 }

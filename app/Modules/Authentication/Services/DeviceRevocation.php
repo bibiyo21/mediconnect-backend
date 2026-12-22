@@ -6,6 +6,7 @@ use App\Modules\Authentication\Contracts\RevokesSessions;
 use App\Modules\Authentication\Models\PersonalAccessToken;
 use App\Modules\Authentication\Models\RefreshToken;
 use App\Modules\Authentication\Models\UserDevice;
+use App\Modules\Notifications\Contracts\PushTokens;
 use App\Modules\Notifications\Contracts\TerminatesRealtimeSessions;
 use App\Modules\Users\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +16,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class DeviceRevocation implements RevokesSessions
 {
-    public function __construct(private readonly TerminatesRealtimeSessions $realtime) {}
+    public function __construct(private readonly TerminatesRealtimeSessions $realtime, private readonly PushTokens $pushTokens) {}
 
     /**
      * Revoking a device also cuts the user's live WebSocket connections (M-3), after commit. Reverb
@@ -42,6 +43,9 @@ final class DeviceRevocation implements RevokesSessions
         if (! $device->isRevoked()) {
             $device->forceFill(['revoked_at' => now()])->save();
         }
+
+        // After the device row is locked by the save, so a registration running now cannot leave a token behind.
+        $this->pushTokens->forgetDevices([$device->id]);
     }
 
     public function revokeRefreshTokens(UserDevice $device): void

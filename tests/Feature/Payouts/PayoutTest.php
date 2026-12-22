@@ -94,6 +94,7 @@ function payout_device(User $user, string $token): void
     $device = new UserDevice(['platform' => 'ANDROID']);
     $device->user()->associate($user)->save();
     DB::table('device_tokens')->insert(['id' => (string) Str::uuid7(), 'user_device_id' => $device->id, 'provider' => 'FCM', 'token' => $token, 'created_at' => now(), 'updated_at' => now()]);
+    sign_in_device($device->id);
 }
 
 /** Runs every PUSH delivery still waiting (the queue does this in production; a test that does not fake the queue has already run it). */
