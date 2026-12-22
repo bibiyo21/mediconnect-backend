@@ -38,18 +38,31 @@ final class HmoSubmissionsController
         $out = $this->submissions->submit($this->user($request), (string) $request->validated('input'));
         $exact = $out['match']->exactCandidate();
         if ($exact !== null) {
-            return ApiResponse::success(['outcome' => 'MATCHED', 'created' => false, 'hmo' => ['id' => $exact->hmoId, 'name' => $exact->name], 'submission' => null, 'candidates' => []]);
+            return ApiResponse::success(['outcome' => 'MATCHED', 'created' => false, 'hmo' => ['id' => $exact->hmoId, 'name' => $exact->name, 'regulator_not_listed' => $exact->regulatorNotListed], 'submission' => null, 'candidates' => []]);
         }
         $submission = $out['submission'];
         $own = (object) ['id' => $submission?->id, 'original_input' => trim((string) $request->validated('input')), 'status' => $submission?->status, 'resolved_hmo_id' => null, 'resolved_name' => null, 'created_at' => $submission?->created_at];
 
+        // Two returns, so the contract describes the 200 and the 201.
+        if ($out['created']) {
+            return ApiResponse::success([
+                'outcome' => 'SUBMITTED',
+                'created' => true,
+                'hmo' => null,
+                'submission' => new HmoSubmissionResource($own),
+                /** @var list<array{hmo_id: string, name: string, level: int, score: float, band: 'EXACT'|'STRONG'|'POSSIBLE'|'WEAK', reason: string, regulator_not_listed: bool}> */
+                'candidates' => array_map(fn (HmoMatchCandidate $c) => $c->toArray(), $out['match']->candidates),
+            ], status: 201);
+        }
+
         return ApiResponse::success([
             'outcome' => 'SUBMITTED',
-            'created' => $out['created'],
+            'created' => false,
             'hmo' => null,
             'submission' => new HmoSubmissionResource($own),
+            /** @var list<array{hmo_id: string, name: string, level: int, score: float, band: 'EXACT'|'STRONG'|'POSSIBLE'|'WEAK', reason: string, regulator_not_listed: bool}> */
             'candidates' => array_map(fn (HmoMatchCandidate $c) => $c->toArray(), $out['match']->candidates),
-        ], status: $out['created'] ? 201 : 200);
+        ]);
     }
 
     private function user(Request $request): User

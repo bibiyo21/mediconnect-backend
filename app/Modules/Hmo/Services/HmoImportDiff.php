@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Compares register rows with the directory (§12.2). Matching is deterministic only, in this order: licence number, legal name, verified
  * alias, trade name. A shared suffix-free key or a similar name is never a match (§13.4); the row is NEW and the duplicate scan queues it.
- * Merge-aware: a row that only matches a merged-away organization points at the organization it became and proposes no change to it.
+ * Merge-aware: a row that only matches a merged-away organization, or the alias its merge left, points at the organization it became and proposes no change to it.
  */
 final class HmoImportDiff
 {
@@ -103,7 +103,7 @@ final class HmoImportDiff
     }
 
     /**
-     * @param  array{hmos: array<string, \stdClass>, aliases: array<string, string>, redirects: array<string, string>}  $directory
+     * @param  array{hmos: array<string, \stdClass>, aliases: array<string, string>, redirects: array<string, string>, merged_names: array<string, true>}  $directory
      * @param  array{legal_name: string, trade_name: string, license_number: string}  $row
      * @return array{0: list<string>, 1: bool} the organizations matched at the first level that matches, and whether only merged-away rows matched
      */
@@ -128,7 +128,7 @@ final class HmoImportDiff
             if ($i === 1) {
                 foreach ([$legal, $display] as $alias) {
                     if ($alias !== null && isset($directory['aliases'][$alias])) {
-                        return [[$directory['aliases'][$alias]], false];
+                        return [[$directory['aliases'][$alias]], isset($directory['merged_names'][$alias])];
                     }
                 }
             }
@@ -138,7 +138,7 @@ final class HmoImportDiff
     }
 
     /**
-     * @param  array{hmos: array<string, \stdClass>, aliases: array<string, string>, redirects: array<string, string>}  $directory
+     * @param  array{hmos: array<string, \stdClass>, aliases: array<string, string>, redirects: array<string, string>, merged_names: array<string, true>}  $directory
      * @param  array<string, \stdClass>  $hits
      * @return array{0: list<string>, 1: bool}
      */
@@ -162,7 +162,7 @@ final class HmoImportDiff
             || $hmo->verification_status !== 'VERIFIED';
     }
 
-    /** @return array{hmos: array<string, \stdClass>, aliases: array<string, string>, redirects: array<string, string>} */
+    /** @return array{hmos: array<string, \stdClass>, aliases: array<string, string>, redirects: array<string, string>, merged_names: array<string, true>} */
     private function directory(): array
     {
         $hmos = [];
@@ -171,11 +171,18 @@ final class HmoImportDiff
             $hmos[(string) $h->id] = $h;
         }
 
-        return [
-            'hmos' => $hmos,
-            'aliases' => DB::table('hmo_aliases')->where('verification_status', 'VERIFIED')->pluck('hmo_id', 'normalized_alias')->map(fn ($id) => (string) $id)->all(),
-            'redirects' => DB::table('hmo_redirects')->pluck('new_hmo_id', 'old_hmo_id')->map(fn ($id) => (string) $id)->all(),
-        ];
+        $aliases = DB::table('hmo_aliases')->where('verification_status', 'VERIFIED')->pluck('hmo_id', 'normalized_alias')->map(fn ($id) => (string) $id)->all();
+        $redirects = DB::table('hmo_redirects')->pluck('new_hmo_id', 'old_hmo_id')->map(fn ($id) => (string) $id)->all();
+        // The alias a merge leaves behind is the merged organization's own name, now pointing where that organization went.
+        $mergedNames = [];
+        foreach ($redirects as $old => $new) {
+            $name = $hmos[$old]->normalized_name ?? null;
+            if ($name !== null && ($aliases[$name] ?? null) === $new) {
+                $mergedNames[$name] = true;
+            }
+        }
+
+        return ['hmos' => $hmos, 'aliases' => $aliases, 'redirects' => $redirects, 'merged_names' => $mergedNames];
     }
 
     /** @return array{normalized: string, key: string}|null */

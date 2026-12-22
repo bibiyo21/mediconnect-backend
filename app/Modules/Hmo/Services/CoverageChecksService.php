@@ -13,14 +13,49 @@ use Illuminate\Support\Str;
 
 final class CoverageChecksService implements CoverageChecks
 {
-    public function __construct(private readonly HmoEligibility $eligibility, private readonly RecordsAudit $audit) {}
+    public function __construct(private readonly HmoEligibility $eligibility, private readonly HmoRedirects $redirects, private readonly RecordsAudit $audit) {}
 
     public function prepare(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest
     {
-        $card = DB::table('hmo_memberships')->where('id', $membershipId)->where('patient_profile_id', $patientProfileId)->sharedLock()->first();
-        if ($card === null) {
-            throw $this->refused('membership_not_found', 'Choose a saved HMO card of this patient.');
+        $card = $this->lockCard($membershipId, $patientProfileId);
+        $request = $this->check($card, $doctorId, $locationId, $consultationType, $date);
+        if (DB::table('hmos')->where('id', $this->organization($card))->value('regulatory_status') === 'NOT_LISTED') {
+            throw $this->refused('hmo_not_on_register', 'This HMO is not on the regulator\'s current list, so it cannot be used for a new visit. You can still book and pay for the visit yourself.');
         }
+
+        return $request;
+    }
+
+    public function recheck(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest
+    {
+        return $this->check($this->lockCard($membershipId, $patientProfileId), $doctorId, $locationId, $consultationType, $date);
+    }
+
+    public function prepareForMove(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest
+    {
+        $card = $this->lockCard($membershipId, $patientProfileId);
+        try {
+            return $this->check($card, $doctorId, $locationId, $consultationType, $date);
+        } catch (HmoRefused) {
+            // Whether an LOA is needed is unknown until the acceptance holds again; the clinic's answer asks for it then.
+            return $this->request($card, null);
+        }
+    }
+
+    private function lockCard(string $membershipId, string $patientProfileId): \stdClass
+    {
+        return DB::table('hmo_memberships')->where('id', $membershipId)->where('patient_profile_id', $patientProfileId)->sharedLock()->first()
+            ?? throw $this->refused('membership_not_found', 'Choose a saved HMO card of this patient.');
+    }
+
+    /** A card a merge had to leave behind (the same number is saved at the destination) counts for the organization the old one became. */
+    private function organization(\stdClass $card): string
+    {
+        return $this->redirects->resolve((string) $card->hmo_id)['id'];
+    }
+
+    private function check(\stdClass $card, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest
+    {
         if ($card->retired_at !== null) {
             throw $this->refused('membership_retired', 'This HMO card was removed. Choose another one.');
         }
@@ -30,17 +65,23 @@ final class CoverageChecksService implements CoverageChecks
         if (($card->valid_from !== null && $card->valid_from > $date) || ($card->valid_until !== null && $card->valid_until < $date)) {
             throw $this->refused('membership_not_valid_on_date', 'This HMO card is not valid on the date of the visit.');
         }
-        $acceptance = $this->eligibility->acceptance($doctorId, $locationId, $consultationType, $card->hmo_id, $card->hmo_plan_id, $date);
+        $hmoId = $this->organization($card);
+        $acceptance = $this->eligibility->acceptance($doctorId, $locationId, $consultationType, $hmoId, $card->hmo_plan_id, $date);
         if (! $acceptance['accepted']) {
             throw $this->refused('hmo_not_accepted', 'This doctor is not confirmed to accept this HMO here on that date.');
         }
-        if (! $this->eligibility->accredited($locationId, $card->hmo_id, $date)) {
+        if (! $this->eligibility->accredited($locationId, $hmoId, $date)) {
             throw $this->refused('clinic_not_accredited', 'This clinic location is not confirmed as accredited by this HMO on that date.');
         }
 
+        return $this->request($card, $acceptance['loa_required']);
+    }
+
+    private function request(\stdClass $card, ?bool $loaRequired): CoverageRequest
+    {
         $plan = $card->hmo_plan_id === null ? null : DB::table('hmo_plans')->where('id', $card->hmo_plan_id)->value('plan_name');
 
-        return new CoverageRequest($membershipId, $patientProfileId, $acceptance['loa_required'], $card->membership_number_last4, $plan, $card->valid_from, $card->valid_until);
+        return new CoverageRequest($card->id, $card->patient_profile_id, $loaRequired, $card->membership_number_last4, $plan, $card->valid_from, $card->valid_until);
     }
 
     public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId): string

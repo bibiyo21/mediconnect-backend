@@ -27,7 +27,7 @@ final class HmoMemberships implements ErasesPatientMemberships
 {
     private const CHECKED_FIELDS = ['membership_number', 'member_name', 'hmo_plan_id', 'valid_from', 'valid_until'];
 
-    public function __construct(private readonly OrganizationLocks $locks, private readonly RecordsAudit $audit) {}
+    public function __construct(private readonly OrganizationLocks $locks, private readonly RecordsAudit $audit, private readonly HmoRedirects $redirects) {}
 
     /** @return LengthAwarePaginator<int, \stdClass> */
     public function list(User $user, ?string $patientProfileId, int $perPage, int $page): LengthAwarePaginator
@@ -208,8 +208,10 @@ final class HmoMemberships implements ErasesPatientMemberships
 
     private function assertConsistent(User $user, HmoMembership $m, bool $checkPlan = true, bool $checkPrincipal = true): void
     {
+        // A card a merge had to leave behind belongs with the plans and cards of the organization the old one became.
+        $hmoIds = $m->hmo_id === null ? [] : [$this->redirects->resolve($m->hmo_id)['id'], $m->hmo_id];
         $planId = $m->getAttribute('hmo_plan_id');
-        if ($checkPlan && $planId !== null && ! DB::table('hmo_plans')->where('id', $planId)->where('hmo_id', $m->hmo_id)->where('verification_status', 'VERIFIED')->exists()) {
+        if ($checkPlan && $planId !== null && ! DB::table('hmo_plans')->where('id', $planId)->where('hmo_id', $hmoIds === [] ? null : $hmoIds[0])->where('verification_status', 'VERIFIED')->exists()) {
             throw HmoRefused::field('hmo_plan_id', 'plan_not_found', 'Choose a verified plan of this organization.');
         }
         $from = $m->getAttribute('valid_from');
@@ -225,7 +227,7 @@ final class HmoMemberships implements ErasesPatientMemberships
             throw HmoRefused::field('relationship_to_principal', 'relationship_required', 'Say how this member is related to the principal member.');
         }
         if ($checkPrincipal && ($principal === $m->id || ! DB::table('hmo_memberships')->where('id', $principal)->whereIn('patient_profile_id', $this->profileIds($user))
-            ->whereNull('retired_at')->where('hmo_id', $m->hmo_id)->where('hmo_submission_id', $m->hmo_submission_id)->exists())) {
+            ->whereNull('retired_at')->when($hmoIds === [], fn ($q) => $q->whereNull('hmo_id'), fn ($q) => $q->whereIn('hmo_id', $hmoIds))->where('hmo_submission_id', $m->hmo_submission_id)->exists())) {
             throw HmoRefused::field('principal_member_id', 'principal_not_found', 'Choose a saved card of the principal member under the same organization.');
         }
     }
@@ -257,7 +259,10 @@ final class HmoMemberships implements ErasesPatientMemberships
     private function views(User $user, array $ids): array
     {
         $models = HmoMembership::query()->whereIn('id', $ids)->get()->keyBy('id');
-        $hmos = DB::table('hmos')->whereIn('id', $models->pluck('hmo_id')->filter())->get(['id', 'canonical_name', 'status', 'is_active', 'verification_status'])->keyBy('id');
+        // Shown under the organization a merged one became.
+        $became = DB::table('hmo_redirects')->whereIn('old_hmo_id', $models->pluck('hmo_id')->filter())->pluck('new_hmo_id', 'old_hmo_id');
+        $hmos = DB::table('hmos')->whereIn('id', $models->pluck('hmo_id')->filter()->map(fn ($id) => $became->get($id, $id)))
+            ->get(['id', 'canonical_name', 'status', 'is_active', 'verification_status', 'regulatory_status'])->keyBy('id');
         $plans = DB::table('hmo_plans')->whereIn('id', $models->pluck('hmo_plan_id')->filter())->pluck('plan_name', 'id');
         // Only what this caller typed: another person's text for the same submission is not theirs to see.
         $typed = DB::table('hmo_submission_submitters')->where('user_id', $user->id)->whereIn('hmo_submission_id', $models->pluck('hmo_submission_id')->filter())->pluck('original_input', 'hmo_submission_id');
@@ -268,10 +273,12 @@ final class HmoMemberships implements ErasesPatientMemberships
         foreach ($ids as $id) {
             /** @var HmoMembership $m */
             $m = $models->get($id);
-            $hmo = $m->hmo_id === null ? null : $hmos->get($m->hmo_id);
+            $hmo = $m->hmo_id === null ? null : $hmos->get($became->get($m->hmo_id, $m->hmo_id));
             $out[] = (object) [
                 'membership' => $m,
+                'hmo_id' => $hmo?->id,
                 'hmo_name' => $hmo?->canonical_name,
+                'hmo_regulator_not_listed' => $hmo?->regulatory_status === 'NOT_LISTED',
                 'hmo_listed' => $hmo !== null && $hmo->status === 'ACTIVE' && $hmo->is_active && $hmo->verification_status === 'VERIFIED',
                 'plan_name' => $m->getAttribute('hmo_plan_id') === null ? null : $plans->get($m->getAttribute('hmo_plan_id')),
                 'submitted_name' => $m->hmo_submission_id === null ? null : $typed->get($m->hmo_submission_id),

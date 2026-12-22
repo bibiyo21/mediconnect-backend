@@ -16,7 +16,7 @@ final class AccreditedHmoResource extends JsonResource
     public function toArray(Request $request): array
     {
         return [
-            'hmo' => ['id' => (string) $this->resource->hmo_id, 'name' => (string) $this->resource->hmo_name],
+            'hmo' => ['id' => (string) $this->resource->hmo_id, 'name' => (string) $this->resource->hmo_name, 'regulator_not_listed' => $this->resource->regulatory_status === 'NOT_LISTED'],
             'clinic_location_id' => (string) $this->resource->clinic_location_id,
         ];
     }

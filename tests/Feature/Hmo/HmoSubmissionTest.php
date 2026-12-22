@@ -120,11 +120,12 @@ it('stores a submission instead of answering with a different legal entity (M-2)
     expect(DB::table('hmo_submissions')->count())->toBe(1);
 });
 
-it('returns your own date when you join somebody else\'s submission (L-5)', function () {
+it('returns your own date when you join somebody else\'s submission, and in your list (L-5, m-4)', function () {
     [, $one] = hmo_patient();
     [, $two] = hmo_patient();
     hmo_call('POST', 'hmos/submissions', $one, ['input' => 'Unknown Sample Alpha'])->assertStatus(201);
     DB::table('hmo_submissions')->update(['created_at' => '2020-01-01 00:00:00+00']);
 
-    expect(hmo_call('POST', 'hmos/submissions', $two, ['input' => 'Unknown Sample Alpha'])->assertOk()->json('data.submission.created_at'))->not->toStartWith('2020');
+    expect(hmo_call('POST', 'hmos/submissions', $two, ['input' => 'Unknown Sample Alpha'])->assertOk()->json('data.submission.created_at'))->not->toStartWith('2020')
+        ->and(hmo_call('GET', 'hmos/submissions', $two)->assertOk()->json('data.0.created_at'))->not->toStartWith('2020');
 });

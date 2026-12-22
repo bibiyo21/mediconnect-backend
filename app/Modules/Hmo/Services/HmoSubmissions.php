@@ -118,7 +118,7 @@ final class HmoSubmissions implements OwnPendingSubmissions
         $base = DB::table('hmo_submission_submitters as t')->join('hmo_submissions as s', 's.id', '=', 't.hmo_submission_id')->where('t.user_id', $user->id);
         $total = (clone $base)->count();
         $items = $base->leftJoin('hmos as h', 'h.id', '=', 's.resolved_hmo_id')->orderByDesc('t.created_at')->orderBy('s.id')->forPage($page, $perPage)
-            ->get(['s.id', 't.original_input', 's.status as status', 's.resolved_hmo_id', 'h.canonical_name as resolved_name', 's.created_at'])->all();
+            ->get(['s.id', 't.original_input', 's.status as status', 's.resolved_hmo_id', 'h.canonical_name as resolved_name', 't.created_at'])->all();
 
         return new LengthAwarePaginator($items, $total, $perPage, $page);
     }

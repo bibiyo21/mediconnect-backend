@@ -37,21 +37,21 @@ final class HmoMatcher
 
         $levels = [
             [1, 'canonical_name', fn () => DB::select(
-                'SELECT h.id, h.canonical_name AS name FROM hmos h WHERE '.self::ACTIVE.' AND (lower(btrim(h.canonical_name)) = ? OR lower(btrim(h.legal_name)) = ?)',
+                'SELECT h.id, h.canonical_name AS name, h.regulatory_status FROM hmos h WHERE '.self::ACTIVE.' AND (lower(btrim(h.canonical_name)) = ? OR lower(btrim(h.legal_name)) = ?)',
                 [$typed, $typed],
             )],
             [2, 'verified_alias', fn () => DB::select(
-                "SELECT DISTINCT h.id, h.canonical_name AS name FROM hmo_aliases a JOIN hmos h ON h.id = a.hmo_id WHERE a.verification_status = 'VERIFIED' AND a.normalized_alias = ? AND ".self::ACTIVE,
+                "SELECT DISTINCT h.id, h.canonical_name AS name, h.regulatory_status FROM hmo_aliases a JOIN hmos h ON h.id = a.hmo_id WHERE a.verification_status = 'VERIFIED' AND a.normalized_alias = ? AND ".self::ACTIVE,
                 [$name->normalizedName],
             )],
             [3, 'normalized_name', fn () => DB::select(
-                'SELECT h.id, h.canonical_name AS name FROM hmos h WHERE '.self::ACTIVE.' AND (h.normalized_name = ? OR h.match_key = ?)',
+                'SELECT h.id, h.canonical_name AS name, h.regulatory_status FROM hmos h WHERE '.self::ACTIVE.' AND (h.normalized_name = ? OR h.match_key = ?)',
                 [$name->normalizedName, $name->matchKey],
             )],
         ];
 
         foreach ($levels as [$level, $reason, $find]) {
-            /** @var list<object{id: string, name: string}> $rows */
+            /** @var list<object{id: string, name: string, regulatory_status: string}> $rows */
             $rows = $find();
             if ($rows !== []) {
                 $doubt = count($rows) > 1 ? "ambiguous_{$reason}" : null;
@@ -61,7 +61,7 @@ final class HmoMatcher
                 $exact = $doubt === null;
 
                 return new HmoMatchResult($name, array_map(
-                    fn ($row) => new HmoMatchCandidate((string) $row->id, (string) $row->name, $level, 1.0, $exact ? HmoMatchCandidate::EXACT : HmoMatchCandidate::STRONG, $doubt ?? $reason),
+                    fn ($row) => new HmoMatchCandidate((string) $row->id, (string) $row->name, $level, 1.0, $exact ? HmoMatchCandidate::EXACT : HmoMatchCandidate::STRONG, $doubt ?? $reason, $row->regulatory_status === 'NOT_LISTED'),
                     $rows,
                 ), $exact);
             }
@@ -112,8 +112,8 @@ final class HmoMatcher
     {
         $weak = (float) config('hmo.match.weak');
         $rows = DB::select(
-            'SELECT id, name, score, via FROM (
-                SELECT h.id, h.canonical_name AS name,
+            'SELECT id, name, regulatory_status, score, via FROM (
+                SELECT h.id, h.canonical_name AS name, h.regulatory_status,
                     GREATEST(similarity(h.normalized_name, ?), COALESCE((SELECT max(similarity(a.normalized_alias, ?)) FROM hmo_aliases a WHERE a.hmo_id = h.id AND a.verification_status = \'VERIFIED\'), 0)) AS score,
                     CASE WHEN similarity(h.normalized_name, ?) >= COALESCE((SELECT max(similarity(a.normalized_alias, ?)) FROM hmo_aliases a WHERE a.hmo_id = h.id AND a.verification_status = \'VERIFIED\'), 0) THEN \'name_similarity\' ELSE \'alias_similarity\' END AS via
                 FROM hmos h WHERE '.self::ACTIVE.'
@@ -121,7 +121,7 @@ final class HmoMatcher
             [$normalized, $normalized, $normalized, $normalized, $weak, (int) config('hmo.match.max_candidates')],
         );
 
-        return array_values(array_map(fn ($row) => new HmoMatchCandidate((string) $row->id, (string) $row->name, 4, (float) $row->score, $this->band((float) $row->score), (string) $row->via), $rows));
+        return array_values(array_map(fn ($row) => new HmoMatchCandidate((string) $row->id, (string) $row->name, 4, (float) $row->score, $this->band((float) $row->score), (string) $row->via, $row->regulatory_status === 'NOT_LISTED'), $rows));
     }
 
     public function band(float $score): string

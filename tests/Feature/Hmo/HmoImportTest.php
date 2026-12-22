@@ -365,3 +365,23 @@ it('refuses the same file with another publication date, and an inactive adminis
     file_put_contents($path, imp_csv(['Sinag Inc']));
     $this->artisan('hmo:import', ['file' => $path, '--published' => '2026-10-31', '--by' => $user->email])->assertFailed();
 });
+
+it('treats the alias a merge left as matched through the merge, so it does not block the destination (m-6)', function () {
+    [, $admin] = admin_session();
+    $source = hmo_org('Lumang Care');
+    $destination = hmo_org('Bagong Care');
+    hmo_call('POST', "admin/hmos/{$source}/merge", $admin, ['destination_hmo_id' => $destination, 'reason' => 'Same organization under an old name'])->assertOk();
+
+    // The old brand is listed under a legal name and licence the directory does not hold.
+    $batch = imp_upload($admin, imp_csv(['Ibang Kumpanya Incorporated', 'Lumang Care', 'TEST-CA-009'], ['Bagong Care', '', 'TEST-CA-010']))->assertCreated()->json('data.id');
+    [$old, $new] = imp_rows($admin, $batch);
+    expect($old['validation_errors'])->toBe(['matched_through_merge'])->and($old['diff_type'])->toBe('UNCHANGED')
+        ->and($new['validation_errors'])->toBe([])->and($new['diff_type'])->toBe('CHANGED');
+    imp_decide($admin, $batch, $new['id'])->assertOk();
+    imp_apply($admin, $batch)->assertOk();
+});
+
+it('refuses a publication date before 1900 (m-2)', function () {
+    [, $admin] = admin_session();
+    imp_upload($admin, imp_csv(['Bagong Care']), '0000-01-01')->assertStatus(422);
+});

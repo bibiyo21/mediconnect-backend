@@ -22,7 +22,7 @@ final class UpdateHmoRequest extends FormRequest
             'regulatory_status' => ['sometimes', 'string', Rule::in(['WITH_CERTIFICATE_OF_AUTHORITY', 'NOT_LISTED', 'UNKNOWN'])],
             'ic_license_number' => ['sometimes', 'nullable', 'string', 'max:64'],
             'source_reference' => ['sometimes', 'nullable', 'string', 'max:2000'],
-            'source_date' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
+            'source_date' => ['sometimes', 'nullable', 'date_format:Y-m-d', 'after_or_equal:1900-01-01'],
             /** VERIFIED needs a source reference. A merged organization cannot be changed (merge is its own action). */
             'verification_status' => ['sometimes', 'string', Rule::in(['UNVERIFIED', 'PENDING', 'VERIFIED', 'REJECTED'])],
             'status' => ['sometimes', 'string', Rule::in(['ACTIVE', 'INACTIVE'])],

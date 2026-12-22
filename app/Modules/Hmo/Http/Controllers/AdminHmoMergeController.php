@@ -18,7 +18,8 @@ final class AdminHmoMergeController
      *
      * One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the
      * destination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a
-     * `skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect. 409 when either
+     * `skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect;
+     * a `replaced_*` count is a destination row that was ended because the source held the same one verified, or verified for longer. 409 when either
      * organization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).
      */
     public function __invoke(MergeHmoRequest $request, string $id): JsonResponse
@@ -27,6 +28,12 @@ final class AdminHmoMergeController
         $user = $request->user();
         $out = $this->merger->merge($user, $id, (string) $request->validated('destination_hmo_id'), (string) $request->validated('reason'));
 
-        return ApiResponse::success($out, message: 'The organizations were merged.');
+        return ApiResponse::success([
+            'merge_id' => $out['merge_id'],
+            'source_hmo_id' => $out['source_hmo_id'],
+            'destination_hmo_id' => $out['destination_hmo_id'],
+            /** @var array<string, int> */
+            'moved_counts' => $out['moved_counts'],
+        ], message: 'The organizations were merged.');
     }
 }

@@ -112,7 +112,7 @@ final class DirectorySearch
         foreach ($ids as $id) {
             $hmo = $listed->get($id);
             if ($hmo instanceof Hmo) {
-                $result['results'][] = ['id' => $hmo->id, 'name' => $hmo->getAttribute('canonical_name'), 'organization_type' => $hmo->getAttribute('organization_type')];
+                $result['results'][] = ['id' => $hmo->id, 'name' => $hmo->getAttribute('canonical_name'), 'organization_type' => $hmo->getAttribute('organization_type'), 'regulator_not_listed' => $hmo->getAttribute('regulatory_status') === 'NOT_LISTED'];
             }
         }
 

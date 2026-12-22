@@ -2,6 +2,7 @@
 
 use App\Modules\Audit\Contracts\RecordsConsents;
 use App\Modules\Audit\Enums\ConsentType;
+use App\Modules\Patients\Contracts\PatientProfiles;
 use App\Modules\Patients\Models\Dependent;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Rbac\Enums\Role;
@@ -145,4 +146,20 @@ it('is idempotent: a second run changes nothing and a repeat request keeps the f
 
 it('requires sign-in', function () {
     $this->postJson('/api/v1/auth/account/deletion-request', ['current_password' => 'x'])->assertStatus(401);
+});
+
+it('skips an account that fails, anonymises the others and ends with a failure code (gate review m-7)', function () {
+    $users = [patient_account(), patient_account(), patient_account()];
+    foreach ($users as $i => $user) {
+        $user->forceFill(['deletion_requested_at' => now()->subDays(40 - $i)])->save();
+    }
+    $bad = $users[0]->id;
+    $real = app(PatientProfiles::class);
+    $fake = Mockery::mock(PatientProfiles::class);
+    $fake->shouldReceive('anonymizeForAccount')->andReturnUsing(fn (User $user) => $user->id === $bad ? throw new RuntimeException('synthetic failure') : $real->anonymizeForAccount($user));
+    app()->instance(PatientProfiles::class, $fake);
+
+    $this->artisan('accounts:anonymize-deleted')->expectsOutputToContain('Anonymised 2 account(s).')->assertFailed();
+
+    expect(array_map(fn (User $u) => $u->refresh()->anonymized_at !== null, $users))->toBe([false, true, true]);
 });

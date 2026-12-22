@@ -18,12 +18,22 @@ use Throwable;
  * append-only merge history records who, why, the source row as it was and how many rows moved. Nothing is hard-deleted.
  *
  * A child row that would collide with a unique key at the destination stays on the source (still reachable through the redirect) and is
- * counted as skipped. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
+ * counted as skipped, except that a verified acceptance or accreditation is never lost to a weaker one: a destination row that is still
+ * waiting, or verified for a shorter period, is ended (`replaced_*`) and the verified source row moves. A skipped card still books: its
+ * organization is resolved through the redirect. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
  * only some plans would leave acceptance rows pointing at the wrong organization.
  * Import records keep their original ids (they are history). Search documents of both organizations are rebuilt through the outbox.
  */
 final class HmoMerger
 {
+    /** `a` is a verified row of the source, `x` the destination row on the same key that waits for review or is verified for a shorter period. */
+    private const WEAKER = "a.hmo_id = ? AND x.hmo_id = ? AND a.verification_status = 'VERIFIED' AND (x.verification_status IN ('SELF_REPORTED', 'PENDING')
+        OR (x.verification_status = 'VERIFIED' AND x.effective_until IS NOT NULL AND (a.effective_until IS NULL OR a.effective_until > x.effective_until)))";
+
+    /** As ReviewRules::endedOn, with today bound: ended today, never before the row's own start. */
+    private const END = "verification_status = 'EXPIRED', updated_at = now(),
+        effective_until = GREATEST(effective_from, LEAST(COALESCE(effective_until, 'infinity'::date), ?::date))";
+
     public function __construct(
         private readonly HmoDuplicates $duplicates,
         private readonly HmoDirectory $directory,
@@ -62,7 +72,7 @@ final class HmoMerger
             }
             $this->assertNoPlanCodeClash($sourceId, $destinationId);
 
-            $moved = $this->moveChildren($sourceId, $destinationId);
+            $moved = $this->moveChildren($admin, $sourceId, $destinationId);
             $moved['skipped_source_name_alias'] = $this->keepSourceNameResolvable($source, $destination);
             $this->closeDuplicateCandidates($admin, $sourceId, $destinationId);
 
@@ -106,13 +116,19 @@ final class HmoMerger
     }
 
     /** @return array<string, int> */
-    private function moveChildren(string $source, string $destination): array
+    private function moveChildren(User $admin, string $source, string $destination): array
     {
         $now = now();
         $moved = [];
         foreach (['hmo_aliases', 'hmo_plans', 'hmo_services'] as $table) {
             $moved[$table] = DB::table($table)->where('hmo_id', $source)->update(['hmo_id' => $destination, 'updated_at' => $now]);
         }
+        foreach (['hmo_clinic_accreditations', 'hmo_doctor_acceptance'] as $table) {
+            // Rows a reviewer or the clinic is ending right now are waited for, so the comparison below sees their final status.
+            DB::table($table)->whereIn('hmo_id', [$source, $destination])->orderBy('id')->lockForUpdate()->pluck('id');
+        }
+        $moved['replaced_hmo_clinic_accreditations'] = $this->endWeakerAccreditations($admin, $source, $destination);
+        $moved['replaced_hmo_doctor_acceptance'] = $this->endWeakerAcceptances($source, $destination);
         $moved['hmo_clinic_accreditations'] = DB::affectingStatement(
             'UPDATE hmo_clinic_accreditations a SET hmo_id = ?, updated_at = now() WHERE a.hmo_id = ?
              AND (a.verification_status IN (\'REJECTED\', \'EXPIRED\') OR NOT EXISTS (SELECT 1 FROM hmo_clinic_accreditations x WHERE x.hmo_id = ? AND x.clinic_location_id = a.clinic_location_id
@@ -137,6 +153,32 @@ final class HmoMerger
         $moved['skipped_hmo_doctor_acceptance'] = DB::table('hmo_doctor_acceptance')->where('hmo_id', $source)->count();
 
         return $moved;
+    }
+
+    /** Each ended row keeps its place in the append-only accreditation history. */
+    private function endWeakerAccreditations(User $admin, string $source, string $destination): int
+    {
+        $rows = DB::select('SELECT x.id, x.verification_status FROM hmo_clinic_accreditations x JOIN hmo_clinic_accreditations a
+            ON a.clinic_location_id = x.clinic_location_id AND a.effective_from = x.effective_from WHERE '.self::WEAKER, [$source, $destination]);
+        foreach ($rows as $row) {
+            DB::update('UPDATE hmo_clinic_accreditations SET '.self::END.' WHERE id = ?', [now('Asia/Manila')->toDateString(), $row->id]);
+            DB::table('hmo_accreditation_events')->insert(['hmo_clinic_accreditation_id' => $row->id, 'from_status' => $row->verification_status, 'to_status' => 'EXPIRED',
+                'actor_id' => $admin->id, 'reason' => 'Replaced in a merge by the verified accreditation of the merged organization.']);
+        }
+
+        return count($rows);
+    }
+
+    private function endWeakerAcceptances(string $source, string $destination): int
+    {
+        $rows = DB::select('SELECT x.id FROM hmo_doctor_acceptance x JOIN hmo_doctor_acceptance a
+            ON a.doctor_profile_id = x.doctor_profile_id AND a.hmo_plan_id IS NOT DISTINCT FROM x.hmo_plan_id AND a.clinic_location_id IS NOT DISTINCT FROM x.clinic_location_id
+            AND a.consultation_type = x.consultation_type AND a.effective_from = x.effective_from WHERE '.self::WEAKER, [$source, $destination]);
+        foreach ($rows as $row) {
+            DB::update('UPDATE hmo_doctor_acceptance SET verified_by = NULL, verified_at = NULL, '.self::END.' WHERE id = ?', [now('Asia/Manila')->toDateString(), $row->id]);
+        }
+
+        return count($rows);
     }
 
     /**

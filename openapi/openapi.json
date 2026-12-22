@@ -80,6 +80,16 @@
                                 }
                             }
                         }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no active doctor with this id.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -185,6 +195,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such doctor or organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code doctor_not_verified, acceptance_exists, open_acceptance_limit or hmo_merged), DAILY_LIMIT_REACHED (reason_code daily_acceptance_limit), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -269,6 +309,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such doctor.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -359,6 +419,36 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such doctor or acceptance.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code acceptance_closed), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -589,6 +679,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -727,6 +827,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -807,6 +917,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such accreditation.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -887,6 +1017,36 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such document.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code document_not_available: it has not passed the malware scan).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -1001,6 +1161,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record. reason_code conflict_of_interest: you submitted it, or it concerns you or your clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such acceptance.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code acceptance_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -1108,6 +1298,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record. reason_code conflict_of_interest: you submitted it, or it concerns you or your clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such accreditation.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code accreditation_already_decided, documents_required or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1230,6 +1450,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record. reason_code conflict_of_interest: you submitted it, or it concerns you or your clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such acceptance.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code acceptance_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -1337,6 +1587,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record. reason_code conflict_of_interest: you submitted it, or it concerns you or your clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such accreditation.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code accreditation_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -2675,6 +2955,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -2783,6 +3073,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such pair.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code duplicate_already_reviewed), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -2914,6 +3234,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -3029,6 +3359,16 @@
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
                     },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
                     "409": {
                         "description": "INVALID_STATE_TRANSITION (reason_code import_date_differs: this file is already uploaded with another publication date), or CONCURRENT_MODIFICATION (retry).",
                         "content": {
@@ -3118,6 +3458,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such import.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -3276,6 +3636,26 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such import.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -3392,6 +3772,16 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -3522,6 +3912,16 @@
                             }
                         }
                     },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
                     "404": {
                         "description": "NOT_FOUND: no such import.",
                         "content": {
@@ -3642,6 +4042,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such import.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code import_closed), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -3657,7 +4087,7 @@
         "/admin/hmos/{id}/merge": {
             "post": {
                 "operationId": "hmo.adminHmoMerge",
-                "description": "One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the\ndestination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a\n`skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect. 409 when either\norganization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).",
+                "description": "One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the\ndestination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a\n`skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect;\na `replaced_*` count is a destination row that was ended because the source held the same one verified, or verified for longer. 409 when either\norganization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).",
                 "summary": "Merge this organization (the source) into `destination_hmo_id`",
                 "tags": [
                     "AdminHmoMerge"
@@ -3704,7 +4134,30 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object",
+                                            "properties": {
+                                                "merge_id": {
+                                                    "type": "string"
+                                                },
+                                                "source_hmo_id": {
+                                                    "type": "string"
+                                                },
+                                                "destination_hmo_id": {
+                                                    "type": "string"
+                                                },
+                                                "moved_counts": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                }
+                                            },
+                                            "required": [
+                                                "merge_id",
+                                                "source_hmo_id",
+                                                "destination_hmo_id",
+                                                "moved_counts"
+                                            ]
                                         },
                                         "meta": {
                                             "type": "string"
@@ -3751,6 +4204,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code source_already_merged or plan_code_conflict), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -3842,6 +4325,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -3948,6 +4451,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code hmo_merged or plan_code_conflict), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4078,6 +4611,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization or plan.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code hmo_merged or plan_code_conflict), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -4201,6 +4764,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization or plan.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -4298,6 +4891,36 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization, plan or benefit.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code hmo_merged), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -4466,6 +5089,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -4590,6 +5223,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such submission.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code submission_already_decided or matches_existing_hmo), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4728,6 +5391,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such submission or organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -4842,6 +5535,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such submission.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -4949,6 +5672,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such submission.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5124,6 +5877,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -5229,6 +5992,26 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -5309,6 +6092,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -5414,6 +6217,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5541,6 +6374,36 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code hmo_merged, alias_conflict or alias_names_another_hmo), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -8715,7 +9578,7 @@
             },
             "post": {
                 "operationId": "appointments.store",
-                "description": "Needs an `Idempotency-Key`. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic\ncannot be used for this visit. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
+                "description": "Needs an `Idempotency-Key`. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,\n`membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:\nthe regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
                 "summary": "Book an appointment from your hold",
                 "tags": [
                     "Appointments"
@@ -9103,7 +9966,7 @@
         "/appointments/{id}/reschedule": {
             "post": {
                 "operationId": "appointments.reschedule",
-                "description": "Needs an `Idempotency-Key` and your new hold from POST /availability/holds. The patient or guardian only; a CONFIRMED appointment\nbefore its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still\nbe cancelled for free, or while it is flagged `needs_rescheduling`; the move clears the flag, and the new time follows the normal\nrules. Any refusal leaves the appointment as it was.",
+                "description": "Needs an `Idempotency-Key` and your new hold from POST /availability/holds. The patient or guardian only; a CONFIRMED appointment\nbefore its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still\nbe cancelled for free, or while it is flagged `needs_rescheduling`; the move clears the flag, and the new time follows the normal\nrules. An HMO visit is never refused over its HMO: it stays CONFIRMED and coverage goes back to PENDING for the clinic, or stays as\nit was once the patient agreed to pay. Any refusal leaves the appointment as it was.",
                 "summary": "Move an appointment to another time",
                 "tags": [
                     "Appointments"
@@ -10926,6 +11789,16 @@
                                 }
                             }
                         }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no active clinic with this id.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -11009,6 +11882,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such location of this clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -11130,6 +12023,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such location of this clinic, or no such organization.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code accreditation_exists: one is waiting for review, or is on record from that date; open_accreditation_limit; hmo_merged), DAILY_LIMIT_REACHED (reason_code daily_accreditation_limit), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -11227,6 +12150,36 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such accreditation of this location.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code accreditation_closed), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -11338,6 +12291,36 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such accreditation of this location.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code accreditation_closed or document_limit), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -15625,6 +16608,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -15709,6 +16702,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no active, verified organization with this id.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -15790,6 +16803,26 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no active, verified organization with this id.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -15805,7 +16838,7 @@
         "/hmos/match": {
             "post": {
                 "operationId": "hmo.hmoMatch",
-                "description": "`outcome` is `EXACT` (levels 1 to 3 found one verified organization), `CANDIDATES` (suggestions to confirm: bands `STRONG` 0.90 and up,\n`POSSIBLE` 0.75 to 0.89, `WEAK` 0.50 to 0.74) or `NO_MATCH` (level 5: submit it as a new HMO for review). Only active, verified organizations\nare returned; an unverified one is never offered as accredited. Nothing is saved.",
+                "description": "`outcome` is `EXACT` (levels 1 to 3 found one verified organization), `CANDIDATES` (suggestions to confirm: bands `STRONG` 0.90 and up,\n`POSSIBLE` 0.75 to 0.89, `WEAK` 0.50 to 0.74) or `NO_MATCH` (level 5: submit it as a new HMO for review). Only active, verified organizations\nare returned; an unverified one is never offered as accredited. Nothing is saved.\n`regulator_not_listed`: the regulator's register does not list it, so show a warning; it cannot be used for a new visit.",
                 "summary": "Match a typed HMO name",
                 "tags": [
                     "HmoMatch"
@@ -15859,7 +16892,47 @@
                                                 },
                                                 "candidates": {
                                                     "type": "array",
-                                                    "items": {}
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "hmo_id": {
+                                                                "type": "string"
+                                                            },
+                                                            "name": {
+                                                                "type": "string"
+                                                            },
+                                                            "level": {
+                                                                "type": "integer"
+                                                            },
+                                                            "score": {
+                                                                "type": "number"
+                                                            },
+                                                            "band": {
+                                                                "type": "string",
+                                                                "enum": [
+                                                                    "EXACT",
+                                                                    "STRONG",
+                                                                    "POSSIBLE",
+                                                                    "WEAK"
+                                                                ]
+                                                            },
+                                                            "reason": {
+                                                                "type": "string"
+                                                            },
+                                                            "regulator_not_listed": {
+                                                                "type": "boolean"
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "hmo_id",
+                                                            "name",
+                                                            "level",
+                                                            "score",
+                                                            "band",
+                                                            "reason",
+                                                            "regulator_not_listed"
+                                                        ]
+                                                    }
                                                 }
                                             },
                                             "required": [
@@ -15909,6 +16982,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -16077,6 +17160,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -16125,7 +17218,93 @@
                                 "schema": {
                                     "anyOf": [
                                         {
-                                            "type": "string"
+                                            "type": "object",
+                                            "properties": {
+                                                "success": {
+                                                    "type": "boolean"
+                                                },
+                                                "data": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "outcome": {
+                                                            "type": "string",
+                                                            "const": "SUBMITTED"
+                                                        },
+                                                        "created": {
+                                                            "type": "boolean"
+                                                        },
+                                                        "hmo": {
+                                                            "type": "null"
+                                                        },
+                                                        "submission": {
+                                                            "$ref": "#/components/schemas/HmoSubmissionResource"
+                                                        },
+                                                        "candidates": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "hmo_id": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "level": {
+                                                                        "type": "integer"
+                                                                    },
+                                                                    "score": {
+                                                                        "type": "number"
+                                                                    },
+                                                                    "band": {
+                                                                        "type": "string",
+                                                                        "enum": [
+                                                                            "EXACT",
+                                                                            "STRONG",
+                                                                            "POSSIBLE",
+                                                                            "WEAK"
+                                                                        ]
+                                                                    },
+                                                                    "reason": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "regulator_not_listed": {
+                                                                        "type": "boolean"
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "hmo_id",
+                                                                    "name",
+                                                                    "level",
+                                                                    "score",
+                                                                    "band",
+                                                                    "reason",
+                                                                    "regulator_not_listed"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "outcome",
+                                                        "created",
+                                                        "hmo",
+                                                        "submission",
+                                                        "candidates"
+                                                    ]
+                                                },
+                                                "meta": {
+                                                    "type": "string"
+                                                },
+                                                "message": {
+                                                    "type": "null"
+                                                }
+                                            },
+                                            "required": [
+                                                "success",
+                                                "data",
+                                                "meta",
+                                                "message"
+                                            ]
                                         },
                                         {
                                             "type": "object",
@@ -16151,11 +17330,15 @@
                                                                 },
                                                                 "name": {
                                                                     "type": "string"
+                                                                },
+                                                                "regulator_not_listed": {
+                                                                    "type": "boolean"
                                                                 }
                                                             },
                                                             "required": [
                                                                 "id",
-                                                                "name"
+                                                                "name",
+                                                                "regulator_not_listed"
                                                             ]
                                                         },
                                                         "submission": {
@@ -16197,6 +17380,102 @@
                             }
                         }
                     },
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "outcome": {
+                                                    "type": "string",
+                                                    "const": "SUBMITTED"
+                                                },
+                                                "created": {
+                                                    "type": "boolean"
+                                                },
+                                                "hmo": {
+                                                    "type": "null"
+                                                },
+                                                "submission": {
+                                                    "$ref": "#/components/schemas/HmoSubmissionResource"
+                                                },
+                                                "candidates": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "hmo_id": {
+                                                                "type": "string"
+                                                            },
+                                                            "name": {
+                                                                "type": "string"
+                                                            },
+                                                            "level": {
+                                                                "type": "integer"
+                                                            },
+                                                            "score": {
+                                                                "type": "number"
+                                                            },
+                                                            "band": {
+                                                                "type": "string",
+                                                                "enum": [
+                                                                    "EXACT",
+                                                                    "STRONG",
+                                                                    "POSSIBLE",
+                                                                    "WEAK"
+                                                                ]
+                                                            },
+                                                            "reason": {
+                                                                "type": "string"
+                                                            },
+                                                            "regulator_not_listed": {
+                                                                "type": "boolean"
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "hmo_id",
+                                                            "name",
+                                                            "level",
+                                                            "score",
+                                                            "band",
+                                                            "reason",
+                                                            "regulator_not_listed"
+                                                        ]
+                                                    }
+                                                }
+                                            },
+                                            "required": [
+                                                "outcome",
+                                                "created",
+                                                "hmo",
+                                                "submission",
+                                                "candidates"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -16224,6 +17503,26 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code open_submission_limit), DAILY_LIMIT_REACHED (reason_code daily_submission_limit), or CONCURRENT_MODIFICATION (retry with the same key).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -16580,6 +17879,26 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: the patient asked for is not you or your authorized dependant.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -16685,6 +18004,36 @@
                                 }
                             }
                         }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: the patient is not you or your authorized dependant.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code membership_exists, membership_limit, hmo_merged or submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -16779,6 +18128,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     },
                     "404": {
                         "description": "NOT_FOUND: not your or your dependant's live card.",
@@ -16879,6 +18238,36 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: not your or your dependant's live card.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -24662,6 +26051,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or has no authority over this record.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -26493,11 +27892,15 @@
                             },
                             "name": {
                                 "type": "string"
+                            },
+                            "regulator_not_listed": {
+                                "type": "boolean"
                             }
                         },
                         "required": [
                             "id",
-                            "name"
+                            "name",
+                            "regulator_not_listed"
                         ]
                     },
                     "plan": {
@@ -26752,11 +28155,15 @@
                             },
                             "name": {
                                 "type": "string"
+                            },
+                            "regulator_not_listed": {
+                                "type": "boolean"
                             }
                         },
                         "required": [
                             "id",
-                            "name"
+                            "name",
+                            "regulator_not_listed"
                         ]
                     },
                     "clinic_location_id": {
@@ -26827,11 +28234,15 @@
                             },
                             "name": {
                                 "type": "string"
+                            },
+                            "regulator_not_listed": {
+                                "type": "boolean"
                             }
                         },
                         "required": [
                             "id",
-                            "name"
+                            "name",
+                            "regulator_not_listed"
                         ]
                     },
                     "clinic_location_id": {
@@ -31574,7 +32985,57 @@
                             "review_incomplete",
                             "import_stale",
                             "import_outdated",
-                            "import_date_differs"
+                            "import_date_differs",
+                            "not_found",
+                            "busy",
+                            "visit_moved",
+                            "expected_starts_at_required",
+                            "conflict_of_interest",
+                            "hmo_not_on_register",
+                            "hmo_not_verified",
+                            "hmo_merged",
+                            "invalid_name",
+                            "invalid_period",
+                            "plan_not_found",
+                            "plan_code_conflict",
+                            "membership_not_found",
+                            "membership_exists",
+                            "membership_limit",
+                            "principal_not_found",
+                            "relationship_required",
+                            "submission_not_found",
+                            "submission_already_decided",
+                            "open_submission_limit",
+                            "daily_submission_limit",
+                            "matches_existing_hmo",
+                            "source_required",
+                            "alias_conflict",
+                            "alias_names_another_hmo",
+                            "duplicate_already_reviewed",
+                            "same_hmo",
+                            "destination_not_found",
+                            "destination_not_active",
+                            "destination_not_verified",
+                            "source_already_merged",
+                            "version_required",
+                            "file_too_large",
+                            "malware_detected",
+                            "scanner_unavailable",
+                            "doctor_not_verified",
+                            "not_assigned",
+                            "acceptance_exists",
+                            "acceptance_closed",
+                            "acceptance_already_decided",
+                            "open_acceptance_limit",
+                            "daily_acceptance_limit",
+                            "accreditation_exists",
+                            "accreditation_closed",
+                            "accreditation_already_decided",
+                            "open_accreditation_limit",
+                            "daily_accreditation_limit",
+                            "documents_required",
+                            "document_limit",
+                            "document_not_available"
                         ]
                     },
                     "request_id": {
@@ -32011,6 +33472,10 @@
                     "organization_type": {
                         "type": "string"
                     },
+                    "regulator_not_listed": {
+                        "type": "boolean",
+                        "description": "True when the regulator's register does not list this organization: show a warning. It cannot be used for a new visit (`hmo_not_on_register`)."
+                    },
                     "redirected_from": {
                         "type": "string"
                     }
@@ -32019,6 +33484,7 @@
                     "id",
                     "name",
                     "organization_type",
+                    "regulator_not_listed",
                     "redirected_from"
                 ],
                 "title": "HmoResource"
@@ -32080,12 +33546,17 @@
                     },
                     "organization_type": {
                         "type": "string"
+                    },
+                    "regulator_not_listed": {
+                        "type": "string",
+                        "description": "True when the regulator's register does not list this organization: show a warning. It cannot be used for a new visit (`hmo_not_on_register`). @var bool"
                     }
                 },
                 "required": [
                     "id",
                     "name",
-                    "organization_type"
+                    "organization_type",
+                    "regulator_not_listed"
                 ],
                 "title": "HmoSuggestionResource"
             },
@@ -32382,12 +33853,16 @@
                             },
                             "listed": {
                                 "type": "boolean"
+                            },
+                            "regulator_not_listed": {
+                                "type": "boolean"
                             }
                         },
                         "required": [
                             "id",
                             "name",
-                            "listed"
+                            "listed",
+                            "regulator_not_listed"
                         ]
                     },
                     "submission": {
@@ -33837,11 +35312,15 @@
                             },
                             "name": {
                                 "type": "string"
+                            },
+                            "regulator_not_listed": {
+                                "type": "boolean"
                             }
                         },
                         "required": [
                             "id",
-                            "name"
+                            "name",
+                            "regulator_not_listed"
                         ]
                     },
                     "plan": {

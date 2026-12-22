@@ -26,6 +26,9 @@ return [
         // Per doctor (HMO acceptance, whoever submits it): rows awaiting review at once, and new rows in 24 hours.
         'open_acceptances' => 30,
         'acceptances_per_day' => 50,
+        // Per clinic location (HMO accreditation): rows awaiting review at once, and new rows in 24 hours.
+        'open_accreditations' => 30,
+        'accreditations_per_day' => 50,
         // Live (not removed) cards one patient profile may hold.
         'memberships_per_patient' => 20,
         'coverage_list_per_page' => 50,

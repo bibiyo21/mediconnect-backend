@@ -19,7 +19,7 @@ final class StartHmoImportRequest extends FormRequest
             /** The register in the documented CSV template. */
             'file' => ['required', 'file', 'extensions:csv', 'mimetypes:text/csv,text/plain,application/csv', 'max:'.(int) config('hmo.import.max_kilobytes')],
             /** The publication date as the source states it. */
-            'publication_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'publication_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:today'],
         ];
     }
 

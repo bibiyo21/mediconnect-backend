@@ -154,15 +154,3 @@ it('indexes an HMO only for verified, in-date acceptance at that location (D-29)
     DB::table('hmo_doctor_acceptance')->update(['verification_status' => 'PENDING', 'verified_by' => null, 'verified_at' => null]);
     expect($keys())->toBe([]);
 });
-
-it('moves a confirmed HMO visit only while the card, acceptance and accreditation hold on the new date', function () {
-    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
-    hmo_decide($this->manager, DB::table('hmo_coverage_checks')->value('id'), 'VERIFIED')->assertOk();
-    $hold = hmo_hold($this->headers, $this->slots[3]);
-    DB::table('hmo_memberships')->where('id', $this->card)->update(['retired_at' => now()]);
-    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => $hold])->assertStatus(422)->assertJsonPath('reason_code', 'membership_retired');
-
-    DB::table('hmo_memberships')->where('id', $this->card)->update(['retired_at' => null]);
-    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => $hold])->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
-    expect(DB::table('hmo_coverage_checks')->sole()->status)->toBe('PENDING');
-});

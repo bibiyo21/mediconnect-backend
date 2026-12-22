@@ -30,7 +30,7 @@ final class DoctorAcceptances
 
     private const OPEN = ['SELF_REPORTED', 'PENDING'];
 
-    private const COLUMNS = ['a.id', 'a.doctor_profile_id', 'a.hmo_id', 'h.canonical_name as hmo_name', 'a.hmo_plan_id', 'p.plan_name', 'a.clinic_location_id', 'a.consultation_type', 'a.effective_from', 'a.effective_until', 'a.loa_required', 'a.verification_status', 'a.verified_at', 'a.review_note', 'dp.display_name as doctor_name', 'cl.name as location_name', 'cc.name as clinic_name'];
+    private const COLUMNS = ['a.id', 'a.doctor_profile_id', 'a.hmo_id', 'h.canonical_name as hmo_name', 'h.regulatory_status', 'a.hmo_plan_id', 'p.plan_name', 'a.clinic_location_id', 'a.consultation_type', 'a.effective_from', 'a.effective_until', 'a.loa_required', 'a.verification_status', 'a.verified_at', 'a.review_note', 'dp.display_name as doctor_name', 'cl.name as location_name', 'cc.name as clinic_name'];
 
     public function __construct(private readonly OrganizationLocks $locks, private readonly ClinicAccess $clinics, private readonly RecordsAudit $audit, private readonly Outbox $outbox) {}
 

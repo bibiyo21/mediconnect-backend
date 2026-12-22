@@ -69,8 +69,9 @@ final class AppointmentsController
      * Needs an `Idempotency-Key`. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free
      * one is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
      * before or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or
-     * when the card, the doctor or the clinic
-     * cannot be used for this visit. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`
+     * when the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,
+     * `membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:
+     * the regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`
      * when the time was busy: retry with the same key.
      */
     public function store(BookAppointmentRequest $request): JsonResponse
@@ -103,7 +104,8 @@ final class AppointmentsController
      * Needs an `Idempotency-Key` and your new hold from POST /availability/holds. The patient or guardian only; a CONFIRMED appointment
      * before its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still
      * be cancelled for free, or while it is flagged `needs_rescheduling`; the move clears the flag, and the new time follows the normal
-     * rules. Any refusal leaves the appointment as it was.
+     * rules. An HMO visit is never refused over its HMO: it stays CONFIRMED and coverage goes back to PENDING for the clinic, or stays as
+     * it was once the patient agreed to pay. Any refusal leaves the appointment as it was.
      */
     public function reschedule(RescheduleAppointmentRequest $request, string $id): JsonResponse
     {

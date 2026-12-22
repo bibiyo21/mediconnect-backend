@@ -9,6 +9,7 @@ use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Hmo\Contracts\OrganizationLocks;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
+use App\Shared\Enums\ErrorCode;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -18,13 +19,14 @@ use Illuminate\Support\Str;
 
 /**
  * A clinic location's accreditation with an HMO (§12.9): submitted by the clinic with documents, verified by an administrator, every status
- * change appended to `hmo_accreditation_events`. Only verified, in-date rows are ever public (D-29).
+ * change appended to `hmo_accreditation_events`. Only verified, in-date rows are ever public (D-29). One location holds at most one waiting row per
+ * organization and `hmo.limits.open_accreditations` in all, and gains at most `hmo.limits.accreditations_per_day` in 24 hours.
  */
 final class ClinicAccreditations
 {
     private const PERMISSION = 'hmos.manage_accreditation';
 
-    private const COLUMNS = ['a.id', 'a.clinic_location_id', 'l.clinic_id', 'c.name as clinic_name', 'l.name as location_name', 'a.hmo_id', 'h.canonical_name as hmo_name', 'a.accreditation_reference', 'a.effective_from', 'a.effective_until', 'a.verification_status'];
+    private const COLUMNS = ['a.id', 'a.clinic_location_id', 'l.clinic_id', 'c.name as clinic_name', 'l.name as location_name', 'a.hmo_id', 'h.canonical_name as hmo_name', 'h.regulatory_status', 'a.accreditation_reference', 'a.effective_from', 'a.effective_until', 'a.verification_status'];
 
     public function __construct(private readonly OrganizationLocks $locks, private readonly ClinicAccess $clinics, private readonly RecordsAudit $audit) {}
 
@@ -60,6 +62,9 @@ final class ClinicAccreditations
         $id = (string) Str::uuid7();
         try {
             $this->locks->transaction(function () use ($user, $locationId, $data, $id) {
+                // One location's submissions run one at a time, so parallel requests cannot pass the checks below. Taken before any row lock.
+                DB::select('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ["hmo-accreditation:{$locationId}"]);
+                $this->assertWithinLimits($locationId, $data['hmo_id']);
                 $this->locks->lockForUse($data['hmo_id']);
                 DB::table('hmo_clinic_accreditations')->insert([
                     'id' => $id, 'clinic_location_id' => $locationId, 'hmo_id' => $data['hmo_id'], 'accreditation_reference' => $data['accreditation_reference'] ?? null,
@@ -74,6 +79,21 @@ final class ClinicAccreditations
         }
 
         return $this->find($id);
+    }
+
+    private function assertWithinLimits(string $locationId, string $hmoId): void
+    {
+        $mine = DB::table('hmo_clinic_accreditations')->where('clinic_location_id', $locationId);
+        $open = (clone $mine)->where('verification_status', 'PENDING');
+        if ((clone $open)->where('hmo_id', $hmoId)->exists()) {
+            throw new HmoRefused('accreditation_exists', 'An accreditation with this HMO is already waiting for review.');
+        }
+        if ($open->count() >= (int) config('hmo.limits.open_accreditations')) {
+            throw new HmoRefused('open_accreditation_limit', 'This location already has the most HMO accreditations that can wait for review.');
+        }
+        if ($mine->whereRaw("created_at > now() - interval '24 hours'")->count() >= (int) config('hmo.limits.accreditations_per_day')) {
+            throw new HmoRefused('daily_accreditation_limit', 'The daily limit for adding HMO accreditations for this location was reached. Try again tomorrow.', ErrorCode::DailyLimitReached);
+        }
     }
 
     public function end(User $user, string $locationId, string $id): void

@@ -27,7 +27,7 @@ class OrganizationRequest extends FormRequest
             'ic_license_number' => ['sometimes', 'nullable', 'string', 'max:64'],
             /** Where the information comes from. Required to verify. */
             'source_reference' => ['sometimes', 'nullable', 'string', 'max:2000'],
-            'source_date' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
+            'source_date' => ['sometimes', 'nullable', 'date_format:Y-m-d', 'after_or_equal:1900-01-01'],
         ];
     }
 

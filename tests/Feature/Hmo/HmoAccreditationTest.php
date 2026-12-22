@@ -274,3 +274,21 @@ it('names the doctor, clinic and location to reviewers and tells the clinic why 
     [, , $otherManager] = clinic_with_manager('Cruz Medical Clinic');
     hmo_call('GET', $base, $otherManager)->assertStatus(403);
 });
+
+it('caps accreditation submissions per location: one waiting row per HMO, an open cap and a daily limit (m-3)', function () {
+    [$clinic, $location, $manager] = clinic_with_manager();
+    config(['hmo.limits.open_accreditations' => 2, 'hmo.limits.accreditations_per_day' => 3]);
+    $submit = fn (string $hmo, string $from = '2026-01-01') => hmo_call('POST', "clinics/{$clinic}/locations/{$location}/hmo-accreditations", $manager, ['hmo_id' => $hmo, 'effective_from' => $from]);
+    [$a, $b, $c] = [hmo_org(), hmo_org('Lakandula Care'), hmo_org('Tala Care')];
+
+    $submit($a)->assertStatus(201);
+    $submit($a, '2026-02-01')->assertStatus(409)->assertJsonPath('reason_code', 'accreditation_exists');
+    $submit($b)->assertStatus(201);
+    $submit($c)->assertStatus(409)->assertJsonPath('reason_code', 'open_accreditation_limit');
+    DB::table('hmo_clinic_accreditations')->update(['verification_status' => 'REJECTED']);
+    $submit($c)->assertStatus(201);
+    DB::table('hmo_clinic_accreditations')->update(['verification_status' => 'REJECTED']);
+    $submit($c, '2026-02-01')->assertStatus(409)->assertJsonPath('code', 'DAILY_LIMIT_REACHED')->assertJsonPath('reason_code', 'daily_accreditation_limit');
+    DB::table('hmo_clinic_accreditations')->update(['created_at' => now()->subHours(25)]);
+    $submit($c, '2026-02-01')->assertStatus(201);
+});

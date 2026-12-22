@@ -37,7 +37,7 @@ it('indexes on create, verify, alias and retire, from the outbox', function () {
 
     expect(hmo_docs()[$id]['aliases'])->toBe(['Bituin Sample'])
         ->and(array_keys(hmo_docs()[$id]))->toEqualCanonicalizing(['id', 'hmo_id', 'name', 'legal_name', 'aliases', 'updated_at'])
-        ->and(hmo_suggest('bituin'))->toBe([['id' => $id, 'name' => 'Tala Health Plans', 'organization_type' => hmo_suggest('tala')[0]['organization_type']]])
+        ->and(hmo_suggest('bituin'))->toBe([['id' => $id, 'name' => 'Tala Health Plans', 'organization_type' => 'HMO', 'regulator_not_listed' => false]])
         ->and(hmo_suggest('nickname'))->toBe([])
         ->and(DB::table('outbox_events')->where('event_type', 'hmos.directory_changed')->where('aggregate_id', $id)->count())->toBe(3);
 

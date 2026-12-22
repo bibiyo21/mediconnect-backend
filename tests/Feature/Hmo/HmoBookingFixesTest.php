@@ -292,3 +292,118 @@ it('drops a doctor from HMO search when the location is inactive, and ends keys 
     expect($eligibility->doctorsAccepting($this->hmo, '2027-03-03'))->toBe([])
         ->and($eligibility->acceptedBy($this->doctor->id, '2027-03-03', '2027-03-10'))->toBe([]);
 });
+
+/* Phase 7 gate review: M-1 (merge), O-2 (moves) and O-1 (organizations the register no longer lists). */
+
+function hmo_merge_into(string $source, string $destination)
+{
+    [, $admin] = admin_session();
+
+    return hmo_call('POST', "admin/hmos/{$source}/merge", $admin, ['destination_hmo_id' => $destination, 'reason' => 'Same organization under an old brand'])->assertOk()->json('data.moved_counts');
+}
+
+function hmo_waiting_accreditation(string $locationId, string $hmoId, string $by, array $extra = []): string
+{
+    $id = (string) Str::uuid7();
+    DB::table('hmo_clinic_accreditations')->insert(['id' => $id, 'clinic_location_id' => $locationId, 'hmo_id' => $hmoId, 'effective_from' => '2027-01-01',
+        'verification_status' => 'PENDING', 'created_by' => $by, 'created_at' => now(), 'updated_at' => now(), ...$extra]);
+
+    return $id;
+}
+
+it('keeps booked visits usable when a merge meets a waiting row for the same start date (M-1)', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated()->json('data.id');
+    $destination = hmo_org('Sinag Care');
+    $waiting = hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['verification_status' => 'SELF_REPORTED']);
+    $pending = hmo_waiting_accreditation($this->locationId, $destination, $this->reviewer);
+
+    expect(hmo_merge_into($this->hmo, $destination))->toMatchArray(['replaced_hmo_doctor_acceptance' => 1, 'replaced_hmo_clinic_accreditations' => 1, 'hmo_doctor_acceptance' => 1,
+        'hmo_clinic_accreditations' => 1, 'skipped_hmo_doctor_acceptance' => 0, 'skipped_hmo_clinic_accreditations' => 0]);
+
+    expect(DB::table('hmo_doctor_acceptance')->where('id', $waiting)->value('verification_status'))->toBe('EXPIRED')
+        ->and(DB::table('hmo_clinic_accreditations')->where('id', $pending)->value('verification_status'))->toBe('EXPIRED')
+        ->and(DB::table('hmo_accreditation_events')->where('hmo_clinic_accreditation_id', $pending)->value('to_status'))->toBe('EXPIRED')
+        ->and(DB::table('hmo_doctor_acceptance')->where('hmo_id', $destination)->where('verification_status', 'VERIFIED')->count())->toBe(1);
+    hmo_decide($this->manager, hmo_check_id(), 'VERIFIED')->assertOk();
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk();
+    hmo_decide($this->manager, hmo_check_id(), 'VERIFIED')->assertOk();
+    hmo_book($this->headers, $this->slots[1], $this->card)->assertCreated();
+});
+
+it('keeps the longer of two verified rows in a merge, and leaves a waiting source row behind', function () {
+    $destination = hmo_org('Sinag Care');
+    $short = hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['effective_until' => '2027-03-09']);
+    // At the destination the accreditation is verified without an end; the source's own ends sooner, so nothing is replaced.
+    hmo_accredit($this->locationId, $destination, $this->reviewer);
+    DB::table('hmo_clinic_accreditations')->where('hmo_id', $this->hmo)->update(['effective_until' => '2027-03-09']);
+
+    expect(hmo_merge_into($this->hmo, $destination))->toMatchArray(['replaced_hmo_doctor_acceptance' => 1, 'replaced_hmo_clinic_accreditations' => 0, 'skipped_hmo_clinic_accreditations' => 1]);
+
+    $ended = DB::table('hmo_doctor_acceptance')->where('id', $short)->first();
+    expect([$ended->verification_status, $ended->verified_at, $ended->effective_until])->toBe(['EXPIRED', null, '2027-03-03']);
+    hmo_book($this->headers, $this->nextWeek, $this->card)->assertCreated();
+});
+
+it('books and answers with a card a merge had to leave behind, shown under the organization it became (M-1)', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    $destination = hmo_org('Sinag Care');
+    hmo_membership($this->profile, $destination); // the same number at the destination
+    expect(hmo_merge_into($this->hmo, $destination)['skipped_hmo_memberships'])->toBe(1);
+    expect(DB::table('hmo_memberships')->where('id', $this->card)->value('hmo_id'))->toBe($this->hmo);
+
+    hmo_decide($this->manager, hmo_check_id(), 'VERIFIED')->assertOk();
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk();
+    hmo_book($this->headers, $this->slots[1], $this->card)->assertCreated();
+
+    DB::table('hmo_memberships')->update(['membership_number_encrypted' => Crypt::encryptString('SYN-0001'), 'member_name_encrypted' => Crypt::encryptString('Synthetic Member')]);
+    $card = collect(hmo_call('GET', 'patients/me/hmo-memberships', $this->headers)->assertOk()->json('data'))->firstWhere('id', $this->card);
+    expect($card['hmo'])->toBe(['id' => $destination, 'name' => 'Sinag Care', 'listed' => true, 'regulator_not_listed' => false]);
+});
+
+it('moves an HMO visit whatever its card, acceptance or accreditation says, and asks the clinic again (O-2)', function (string $table, array $change, string $reason) {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    hmo_answer($this->manager, hmo_check_id(), ['status' => 'VERIFIED', 'loa_reference' => 'LOA-1'])->assertOk();
+    $before = (array) DB::table($table)->first(array_keys($change));
+    DB::table($table)->update($change);
+
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk()
+        ->assertJsonPath('data.status', 'CONFIRMED')->assertJsonPath('data.payer_type', 'HMO');
+
+    $check = DB::table('hmo_coverage_checks')->sole();
+    expect([$check->status, $check->loa_required, $check->loa_reference_encrypted, $check->self_pay_fallback_consent_id])->toBe(['PENDING', null, null, null])
+        ->and(DB::table('payments')->count())->toBe(0)->and(DB::table('consent_records')->where('consent_type', 'SELF_PAY_FALLBACK')->count())->toBe(0);
+    // Coverage is still never confirmed on something that does not hold; when it holds again, its LOA rule applies.
+    hmo_decide($this->manager, $check->id, 'VERIFIED')->assertStatus(409)->assertJsonPath('reason_code', $reason);
+    DB::table($table)->update($before);
+    DB::table('hmo_doctor_acceptance')->update(['loa_required' => true]);
+    hmo_decide($this->manager, $check->id, 'VERIFIED')->assertStatus(422)->assertJsonPath('reason_code', 'loa_reference_required');
+    hmo_decide($this->manager, $check->id, 'REJECTED')->assertOk();
+    hmo_call('POST', "hmos/coverage-checks/{$check->id}/self-pay-consent", $this->headers, ['consent' => true, 'accepted_fee_amount' => 65000])->assertOk();
+})->with([
+    'removed card' => ['hmo_memberships', ['retired_at' => '2027-03-03 00:00:00+00'], 'membership_retired'],
+    'card ends before the new date' => ['hmo_memberships', ['valid_until' => '2027-03-10'], 'membership_not_valid_on_date'],
+    'acceptance ended' => ['hmo_doctor_acceptance', ['effective_until' => '2027-03-10'], 'hmo_not_accepted'],
+    'accreditation withdrawn' => ['hmo_clinic_accreditations', ['verification_status' => 'REJECTED'], 'clinic_not_accredited'],
+]);
+
+it('shows an organization the register no longer lists with a warning, refuses it for a new visit, and keeps booked ones (O-1)', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    DB::table('hmo_memberships')->update(['membership_number_encrypted' => Crypt::encryptString('SYN-0001'), 'member_name_encrypted' => Crypt::encryptString('Synthetic Member')]);
+    $flags = fn () => [
+        hmo_call('GET', "hmos/{$this->hmo}", $this->headers)->assertOk()->json('data.regulator_not_listed'),
+        hmo_call('GET', 'hmos', $this->headers)->assertOk()->json('data.0.regulator_not_listed'),
+        hmo_call('POST', 'hmos/match', $this->headers, ['input' => 'Bituin Health Plans'])->assertOk()->json('data.candidates.0.regulator_not_listed'),
+        hmo_call('POST', 'hmos/submissions', $this->headers, ['input' => 'Bituin Health Plans'])->assertOk()->json('data.hmo.regulator_not_listed'),
+        hmo_call('GET', 'patients/me/hmo-memberships', $this->headers)->assertOk()->json('data.0.hmo.regulator_not_listed'),
+        hmo_call('GET', "doctors/{$this->doctor->id}/accepted-hmos", [])->assertOk()->json('data.0.hmo.regulator_not_listed'),
+        hmo_call('GET', "clinics/{$this->clinicId}/accredited-hmos", [])->assertOk()->json('data.0.hmo.regulator_not_listed'),
+    ];
+    expect($flags())->each->toBeFalse();
+    DB::table('hmos')->update(['regulatory_status' => 'NOT_LISTED']);
+    expect($flags())->each->toBeTrue();
+
+    hmo_book($this->headers, $this->slots[1], $this->card)->assertStatus(422)->assertJsonPath('reason_code', 'hmo_not_on_register');
+    expect(DB::table('appointments')->count())->toBe(1);
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+    hmo_decide($this->manager, hmo_check_id(), 'VERIFIED')->assertOk();
+});

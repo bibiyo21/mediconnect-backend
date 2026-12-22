@@ -58,6 +58,14 @@ final class DocumentsErrorEnvelope
         'coverage_already_decided', 'coverage_closed', 'coverage_not_failed', 'fee_changed', 'membership_in_use', 'membership_retired', 'membership_not_valid_on_date', 'membership_pending_organization', 'hmo_not_accepted', 'clinic_not_accredited', 'loa_reference_required',
         // Register import (7A-2).
         'import_closed', 'nothing_to_decide', 'record_invalid', 'organization_changed', 'review_incomplete', 'import_stale', 'import_outdated', 'import_date_differs',
+        // The rest of the HMO directory, cards, acceptance and accreditation (HmoReasonCodesContractTest keeps this list complete).
+        'not_found', 'busy', 'visit_moved', 'expected_starts_at_required', 'conflict_of_interest', 'hmo_not_on_register', 'hmo_not_verified', 'hmo_merged', 'invalid_name', 'invalid_period', 'plan_not_found', 'plan_code_conflict',
+        'membership_not_found', 'membership_exists', 'membership_limit', 'principal_not_found', 'relationship_required',
+        'submission_not_found', 'submission_already_decided', 'open_submission_limit', 'daily_submission_limit', 'matches_existing_hmo',
+        'source_required', 'alias_conflict', 'alias_names_another_hmo', 'duplicate_already_reviewed', 'same_hmo', 'destination_not_found', 'destination_not_active', 'destination_not_verified', 'source_already_merged',
+        'version_required', 'file_too_large', 'malware_detected', 'scanner_unavailable',
+        'doctor_not_verified', 'not_assigned', 'acceptance_exists', 'acceptance_closed', 'acceptance_already_decided', 'open_acceptance_limit', 'daily_acceptance_limit',
+        'accreditation_exists', 'accreditation_closed', 'accreditation_already_decided', 'open_accreditation_limit', 'daily_accreditation_limit', 'documents_required', 'document_limit', 'document_not_available',
     ];
 
     /** Business refusals of the walk-in routes, by operation (path suffix and method). */
@@ -116,7 +124,7 @@ final class DocumentsErrorEnvelope
         'POST appointments/{id}/no-show' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED or CHECKED_IN; reason_code within_grace before the late grace ends), or CONCURRENT_MODIFICATION (retry).',
     ];
 
-    /** HMO coverage and card refusals (7B-1): 404 and 409 text by operation. */
+    /** HMO refusals by operation: 404 text, then 409 text (`1 =>` when only a 409 exists). The 403 comes from the route's own permission. */
     private const HMO_REFUSALS = [
         'POST admin/hmos/imports' => [1 => 'INVALID_STATE_TRANSITION (reason_code import_date_differs: this file is already uploaded with another publication date), or CONCURRENT_MODIFICATION (retry).'],
         'POST admin/hmos/imports/{id}/records/{recordId}/decision' => ['NOT_FOUND: no such import or row.', 'INVALID_STATE_TRANSITION (reason_code import_closed, nothing_to_decide, record_invalid or organization_changed: load the row again), or CONCURRENT_MODIFICATION (retry with the same key).'],
@@ -124,6 +132,45 @@ final class DocumentsErrorEnvelope
         'PATCH hmos/coverage-checks/{id}' => ['NOT_FOUND: no such check, or no authority at its location.', 'INVALID_STATE_TRANSITION (reason_code coverage_already_decided, coverage_closed, visit_moved, membership_retired, membership_not_valid_on_date, membership_pending_organization, hmo_not_accepted or clinic_not_accredited), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'POST hmos/coverage-checks/{id}/self-pay-consent' => ['NOT_FOUND: no such check, or it is not yours or your dependant\'s.', 'INVALID_STATE_TRANSITION (reason_code coverage_not_failed, coverage_closed or fee_changed), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'PATCH patients/me/hmo-memberships/{id}' => ['NOT_FOUND: not your or your dependant\'s live card.', 'INVALID_STATE_TRANSITION (reason_code membership_in_use: number, name, plan and dates are fixed while a visit\'s coverage is being checked or was confirmed; membership_exists), or CONCURRENT_MODIFICATION (retry).'],
+        'POST patients/me/hmo-memberships' => ['NOT_FOUND: the patient is not you or your authorized dependant.', 'INVALID_STATE_TRANSITION (reason_code membership_exists, membership_limit, hmo_merged or submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'DELETE patients/me/hmo-memberships/{id}' => ['NOT_FOUND: not your or your dependant\'s live card.', 'CONCURRENT_MODIFICATION (retry).'],
+        'GET patients/me/hmo-memberships' => ['NOT_FOUND: the patient asked for is not you or your authorized dependant.'],
+        'POST hmos/submissions' => [1 => 'INVALID_STATE_TRANSITION (reason_code open_submission_limit), DAILY_LIMIT_REACHED (reason_code daily_submission_limit), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'GET hmos/{id}' => ['NOT_FOUND: no active, verified organization with this id.'],
+        'GET hmos/{id}/plans' => ['NOT_FOUND: no active, verified organization with this id.'],
+        'GET admin/hmos/{id}' => ['NOT_FOUND: no such organization.'],
+        'POST admin/hmos' => [1 => 'CONCURRENT_MODIFICATION (retry with the same key).'],
+        'PATCH admin/hmos/{id}' => ['NOT_FOUND: no such organization.', 'INVALID_STATE_TRANSITION (reason_code hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/{id}/aliases' => ['NOT_FOUND: no such organization.', 'INVALID_STATE_TRANSITION (reason_code hmo_merged, alias_conflict or alias_names_another_hmo), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/{id}/merge' => ['NOT_FOUND: no such organization.', 'INVALID_STATE_TRANSITION (reason_code source_already_merged or plan_code_conflict), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'GET admin/hmos/{id}/plans' => ['NOT_FOUND: no such organization.'],
+        'POST admin/hmos/{id}/plans' => ['NOT_FOUND: no such organization.', 'INVALID_STATE_TRANSITION (reason_code hmo_merged or plan_code_conflict), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'PATCH admin/hmos/{id}/plans/{planId}' => ['NOT_FOUND: no such organization or plan.', 'INVALID_STATE_TRANSITION (reason_code hmo_merged or plan_code_conflict), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/{id}/plans/{planId}/benefits' => ['NOT_FOUND: no such organization or plan.', 'INVALID_STATE_TRANSITION (reason_code hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'DELETE admin/hmos/{id}/plans/{planId}/benefits/{benefitId}' => ['NOT_FOUND: no such organization, plan or benefit.', 'INVALID_STATE_TRANSITION (reason_code hmo_merged), or CONCURRENT_MODIFICATION (retry).'],
+        'POST admin/hmos/submissions/{id}/approve' => ['NOT_FOUND: no such submission.', 'INVALID_STATE_TRANSITION (reason_code submission_already_decided or matches_existing_hmo), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/submissions/{id}/resolve' => ['NOT_FOUND: no such submission or organization.', 'INVALID_STATE_TRANSITION (reason_code submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/submissions/{id}/reject' => ['NOT_FOUND: no such submission.', 'INVALID_STATE_TRANSITION (reason_code submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/submissions/{id}/request-info' => ['NOT_FOUND: no such submission.', 'INVALID_STATE_TRANSITION (reason_code submission_already_decided), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmos/duplicates/{id}/classify' => ['NOT_FOUND: no such pair.', 'INVALID_STATE_TRANSITION (reason_code duplicate_already_reviewed), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'GET admin/hmos/imports/{id}' => ['NOT_FOUND: no such import.'],
+        'GET admin/hmos/imports/{id}/records' => ['NOT_FOUND: no such import.'],
+        'POST admin/hmos/imports/{id}/abandon' => ['NOT_FOUND: no such import.', 'INVALID_STATE_TRANSITION (reason_code import_closed), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'GET doctors/{doctorId}/accepted-hmos' => ['NOT_FOUND: no active doctor with this id.'],
+        'GET doctors/{doctorId}/accepted-hmos/records' => ['NOT_FOUND: no such doctor.'],
+        'POST doctors/{doctorId}/accepted-hmos' => ['NOT_FOUND: no such doctor or organization.', 'INVALID_STATE_TRANSITION (reason_code doctor_not_verified, acceptance_exists, open_acceptance_limit or hmo_merged), DAILY_LIMIT_REACHED (reason_code daily_acceptance_limit), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'DELETE doctors/{doctorId}/accepted-hmos/{id}' => ['NOT_FOUND: no such doctor or acceptance.', 'INVALID_STATE_TRANSITION (reason_code acceptance_closed), or CONCURRENT_MODIFICATION (retry).'],
+        'GET clinics/{clinicId}/accredited-hmos' => ['NOT_FOUND: no active clinic with this id.'],
+        'GET clinics/{clinicId}/locations/{locationId}/hmo-accreditations' => ['NOT_FOUND: no such location of this clinic.'],
+        'POST clinics/{clinicId}/locations/{locationId}/hmo-accreditations' => ['NOT_FOUND: no such location of this clinic, or no such organization.', 'INVALID_STATE_TRANSITION (reason_code accreditation_exists: one is waiting for review, or is on record from that date; open_accreditation_limit; hmo_merged), DAILY_LIMIT_REACHED (reason_code daily_accreditation_limit), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'DELETE clinics/{clinicId}/locations/{locationId}/hmo-accreditations/{id}' => ['NOT_FOUND: no such accreditation of this location.', 'INVALID_STATE_TRANSITION (reason_code accreditation_closed), or CONCURRENT_MODIFICATION (retry).'],
+        'POST clinics/{clinicId}/locations/{locationId}/hmo-accreditations/{id}/documents' => ['NOT_FOUND: no such accreditation of this location.', 'INVALID_STATE_TRANSITION (reason_code accreditation_closed or document_limit), or CONCURRENT_MODIFICATION (retry).'],
+        'GET admin/hmo-reviews/accreditations/{id}' => ['NOT_FOUND: no such accreditation.'],
+        'GET admin/hmo-reviews/accreditations/{id}/documents/{documentId}/file' => ['NOT_FOUND: no such document.', 'INVALID_STATE_TRANSITION (reason_code document_not_available: it has not passed the malware scan).'],
+        'POST admin/hmo-reviews/acceptances/{id}/verify' => ['NOT_FOUND: no such acceptance.', 'INVALID_STATE_TRANSITION (reason_code acceptance_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmo-reviews/accreditations/{id}/verify' => ['NOT_FOUND: no such accreditation.', 'INVALID_STATE_TRANSITION (reason_code accreditation_already_decided, documents_required or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmo-reviews/acceptances/{id}/reject' => ['NOT_FOUND: no such acceptance.', 'INVALID_STATE_TRANSITION (reason_code acceptance_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST admin/hmo-reviews/accreditations/{id}/reject' => ['NOT_FOUND: no such accreditation.', 'INVALID_STATE_TRANSITION (reason_code accreditation_already_decided or hmo_merged), or CONCURRENT_MODIFICATION (retry with the same key).'],
     ];
 
     /** Operations with no request body or query to validate: Scramble would add a 422 that can never happen. */
@@ -150,6 +197,7 @@ final class DocumentsErrorEnvelope
                 $this->documentPaymentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPayoutOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentHmoIdempotency($operation, strtoupper((string) $method), ltrim($path->path, '/'), $ref);
+                $this->documentHmoPermission($operation, strtoupper((string) $method), ltrim($path->path, '/'), $ref);
                 foreach (self::HMO_REFUSALS[strtoupper((string) $method).' '.ltrim($path->path, '/')] ?? [] as $i => $text) {
                     $operation->addResponse(Response::make([404, 409][$i])->setContent('application/json', $ref)->setDescription($text));
                 }
@@ -185,6 +233,18 @@ final class DocumentsErrorEnvelope
                     $operation->addResponse(Response::make(422)->setContent('application/json', $ref)->setDescription('VALIDATION_FAILED. For a check-in the rules refused, reason_code is one of: '.self::CHECK_IN_REASONS.'; otherwise errors lists the invalid fields.'));
                 }
             }
+        }
+    }
+
+    /** A route behind `hmo.permission` answers 403; so does a clinic location or a review the caller has no right to. */
+    private function documentHmoPermission(Operation $operation, string $method, string $path, Reference $ref): void
+    {
+        $route = collect(Route::getRoutes()->getRoutes())->first(fn ($route) => $route->uri() === "api/v1/{$path}" && in_array($method, $route->methods(), true));
+        $guarded = $route !== null && collect($route->gatherMiddleware())->contains(fn ($m) => is_string($m) && str_starts_with($m, 'hmo.permission:'));
+        $documented = collect($operation->responses ?? [])->contains(fn ($r) => $r instanceof Response ? (int) $r->code === 403 : str_contains((string) $r->fullName, 'AuthorizationException'));
+        if ($guarded && ! $documented) {
+            $reviewed = str_contains($path, 'hmo-reviews/') && $method === 'POST' ? ' reason_code conflict_of_interest: you submitted it, or it concerns you or your clinic.' : '';
+            $operation->addResponse(Response::make(403)->setContent('application/json', $ref)->setDescription('FORBIDDEN: the caller lacks the permission, or has no authority over this record.'.$reviewed));
         }
     }
 

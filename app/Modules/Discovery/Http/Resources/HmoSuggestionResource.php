@@ -24,6 +24,8 @@ final class HmoSuggestionResource extends JsonResource
             'name' => $r['name'],
             /** @var string */
             'organization_type' => $r['organization_type'],
+            /** True when the regulator's register does not list this organization: show a warning. It cannot be used for a new visit (`hmo_not_on_register`). @var bool */
+            'regulator_not_listed' => $r['regulator_not_listed'],
         ];
     }
 }

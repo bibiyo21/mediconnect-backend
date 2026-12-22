@@ -10,11 +10,21 @@ interface CoverageChecks
 {
     /**
      * Locks the patient's membership FOR SHARE and checks it can be used for this visit: not retired, a listed organization, valid on the
-     * date, accepted by the doctor at this location and the location accredited. This promises nothing about coverage.
+     * date, accepted by the doctor at this location and the location accredited. For a NEW visit only: an organization the regulator's register
+     * no longer lists is refused (`hmo_not_on_register`). This promises nothing about coverage.
      *
      * @throws HmoRefused
      */
     public function prepare(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest;
+
+    /** The same checks for a visit that is already booked, when the clinic confirms coverage: the register is not asked again. */
+    public function recheck(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest;
+
+    /**
+     * A visit that moves is never refused over its HMO (owner, 2026-12-22): the card is locked and described, and when it does not hold on the
+     * new date the clinic finds that out at its next answer. Call {@see self::lockForMove()} first, then {@see self::reopen()}.
+     */
+    public function prepareForMove(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest;
 
     /** A PENDING check for exactly one appointment or walk-in entry. Returns its id. */
     public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId): string;

@@ -141,3 +141,13 @@ it('maps a deadlock inside a nested transaction to 409 busy (L-2)', function () 
     expect(fn () => DB::transaction(fn () => HmoTransaction::run(fn () => throw new DeadlockException('deadlock detected'))))
         ->toThrow(HmoRefused::class, 'in progress');
 });
+
+it('falls back to the canonical name when the legal name is cleared, and refuses a source date before 1900 (m-1, m-2)', function () {
+    [, $admin] = admin_session();
+    $id = hmo_org('Kalinaw Sample Care', legal: 'Kalinaw Sample Care Incorporated');
+
+    hmo_call('PATCH', "admin/hmos/{$id}", $admin, ['legal_name' => null])->assertOk()->assertJsonPath('data.legal_name', 'Kalinaw Sample Care');
+    hmo_call('PATCH', "admin/hmos/{$id}", $admin, ['legal_name' => '', 'canonical_name' => 'Tala Sample Care'])->assertOk()->assertJsonPath('data.legal_name', 'Tala Sample Care');
+    hmo_call('PATCH', "admin/hmos/{$id}", $admin, ['source_date' => '0000-01-01'])->assertStatus(422);
+    hmo_call('POST', 'admin/hmos', $admin, ['canonical_name' => 'Malaya Sample Health', 'source_date' => '0000-01-01'])->assertStatus(422);
+});

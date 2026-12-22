@@ -10,6 +10,7 @@ use App\Modules\Audit\Contracts\RecordsConsents;
 use App\Modules\Audit\Enums\ConsentType;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Hmo\Contracts\CoverageChecks;
+use App\Modules\Hmo\DTOs\CoverageRequest;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
@@ -104,17 +105,20 @@ final class CoverageDecisions
                     throw new HmoRefused('visit_moved', 'This visit was moved. Check the new date with the HMO and answer again.');
                 }
             }
+            $loaRequired = $check->loa_required;
             if ($status === 'VERIFIED') {
-                $this->assertStillEligible($check, (string) $patient, $appointment === null
+                $eligible = $this->assertStillEligible($check, (string) $patient, $appointment === null
                     ? (string) DB::table('walkin_queues')->where('id', $entry?->walkin_queue_id)->value('local_date')
                     : $appointment->startsAt->setTimezone($appointment->timezone)->toDateString());
-                if ($check->loa_required === true && trim((string) ($data['loa_reference'] ?? '')) === '') {
+                // A visit moved while nothing held on its new date has no LOA rule on the check: the one that holds now counts.
+                $loaRequired = $loaRequired === true ? true : ($eligible->loaRequired ?? $loaRequired);
+                if ($loaRequired === true && trim((string) ($data['loa_reference'] ?? '')) === '') {
                     throw HmoRefused::field('loa_reference', 'loa_reference_required', 'This HMO needs an approval (LOA) reference before coverage can be confirmed.');
                 }
             }
 
             DB::table('hmo_coverage_checks')->where('id', $id)->update([
-                'status' => $status, 'checked_by' => $user->id, 'checked_at' => now(), 'updated_at' => now(),
+                'status' => $status, 'checked_by' => $user->id, 'checked_at' => now(), 'updated_at' => now(), 'loa_required' => $loaRequired,
                 'loa_reference_encrypted' => isset($data['loa_reference']) ? Crypt::encryptString($data['loa_reference']) : null,
                 'notes_encrypted' => isset($data['notes']) ? Crypt::encryptString($data['notes']) : null,
             ]);
@@ -172,10 +176,10 @@ final class CoverageDecisions
     }
 
     /** The card, the doctor's acceptance and the accreditation must still hold when the clinic confirms, not only when the visit was booked. */
-    private function assertStillEligible(\stdClass $check, string $patientProfileId, string $date): void
+    private function assertStillEligible(\stdClass $check, string $patientProfileId, string $date): CoverageRequest
     {
         try {
-            $this->checks->prepare($check->hmo_membership_id, $patientProfileId, $check->doctor_profile_id, $check->clinic_location_id, 'IN_PERSON', $date);
+            return $this->checks->recheck($check->hmo_membership_id, $patientProfileId, $check->doctor_profile_id, $check->clinic_location_id, 'IN_PERSON', $date);
         } catch (HmoRefused $e) {
             throw new HmoRefused($e->reasonCode(), $e->getMessage());
         }

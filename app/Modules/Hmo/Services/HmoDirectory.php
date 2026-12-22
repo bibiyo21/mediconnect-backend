@@ -116,6 +116,10 @@ final class HmoDirectory
                     $hmo->setAttribute($field, is_string($data[$field]) && trim($data[$field]) === '' ? null : $data[$field]);
                 }
             }
+            // Cleared: the common name stands in, as on create (the column is never empty).
+            if (trim((string) $hmo->legal_name) === '') {
+                $hmo->legal_name = trim((string) ($data['canonical_name'] ?? $hmo->canonical_name));
+            }
             if (isset($data['canonical_name']) && trim((string) $data['canonical_name']) !== $hmo->canonical_name) {
                 $name = $this->normalize((string) $data['canonical_name']);
                 $hmo->forceFill(['canonical_name' => trim((string) $data['canonical_name']), 'normalized_name' => $name['normalized'], 'match_key' => $name['key']]);
