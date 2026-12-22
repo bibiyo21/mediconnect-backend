@@ -1266,6 +1266,1473 @@
                 ]
             }
         },
+        "/admin/hmos/duplicates": {
+            "get": {
+                "operationId": "adminHmoDuplicates.index",
+                "summary": "The queue, oldest first. `status` is OPEN (default), RESOLVED or DISMISSED",
+                "tags": [
+                    "AdminHmoDuplicates"
+                ],
+                "parameters": [
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "description": "Submissions: PENDING_REVIEW, NEEDS_INFO (default: both open states), APPROVED_NEW, RESOLVED_TO_EXISTING or REJECTED. Directory: ACTIVE, INACTIVE or MERGED. Duplicates: OPEN (default), RESOLVED or DISMISSED.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "PENDING_REVIEW",
+                                "NEEDS_INFO",
+                                "APPROVED_NEW",
+                                "RESOLVED_TO_EXISTING",
+                                "REJECTED",
+                                "ACTIVE",
+                                "INACTIVE",
+                                "MERGED",
+                                "OPEN",
+                                "RESOLVED",
+                                "DISMISSED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "verification_status",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "UNVERIFIED",
+                                "PENDING",
+                                "VERIFIED",
+                                "REJECTED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "description": "Part of a canonical or legal name.",
+                        "schema": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/HmoDuplicateResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/duplicates/{id}/classify": {
+            "post": {
+                "operationId": "adminHmoDuplicates.classify",
+                "summary": "Decide a pair: SAME_ORGANIZATION, RELATED_BRAND, POSSIBLE_ALIAS or NOT_DUPLICATE. 409 `duplicate_already_reviewed` once decided",
+                "tags": [
+                    "AdminHmoDuplicates"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ClassifyHmoDuplicateRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "string"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The decision was recorded."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/{id}/merge": {
+            "post": {
+                "operationId": "hmo.adminHmoMerge",
+                "description": "One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the\ndestination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a\n`skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect. 409 when either\norganization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).",
+                "summary": "Merge this organization (the source) into `destination_hmo_id`",
+                "tags": [
+                    "AdminHmoMerge"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/MergeHmoRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "string"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The organizations were merged."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/submissions": {
+            "get": {
+                "operationId": "adminHmoSubmissions.index",
+                "summary": "The queue, oldest first. Default: the open ones (PENDING_REVIEW and NEEDS_INFO). Each has suggested organizations",
+                "tags": [
+                    "AdminHmoSubmissions"
+                ],
+                "parameters": [
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "description": "Submissions: PENDING_REVIEW, NEEDS_INFO (default: both open states), APPROVED_NEW, RESOLVED_TO_EXISTING or REJECTED. Directory: ACTIVE, INACTIVE or MERGED. Duplicates: OPEN (default), RESOLVED or DISMISSED.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "PENDING_REVIEW",
+                                "NEEDS_INFO",
+                                "APPROVED_NEW",
+                                "RESOLVED_TO_EXISTING",
+                                "REJECTED",
+                                "ACTIVE",
+                                "INACTIVE",
+                                "MERGED",
+                                "OPEN",
+                                "RESOLVED",
+                                "DISMISSED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "verification_status",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "UNVERIFIED",
+                                "PENDING",
+                                "VERIFIED",
+                                "REJECTED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "description": "Part of a canonical or legal name.",
+                        "schema": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/AdminHmoSubmissionResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/submissions/{id}/approve": {
+            "post": {
+                "operationId": "adminHmoSubmissions.approve",
+                "summary": "Create and verify the organization the submission asked for. Refused with 409 `matches_existing_hmo` when the name already matches one. Memberships saved under the submission move to it",
+                "tags": [
+                    "AdminHmoSubmissions"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ApproveHmoSubmissionRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "hmo": {
+                                                    "$ref": "#/components/schemas/AdminHmoResource"
+                                                },
+                                                "memberships_moved": {
+                                                    "type": "string"
+                                                },
+                                                "memberships_skipped": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": [
+                                                "hmo",
+                                                "memberships_moved",
+                                                "memberships_skipped"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The submission was approved."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/submissions/{id}/resolve": {
+            "post": {
+                "operationId": "adminHmoSubmissions.resolve",
+                "summary": "Point the submission at an existing verified organization; memberships saved under it move there",
+                "tags": [
+                    "AdminHmoSubmissions"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ResolveHmoSubmissionRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "hmo": {
+                                                    "$ref": "#/components/schemas/AdminHmoResource"
+                                                },
+                                                "memberships_moved": {
+                                                    "type": "string"
+                                                },
+                                                "memberships_skipped": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": [
+                                                "hmo",
+                                                "memberships_moved",
+                                                "memberships_skipped"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The submission was resolved."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/submissions/{id}/reject": {
+            "post": {
+                "operationId": "adminHmoSubmissions.reject",
+                "tags": [
+                    "AdminHmoSubmissions"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/NoteHmoSubmissionRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "string"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The submission was rejected."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/submissions/{id}/request-info": {
+            "post": {
+                "operationId": "adminHmoSubmissions.requestInfo",
+                "tags": [
+                    "AdminHmoSubmissions"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/NoteHmoSubmissionRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "string"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "More information was requested."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos": {
+            "get": {
+                "operationId": "adminHmos.index",
+                "summary": "List organizations of any status, A to Z. Filter by `status`, `verification_status` and `q`",
+                "tags": [
+                    "AdminHmos"
+                ],
+                "parameters": [
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "description": "Submissions: PENDING_REVIEW, NEEDS_INFO (default: both open states), APPROVED_NEW, RESOLVED_TO_EXISTING or REJECTED. Directory: ACTIVE, INACTIVE or MERGED. Duplicates: OPEN (default), RESOLVED or DISMISSED.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "PENDING_REVIEW",
+                                "NEEDS_INFO",
+                                "APPROVED_NEW",
+                                "RESOLVED_TO_EXISTING",
+                                "REJECTED",
+                                "ACTIVE",
+                                "INACTIVE",
+                                "MERGED",
+                                "OPEN",
+                                "RESOLVED",
+                                "DISMISSED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "verification_status",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "UNVERIFIED",
+                                "PENDING",
+                                "VERIFIED",
+                                "REJECTED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "description": "Part of a canonical or legal name.",
+                        "schema": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/AdminHmoResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            },
+            "post": {
+                "operationId": "adminHmos.store",
+                "summary": "Create an organization. UNVERIFIED unless `verify` is true (which needs `source_reference`). Similar names are queued as duplicate candidates, never merged",
+                "tags": [
+                    "AdminHmos"
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateHmoRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AdminHmoResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The organization was created."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/{id}": {
+            "get": {
+                "operationId": "adminHmos.show",
+                "tags": [
+                    "AdminHmos"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AdminHmoResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            },
+            "patch": {
+                "operationId": "adminHmos.update",
+                "summary": "Edit, verify, reject or deactivate an organization. A merged organization answers 409 `hmo_merged`",
+                "tags": [
+                    "AdminHmos"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/UpdateHmoRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AdminHmoResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The organization was updated."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/hmos/{id}/aliases": {
+            "post": {
+                "operationId": "adminHmos.addAlias",
+                "summary": "Add a verified alias. 409 `alias_conflict` when another organization holds it, `alias_names_another_hmo` when it is another organization's name",
+                "tags": [
+                    "AdminHmos"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/AddHmoAliasRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "hmo_id": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "hmo_id"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "The alias was added."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/admin/overview": {
             "get": {
                 "operationId": "administration.adminOverview",
@@ -10284,6 +11751,509 @@
                         "$ref": "#/components/responses/ModelNotFoundException"
                     }
                 }
+            }
+        },
+        "/hmos/{id}": {
+            "get": {
+                "operationId": "hmo.show",
+                "summary": "One verified organization. An unverified, inactive or unknown id is 404",
+                "tags": [
+                    "Hmo"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/HmoResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/ModelNotFoundException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/hmos/match": {
+            "post": {
+                "operationId": "hmo.hmoMatch",
+                "description": "`outcome` is `EXACT` (levels 1 to 3 found one verified organization), `CANDIDATES` (suggestions to confirm: bands `STRONG` 0.90 and up,\n`POSSIBLE` 0.75 to 0.89, `WEAK` 0.50 to 0.74) or `NO_MATCH` (level 5: submit it as a new HMO for review). Only active, verified organizations\nare returned; an unverified one is never offered as accredited. Nothing is saved.",
+                "summary": "Match a typed HMO name",
+                "tags": [
+                    "HmoMatch"
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/MatchHmoRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "normalized": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "name": {
+                                                            "type": "string"
+                                                        },
+                                                        "match_key": {
+                                                            "type": "string"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "name",
+                                                        "match_key"
+                                                    ]
+                                                },
+                                                "outcome": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "EXACT",
+                                                        "NO_MATCH",
+                                                        "CANDIDATES"
+                                                    ]
+                                                },
+                                                "candidates": {
+                                                    "type": "array",
+                                                    "items": {}
+                                                }
+                                            },
+                                            "required": [
+                                                "normalized",
+                                                "outcome",
+                                                "candidates"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/hmos/submissions": {
+            "get": {
+                "operationId": "hmoSubmissions.index",
+                "summary": "Your own submissions, newest first, with your own text",
+                "tags": [
+                    "HmoSubmissions"
+                ],
+                "parameters": [
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "description": "Submissions: PENDING_REVIEW, NEEDS_INFO (default: both open states), APPROVED_NEW, RESOLVED_TO_EXISTING or REJECTED. Directory: ACTIVE, INACTIVE or MERGED. Duplicates: OPEN (default), RESOLVED or DISMISSED.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "PENDING_REVIEW",
+                                "NEEDS_INFO",
+                                "APPROVED_NEW",
+                                "RESOLVED_TO_EXISTING",
+                                "REJECTED",
+                                "ACTIVE",
+                                "INACTIVE",
+                                "MERGED",
+                                "OPEN",
+                                "RESOLVED",
+                                "DISMISSED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "verification_status",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "UNVERIFIED",
+                                "PENDING",
+                                "VERIFIED",
+                                "REJECTED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "description": "Part of a canonical or legal name.",
+                        "schema": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/HmoSubmissionResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            },
+            "post": {
+                "operationId": "hmoSubmissions.store",
+                "description": "A name that matches one verified organization exactly is not stored: the response is 200 with `outcome: MATCHED` and the organization.\nOtherwise it becomes a submission (201), or joins the open one with the same normalized key (200, `created: false`); `candidates` are\nsuggestions to confirm. A pending submission is never shown as an accredited HMO. Needs an `Idempotency-Key`.",
+                "summary": "Submit an HMO name",
+                "tags": [
+                    "HmoSubmissions"
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SubmitHmoRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "success": {
+                                                    "type": "boolean"
+                                                },
+                                                "data": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "outcome": {
+                                                            "type": "string",
+                                                            "const": "MATCHED"
+                                                        },
+                                                        "created": {
+                                                            "type": "boolean"
+                                                        },
+                                                        "hmo": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                                "id": {
+                                                                    "type": "string"
+                                                                },
+                                                                "name": {
+                                                                    "type": "string"
+                                                                }
+                                                            },
+                                                            "required": [
+                                                                "id",
+                                                                "name"
+                                                            ]
+                                                        },
+                                                        "submission": {
+                                                            "type": "null"
+                                                        },
+                                                        "candidates": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "string"
+                                                            },
+                                                            "minItems": 0,
+                                                            "maxItems": 0
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "outcome",
+                                                        "created",
+                                                        "hmo",
+                                                        "submission",
+                                                        "candidates"
+                                                    ]
+                                                },
+                                                "meta": {
+                                                    "type": "string"
+                                                },
+                                                "message": {
+                                                    "type": "null"
+                                                }
+                                            },
+                                            "required": [
+                                                "success",
+                                                "data",
+                                                "meta",
+                                                "message"
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
             }
         },
         "/availability/holds": {
@@ -19873,6 +21843,37 @@
                 ],
                 "title": "AccountResource"
             },
+            "AddHmoAliasRequest": {
+                "type": "object",
+                "properties": {
+                    "alias_name": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 200
+                    },
+                    "alias_type": {
+                        "type": "string",
+                        "enum": [
+                            "BRAND",
+                            "ABBREVIATION",
+                            "LEGAL_VARIANT",
+                            "COMMON_MISSPELLING"
+                        ]
+                    },
+                    "source_reference": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "maxLength": 2000
+                    }
+                },
+                "required": [
+                    "alias_name",
+                    "alias_type"
+                ],
+                "title": "AddHmoAliasRequest"
+            },
             "AddMemberRequest": {
                 "type": "object",
                 "description": "POST /clinics/{id}/members: an existing MediConnect account, by email or mobile.",
@@ -20187,6 +22188,156 @@
                     "profile_completeness"
                 ],
                 "title": "AdminDoctorSummaryResource"
+            },
+            "AdminHmoResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "canonical_name": {
+                        "type": "string"
+                    },
+                    "legal_name": {
+                        "type": "string"
+                    },
+                    "slug": {
+                        "type": "string"
+                    },
+                    "organization_type": {
+                        "type": "string"
+                    },
+                    "ic_license_number": {
+                        "type": "string"
+                    },
+                    "regulatory_status": {
+                        "type": "string"
+                    },
+                    "verification_status": {
+                        "type": "string"
+                    },
+                    "source_reference": {
+                        "type": "string"
+                    },
+                    "source_date": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "verified_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "is_active": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "merged_into_hmo_id": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "updated_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "id",
+                    "canonical_name",
+                    "legal_name",
+                    "slug",
+                    "organization_type",
+                    "ic_license_number",
+                    "regulatory_status",
+                    "verification_status",
+                    "source_reference",
+                    "source_date",
+                    "verified_at",
+                    "is_active",
+                    "status",
+                    "merged_into_hmo_id",
+                    "created_at",
+                    "updated_at"
+                ],
+                "title": "AdminHmoResource"
+            },
+            "AdminHmoSubmissionResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "submitted_name": {
+                        "type": "string"
+                    },
+                    "normalized_name": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "submitter_count": {
+                        "type": "integer"
+                    },
+                    "resolved_hmo": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "candidates": {
+                        "type": "string"
+                    },
+                    "reviewed_by": {
+                        "type": "string"
+                    },
+                    "reviewed_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "created_at": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "submitted_name",
+                    "normalized_name",
+                    "status",
+                    "submitter_count",
+                    "resolved_hmo",
+                    "candidates",
+                    "reviewed_by",
+                    "reviewed_at",
+                    "created_at"
+                ],
+                "title": "AdminHmoSubmissionResource"
             },
             "AdminSpecialtyResource": {
                 "type": "object",
@@ -20936,6 +23087,76 @@
                 ],
                 "title": "AppointmentStatus"
             },
+            "ApproveHmoSubmissionRequest": {
+                "type": "object",
+                "properties": {
+                    "canonical_name": {
+                        "type": "string",
+                        "description": "Brand or common name.",
+                        "minLength": 2,
+                        "maxLength": 200
+                    },
+                    "legal_name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Registered name with its legal suffixes. Defaults to the canonical name.",
+                        "maxLength": 255
+                    },
+                    "organization_type": {
+                        "type": "string",
+                        "enum": [
+                            "HMO",
+                            "INSURER",
+                            "TPA",
+                            "OTHER"
+                        ]
+                    },
+                    "regulatory_status": {
+                        "type": "string",
+                        "enum": [
+                            "WITH_CERTIFICATE_OF_AUTHORITY",
+                            "NOT_LISTED",
+                            "UNKNOWN"
+                        ]
+                    },
+                    "ic_license_number": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Only ever copied from a source document; never invented.",
+                        "maxLength": 64
+                    },
+                    "source_reference": {
+                        "type": "string",
+                        "description": "An approved organization is verified at once, so its source is required.",
+                        "minLength": 3,
+                        "maxLength": 2000
+                    },
+                    "source_date": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date"
+                    },
+                    "note": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Internal note kept with the decision.",
+                        "maxLength": 1000
+                    }
+                },
+                "required": [
+                    "canonical_name",
+                    "source_reference"
+                ],
+                "title": "ApproveHmoSubmissionRequest"
+            },
             "ApproveRoleGrantRequest": {
                 "type": "object",
                 "description": "POST /admin/role-grant-requests/{id}/approve: an optional note for the audit log.",
@@ -21589,6 +23810,32 @@
                     "result"
                 ],
                 "title": "CheckOutResultResource"
+            },
+            "ClassifyHmoDuplicateRequest": {
+                "type": "object",
+                "properties": {
+                    "relationship_type": {
+                        "type": "string",
+                        "description": "NOT_DUPLICATE dismisses the pair; any other answer resolves it. Classifying never merges: use the merge action for that.",
+                        "enum": [
+                            "SAME_ORGANIZATION",
+                            "RELATED_BRAND",
+                            "POSSIBLE_ALIAS",
+                            "NOT_DUPLICATE"
+                        ]
+                    },
+                    "note": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "maxLength": 1000
+                    }
+                },
+                "required": [
+                    "relationship_type"
+                ],
+                "title": "ClassifyHmoDuplicateRequest"
             },
             "ClinicManagementResource": {
                 "type": "object",
@@ -22702,6 +24949,73 @@
                     "fee_amount"
                 ],
                 "title": "CreateDoctorServiceRequest"
+            },
+            "CreateHmoRequest": {
+                "type": "object",
+                "properties": {
+                    "canonical_name": {
+                        "type": "string",
+                        "description": "Brand or common name.",
+                        "minLength": 2,
+                        "maxLength": 200
+                    },
+                    "legal_name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Registered name with its legal suffixes. Defaults to the canonical name.",
+                        "maxLength": 255
+                    },
+                    "organization_type": {
+                        "type": "string",
+                        "enum": [
+                            "HMO",
+                            "INSURER",
+                            "TPA",
+                            "OTHER"
+                        ]
+                    },
+                    "regulatory_status": {
+                        "type": "string",
+                        "enum": [
+                            "WITH_CERTIFICATE_OF_AUTHORITY",
+                            "NOT_LISTED",
+                            "UNKNOWN"
+                        ]
+                    },
+                    "ic_license_number": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Only ever copied from a source document; never invented.",
+                        "maxLength": 64
+                    },
+                    "source_reference": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Where the information comes from. Required to verify.",
+                        "maxLength": 2000
+                    },
+                    "source_date": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date"
+                    },
+                    "verify": {
+                        "type": "boolean",
+                        "description": "Verify the organization now. Needs `source_reference`. Default false: it is created UNVERIFIED and never shown to patients."
+                    }
+                },
+                "required": [
+                    "canonical_name"
+                ],
+                "title": "CreateHmoRequest"
             },
             "CreateHoldRequest": {
                 "type": "object",
@@ -23990,6 +26304,155 @@
                 },
                 "title": "ForgotPasswordRequest"
             },
+            "HmoDuplicateResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "verification_status": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name",
+                            "verification_status"
+                        ]
+                    },
+                    "candidate": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "verification_status": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name",
+                            "verification_status"
+                        ]
+                    },
+                    "similarity_score": {
+                        "type": "number"
+                    },
+                    "match_reason": {
+                        "type": "string"
+                    },
+                    "relationship_type": {
+                        "type": "string"
+                    },
+                    "review_status": {
+                        "type": "string"
+                    },
+                    "reviewed_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "created_at": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "source",
+                    "candidate",
+                    "similarity_score",
+                    "match_reason",
+                    "relationship_type",
+                    "review_status",
+                    "reviewed_at",
+                    "created_at"
+                ],
+                "title": "HmoDuplicateResource"
+            },
+            "HmoResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "organization_type": {
+                        "type": "string"
+                    },
+                    "redirected_from": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name",
+                    "organization_type",
+                    "redirected_from"
+                ],
+                "title": "HmoResource"
+            },
+            "HmoSubmissionResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "resolved_hmo": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "created_at": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name",
+                    "status",
+                    "resolved_hmo",
+                    "created_at"
+                ],
+                "title": "HmoSubmissionResource"
+            },
             "JoinPreviewResource": {
                 "type": "object",
                 "properties": {
@@ -24244,6 +26707,41 @@
                     }
                 },
                 "title": "MarkUnavailableRequest"
+            },
+            "MatchHmoRequest": {
+                "type": "object",
+                "properties": {
+                    "input": {
+                        "type": "string",
+                        "description": "The HMO name as the person typed it.",
+                        "minLength": 2,
+                        "maxLength": 200
+                    }
+                },
+                "required": [
+                    "input"
+                ],
+                "title": "MatchHmoRequest"
+            },
+            "MergeHmoRequest": {
+                "type": "object",
+                "properties": {
+                    "destination_hmo_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The organization that stays. Must be ACTIVE and not merged."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "minLength": 10,
+                        "maxLength": 1000
+                    }
+                },
+                "required": [
+                    "destination_hmo_id",
+                    "reason"
+                ],
+                "title": "MergeHmoRequest"
             },
             "MfaCodeRequest": {
                 "type": "object",
@@ -24639,6 +27137,21 @@
                     "address"
                 ],
                 "title": "MyPatientProfileResource"
+            },
+            "NoteHmoSubmissionRequest": {
+                "type": "object",
+                "description": "Reject or ask for more information: the note says why.",
+                "properties": {
+                    "note": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 1000
+                    }
+                },
+                "required": [
+                    "note"
+                ],
+                "title": "NoteHmoSubmissionRequest"
             },
             "OnboardingStatus": {
                 "type": "string",
@@ -26962,6 +29475,27 @@
                 ],
                 "title": "ResetPasswordRequest"
             },
+            "ResolveHmoSubmissionRequest": {
+                "type": "object",
+                "properties": {
+                    "hmo_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The existing, verified organization the patient meant. An id that was merged away resolves to where it went."
+                    },
+                    "note": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "maxLength": 1000
+                    }
+                },
+                "required": [
+                    "hmo_id"
+                ],
+                "title": "ResolveHmoSubmissionRequest"
+            },
             "ReviewCredentialRequest": {
                 "type": "object",
                 "description": "POST /admin/doctors/{id}/credentials/{credentialId}/review",
@@ -27785,6 +30319,21 @@
                 ],
                 "title": "StoreDependentRequest"
             },
+            "SubmitHmoRequest": {
+                "type": "object",
+                "properties": {
+                    "input": {
+                        "type": "string",
+                        "description": "The HMO name as the person typed it.",
+                        "minLength": 2,
+                        "maxLength": 200
+                    }
+                },
+                "required": [
+                    "input"
+                ],
+                "title": "SubmitHmoRequest"
+            },
             "SuspendUserRequest": {
                 "type": "object",
                 "description": "Suspend or reactivate: sensitive, so a reason is required (rbac-permissions.md \u00a77).",
@@ -27950,6 +30499,79 @@
                     }
                 },
                 "title": "UpdateDoctorServiceRequest"
+            },
+            "UpdateHmoRequest": {
+                "type": "object",
+                "properties": {
+                    "canonical_name": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 200
+                    },
+                    "legal_name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "maxLength": 255
+                    },
+                    "organization_type": {
+                        "type": "string",
+                        "enum": [
+                            "HMO",
+                            "INSURER",
+                            "TPA",
+                            "OTHER"
+                        ]
+                    },
+                    "regulatory_status": {
+                        "type": "string",
+                        "enum": [
+                            "WITH_CERTIFICATE_OF_AUTHORITY",
+                            "NOT_LISTED",
+                            "UNKNOWN"
+                        ]
+                    },
+                    "ic_license_number": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "maxLength": 64
+                    },
+                    "source_reference": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "maxLength": 2000
+                    },
+                    "source_date": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date"
+                    },
+                    "verification_status": {
+                        "type": "string",
+                        "description": "VERIFIED needs a source reference. A merged organization cannot be changed (merge is its own action).",
+                        "enum": [
+                            "UNVERIFIED",
+                            "PENDING",
+                            "VERIFIED",
+                            "REJECTED"
+                        ]
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "ACTIVE",
+                            "INACTIVE"
+                        ]
+                    }
+                },
+                "title": "UpdateHmoRequest"
             },
             "UpdateLocationRequest": {
                 "type": "object",

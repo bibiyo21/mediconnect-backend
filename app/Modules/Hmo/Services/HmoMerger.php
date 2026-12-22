@@ -1,0 +1,141 @@
+<?php
+
+namespace App\Modules\Hmo\Services;
+
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Hmo\Exceptions\HmoRefused;
+use App\Modules\Users\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Merges one canonical organization into another (§13.7). Always an administrator's decision (`hmos.merge`, step-up), never taken from a
+ * similarity score. In one transaction: both rows are locked in id order (two merges that touch the same organization queue up, and the
+ * second sees it already MERGED), every child row is repointed, the source stays as a MERGED row, a redirect flattens any older chain, and
+ * append-only merge history records who, why, the source row as it was and how many rows moved. Nothing is hard-deleted.
+ *
+ * A child row that would collide with a unique key at the destination stays on the source (still reachable through the redirect) and is
+ * counted as skipped. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
+ * only some plans would leave acceptance rows pointing at the wrong organization.
+ * Import records keep their original ids (they are history). Typesense and cache refresh arrive with 7A-5.
+ */
+final class HmoMerger
+{
+    public function __construct(private readonly HmoDuplicates $duplicates, private readonly RecordsAudit $audit) {}
+
+    /** @return array{merge_id: string, source_hmo_id: string, destination_hmo_id: string, moved_counts: array<string, int>} */
+    public function merge(User $admin, string $sourceId, string $destinationId, string $reason): array
+    {
+        if ($sourceId === $destinationId) {
+            throw HmoRefused::field('destination_hmo_id', 'same_hmo', 'Choose a different organization to merge into.');
+        }
+
+        $result = HmoTransaction::run(function () use ($admin, $sourceId, $destinationId, $reason) {
+            $ids = [$sourceId, $destinationId];
+            sort($ids);
+            $rows = DB::table('hmos')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $source = $rows->get($sourceId);
+            $destination = $rows->get($destinationId);
+            if ($source === null) {
+                throw HmoRefused::notFound('The organization');
+            }
+            if ($destination === null) {
+                throw HmoRefused::field('destination_hmo_id', 'destination_not_found', 'The organization to merge into was not found.');
+            }
+            if ($source->status === 'MERGED') {
+                throw new HmoRefused('source_already_merged', 'This organization was already merged into another.');
+            }
+            if ($destination->status !== 'ACTIVE') {
+                throw HmoRefused::field('destination_hmo_id', 'destination_not_active', 'Choose an active organization to merge into.');
+            }
+            // Otherwise a merge would take a verified organization's patients out of the public directory (D-29).
+            if ($source->verification_status === 'VERIFIED' && $destination->verification_status !== 'VERIFIED') {
+                throw HmoRefused::field('destination_hmo_id', 'destination_not_verified', 'A verified organization can only be merged into another verified one.');
+            }
+            $this->assertNoPlanCodeClash($sourceId, $destinationId);
+
+            $moved = $this->moveChildren($sourceId, $destinationId);
+            $this->keepSourceNameResolvable($source, $destination);
+            $this->closeDuplicateCandidates($admin, $sourceId, $destinationId);
+
+            $mergeId = (string) Str::uuid7();
+            $snapshot = (string) DB::selectOne('SELECT to_jsonb(h)::text AS j FROM hmos h WHERE h.id = ?', [$sourceId])?->j;
+            DB::table('hmo_merge_history')->insert([
+                'id' => $mergeId, 'source_hmo_id' => $sourceId, 'destination_hmo_id' => $destinationId, 'merged_by' => $admin->id, 'reason' => trim($reason),
+                'moved_counts' => json_encode($moved), 'source_snapshot' => $snapshot, 'merged_at' => now(),
+            ]);
+            DB::table('hmo_redirects')->where('new_hmo_id', $sourceId)->update(['new_hmo_id' => $destinationId, 'updated_at' => now()]);
+            DB::table('hmo_redirects')->insert(['old_hmo_id' => $sourceId, 'new_hmo_id' => $destinationId, 'hmo_merge_history_id' => $mergeId, 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('hmos')->where('id', $sourceId)->update(['status' => 'MERGED', 'merged_into_hmo_id' => $destinationId, 'is_active' => false, 'updated_by' => $admin->id, 'updated_at' => now()]);
+            DB::table('hmos')->where('id', $destinationId)->update(['updated_by' => $admin->id, 'updated_at' => now()]);
+
+            $this->audit->record('hmo.merged', 'hmo', $sourceId, ['destination_hmo_id' => $destinationId, 'reason' => trim($reason), 'moved_counts' => $moved, 'merge_id' => $mergeId]);
+
+            return ['merge_id' => $mergeId, 'source_hmo_id' => $sourceId, 'destination_hmo_id' => $destinationId, 'moved_counts' => $moved];
+        });
+
+        // Outside the merge's locks: a new look at what the enlarged organization now resembles.
+        $this->duplicates->scan($destinationId);
+
+        return $result;
+    }
+
+    private function assertNoPlanCodeClash(string $sourceId, string $destinationId): void
+    {
+        $clash = DB::table('hmo_plans as p')->join('hmo_plans as q', fn ($j) => $j->on('q.plan_code', '=', 'p.plan_code')->where('q.hmo_id', $destinationId))
+            ->where('p.hmo_id', $sourceId)->whereNotNull('p.plan_code')->exists();
+        if ($clash) {
+            throw new HmoRefused('plan_code_conflict', 'Both organizations have a plan with the same code. Rename one of the plans first.');
+        }
+    }
+
+    /** @return array<string, int> */
+    private function moveChildren(string $source, string $destination): array
+    {
+        $now = now();
+        $moved = [];
+        foreach (['hmo_aliases', 'hmo_plans', 'hmo_services', 'hmo_clinic_accreditations'] as $table) {
+            $moved[$table] = DB::table($table)->where('hmo_id', $source)->update(['hmo_id' => $destination, 'updated_at' => $now]);
+        }
+        $moved['hmo_submissions'] = DB::table('hmo_submissions')->where('resolved_hmo_id', $source)->update(['resolved_hmo_id' => $destination, 'updated_at' => $now]);
+
+        $moved['hmo_memberships'] = DB::affectingStatement(
+            'UPDATE hmo_memberships m SET hmo_id = ?, updated_at = now() WHERE m.hmo_id = ?
+             AND NOT EXISTS (SELECT 1 FROM hmo_memberships x WHERE x.patient_profile_id = m.patient_profile_id AND x.hmo_id = ? AND x.membership_number_hash = m.membership_number_hash)',
+            [$destination, $source, $destination],
+        );
+        $moved['hmo_doctor_acceptance'] = DB::affectingStatement(
+            'UPDATE hmo_doctor_acceptance a SET hmo_id = ?, updated_at = now() WHERE a.hmo_id = ?
+             AND NOT EXISTS (SELECT 1 FROM hmo_doctor_acceptance x WHERE x.hmo_id = ? AND x.doctor_profile_id = a.doctor_profile_id AND x.hmo_plan_id IS NOT DISTINCT FROM a.hmo_plan_id
+                 AND x.clinic_location_id IS NOT DISTINCT FROM a.clinic_location_id AND x.consultation_type = a.consultation_type AND x.effective_from = a.effective_from)',
+            [$destination, $source, $destination],
+        );
+        $moved['skipped_hmo_memberships'] = DB::table('hmo_memberships')->where('hmo_id', $source)->count();
+        $moved['skipped_hmo_doctor_acceptance'] = DB::table('hmo_doctor_acceptance')->where('hmo_id', $source)->count();
+
+        return $moved;
+    }
+
+    /** The merged organization's own name becomes a verified alias of the destination, so a patient typing the old name still finds it (levels 2 and 3). */
+    private function keepSourceNameResolvable(\stdClass $source, \stdClass $destination): void
+    {
+        if ($source->normalized_name === $destination->normalized_name) {
+            return;
+        }
+        DB::affectingStatement(
+            "INSERT INTO hmo_aliases (id, hmo_id, alias_name, normalized_alias, alias_type, verification_status, source_reference, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'BRAND', 'VERIFIED', ?, now(), now()) ON CONFLICT (normalized_alias) WHERE verification_status = 'VERIFIED' DO NOTHING",
+            [(string) Str::uuid7(), $destination->id, $source->canonical_name, $source->normalized_name, 'Merged organization '.$source->id],
+        );
+    }
+
+    /** The reviewed pair is settled as the same organization; every other open pair of the merged row is dismissed (the destination is scanned again afterwards). */
+    private function closeDuplicateCandidates(User $admin, string $source, string $destination): void
+    {
+        [$low, $high] = strcmp($source, $destination) < 0 ? [$source, $destination] : [$destination, $source];
+        DB::table('hmo_duplicate_candidates')->where('source_hmo_id', $low)->where('candidate_hmo_id', $high)->where('review_status', 'OPEN')
+            ->update(['relationship_type' => 'SAME_ORGANIZATION', 'review_status' => 'RESOLVED', 'reviewed_by' => $admin->id, 'reviewed_at' => now()]);
+        DB::table('hmo_duplicate_candidates')->where('review_status', 'OPEN')->where(fn ($q) => $q->where('source_hmo_id', $source)->orWhere('candidate_hmo_id', $source))
+            ->update(['review_status' => 'DISMISSED', 'reviewed_by' => $admin->id, 'reviewed_at' => now()]);
+    }
+}

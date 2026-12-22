@@ -15,6 +15,7 @@ Schedule::command('idempotency:purge')->hourly()->withoutOverlapping();
 // Idempotent: creates the next months' audit partitions if missing, and fails loudly
 // if rows ever landed in the default partition.
 Schedule::command('audit:partitions')->dailyAt('01:15')->withoutOverlapping();
+Schedule::command('hmo:scan-duplicates')->dailyAt('03:00')->withoutOverlapping(); // queues pairs for review, never merges
 Schedule::command('accounts:anonymize-deleted')->dailyAt('02:30')->withoutOverlapping(); // D-38
 // Search counts (doctors per clinic and specialty) drift slowly; a nightly rebuild corrects them (§12.3).
 Schedule::command('search:partitions')->dailyAt('01:20')->withoutOverlapping(); // 13-month retention

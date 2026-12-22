@@ -1,0 +1,27 @@
+<?php
+
+/*
+ * HMO matching and review (Phase 7A-3, specification §13.4). The three bands are the specification's starting values. They were checked
+ * against the labelled set in tests/Fixtures/Hmo/labelled-names.json (HmoMatchingThresholdsTest): no pair of different organizations
+ * reaches the strong band, and the misspelling pair reaches the possible band. Keep that test green when changing a number.
+ */
+return [
+    'match' => [
+        // Trigram similarity of the normalized names (pg_trgm).
+        'strong' => 0.90,
+        'possible' => 0.75,
+        'weak' => 0.50,
+        // Candidates returned to a patient.
+        'max_candidates' => 5,
+    ],
+
+    'limits' => [
+        'match_per_minute' => 30,
+        'submit_per_minute' => 10,
+        'read_per_minute' => 60,
+        'admin_write_per_minute' => 30,
+    ],
+
+    // A merge waits this long for a competing merge or review before answering 409 (the same Idempotency-Key may be retried).
+    'lock_timeout_ms' => 3000,
+];

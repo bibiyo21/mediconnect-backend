@@ -1,0 +1,40 @@
+<?php
+
+use App\Modules\Hmo\Http\Controllers\AdminHmoDuplicatesController;
+use App\Modules\Hmo\Http\Controllers\AdminHmoMergeController;
+use App\Modules\Hmo\Http\Controllers\AdminHmosController;
+use App\Modules\Hmo\Http\Controllers\AdminHmoSubmissionsController;
+use App\Modules\Hmo\Http\Controllers\HmoController;
+use App\Modules\Hmo\Http\Controllers\HmoMatchController;
+use App\Modules\Hmo\Http\Controllers\HmoSubmissionsController;
+use Illuminate\Support\Facades\Route;
+
+/*
+ * HMO directory, matching and review (api-specification.md §2.12 and §2.15), under /api/v1. `hmo.permission` is `can:` that also writes a
+ * refusal to the audit log; the throttle runs before it. Directory writes are never automatic: matching only suggests, submissions wait for
+ * an administrator, and a merge needs `hmos.merge`, a fresh step-up and an Idempotency-Key (`step-up` before `idempotent`, so a replay is judged again).
+ */
+Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(function () {
+    Route::post('hmos/match', HmoMatchController::class)->middleware(['throttle:hmo-match', 'hmo.permission:hmos.submit']);
+    Route::get('hmos/submissions', [HmoSubmissionsController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.submit']);
+    Route::post('hmos/submissions', [HmoSubmissionsController::class, 'store'])->middleware(['throttle:hmo-submit', 'hmo.permission:hmos.submit', 'idempotent']);
+    Route::get('hmos/{id}', [HmoController::class, 'show'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.view']);
+
+    Route::prefix('admin/hmos')->group(function () {
+        Route::get('/', [AdminHmosController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.verify']);
+        Route::post('/', [AdminHmosController::class, 'store'])->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);
+
+        Route::get('submissions', [AdminHmoSubmissionsController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.verify']);
+        foreach (['approve' => 'approve', 'resolve' => 'resolve', 'reject' => 'reject', 'request-info' => 'requestInfo'] as $path => $method) {
+            Route::post("submissions/{id}/{$path}", [AdminHmoSubmissionsController::class, $method])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);
+        }
+
+        Route::get('duplicates', [AdminHmoDuplicatesController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.review_duplicates']);
+        Route::post('duplicates/{id}/classify', [AdminHmoDuplicatesController::class, 'classify'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.review_duplicates', 'idempotent']);
+
+        Route::get('{id}', [AdminHmosController::class, 'show'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.verify']);
+        Route::patch('{id}', [AdminHmosController::class, 'update'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);
+        Route::post('{id}/aliases', [AdminHmosController::class, 'addAlias'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.manage_aliases', 'idempotent']);
+        Route::post('{id}/merge', AdminHmoMergeController::class)->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.merge', 'step-up', 'idempotent']);
+    });
+});
