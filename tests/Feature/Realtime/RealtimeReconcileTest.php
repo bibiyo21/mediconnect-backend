@@ -343,6 +343,16 @@ it('skips a pair whose authorization raises a database error instead of terminat
         {
             return [];
         }
+
+        public function memberLocationIds(User $user, string $permission): array
+        {
+            return [];
+        }
+
+        public function holdsGlobally(User $user, string $permission): bool
+        {
+            return false;
+        }
     });
 
     $stats = app(RealtimeReconciler::class)->run();

@@ -29,7 +29,7 @@ it('drops request bodies and cookies and redacts headers, URLs and messages', fu
     $out = SentryScrubber::beforeSend($event);
     $request = $out->getRequest();
 
-    expect($request)->not->toHaveKeys(['data', 'cookies'])
+    expect($request)->not->toHaveKey('data')->not->toHaveKey('cookies')
         ->and($request['headers'])->toBe(['Authorization' => '[REDACTED]', 'Accept' => 'application/json'])
         ->and($request['url'])->not->toContain('abc123')
         ->and($out->getExtra())->toBe(['password' => '[REDACTED]', 'step' => 3])

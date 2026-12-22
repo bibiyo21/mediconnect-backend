@@ -90,7 +90,7 @@ it('gives a registered patient a generic in-app notice and an own-account hint o
         ->and(array_keys($data))->toEqualCanonicalizing(['entry_id', 'title', 'body']);
     // The patient sees status and estimate only: no staff fields.
     $own = wi_json("/api/v1/walk-ins/{$remote}", $headers)->assertOk()->json('data');
-    expect($own['status'])->toBe('CALLED')->and($own)->not->toHaveKeys(['recall_count', 'called_at', 'queue_sort_at', 'name']);
+    expect($own['status'])->toBe('CALLED')->and($own)->not->toHaveKey('recall_count')->not->toHaveKey('called_at')->not->toHaveKey('queue_sort_at')->not->toHaveKey('name');
     // The staff detail shows them, still no sort key.
     $staff = wi_json("/api/v1/walk-ins/{$remote}", $this->staff)->assertOk()->json('data');
     expect($staff)->toHaveKeys(['recall_count', 'called_at'])->and($staff)->not->toHaveKey('queue_sort_at');

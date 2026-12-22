@@ -53,6 +53,16 @@ interface ClinicAccess
      */
     public function allowedLocationIds(User $user, string $permission, string $clinicId): array;
 
+    /**
+     * Every location, in any clinic, where the user's own membership grants the permission (no global shortcut), sorted.
+     *
+     * @return list<string>
+     */
+    public function memberLocationIds(User $user, string $permission): array;
+
+    /** Whether one of the user's global roles holds the permission for every clinic. */
+    public function holdsGlobally(User $user, string $permission): bool;
+
     /** @return list<string> ids of clinics where the user has an active membership */
     public function memberClinicIds(User $user): array;
 }

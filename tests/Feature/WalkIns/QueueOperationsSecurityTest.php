@@ -88,5 +88,5 @@ it('keeps the staff-only fields out of every patient view of a called entry', fu
     wi_call_next($this->queue, $this->staff)->assertOk();
 
     $mine = wi_json('/api/v1/walk-ins/queue', $this->patientHeaders)->assertOk()->json('data.0');
-    expect($mine['status'])->toBe('CALLED')->and($mine)->not->toHaveKeys(['recall_count', 'called_at', 'queue_sort_at', 'name', 'priority_level']);
+    expect($mine['status'])->toBe('CALLED')->and($mine)->not->toHaveKey('recall_count')->not->toHaveKey('called_at')->not->toHaveKey('queue_sort_at')->not->toHaveKey('name')->not->toHaveKey('priority_level');
 });

@@ -252,7 +252,7 @@ it('shows each reader what they may see, and keeps patient and HMO data out of n
     cp_as_doctor($shown);
 
     $notice = DB::table('notifications')->where('type', 'appointments.visit_updated')->sole();
-    expect($notice->notifiable_id)->toBe($this->patient->id)->and($notice->data)->not->toContain('52000', 'Bituin', 'DISCOUNT', 'discount');
+    expect($notice->notifiable_id)->toBe($this->patient->id)->and($notice->data)->not->toContain('52000')->not->toContain('Bituin')->not->toContain('DISCOUNT')->not->toContain('discount');
     $log = DB::table('audit_logs')->where('action', 'clinic_payments.recorded')->sole();
     expect(array_keys(json_decode($log->changes, true)))->toEqualCanonicalizing(['appointment_id', 'amount_due', 'amount_collected', 'commission_amount', 'shortfall_reason'])
         ->and($log->clinic_id)->toBe($this->clinicId);

@@ -23,7 +23,7 @@ it('keeps the labelled set: same key is exact, a misspelling is offered, a diffe
         if ($pair['key_equal']) {
             expect($result->exact)->toBeTrue($label)->and($result->candidates[0]->hmoId)->toBe($id, $label);
         } elseif (! $pair['same_organization']) {
-            expect($result->exact)->toBeFalse($label)->and($bands)->not->toContain('STRONG', 'EXACT');
+            expect($result->exact)->toBeFalse($label)->and($bands)->not->toContain('STRONG')->not->toContain('EXACT');
         } elseif (str_contains($pair['note'], 'misspelling')) {
             expect($result->exact)->toBeFalse($label)->and($result->candidates[0]->hmoId ?? null)->toBe($id, $label)->and($bands[0])->toBeIn(['POSSIBLE', 'STRONG'], $label);
         }

@@ -41,7 +41,7 @@ it('records each search without identity or coordinates', function () {
         ->and($row->normalized_query)->toBe('santos')
         ->and($row->result_count)->toBe(1)
         ->and(json_decode((string) $row->filters, true))->toEqualCanonicalizing(['consultation_type' => 'ONLINE', 'geo' => true])
-        ->and((array) $row)->not->toHaveKeys(['user_id', 'ip', 'ip_hash', 'lat', 'lng'])
+        ->and((array) $row)->not->toHaveKey('user_id')->not->toHaveKey('ip')->not->toHaveKey('ip_hash')->not->toHaveKey('lat')->not->toHaveKey('lng')
         ->and(json_encode($row))->not->toContain('14.55')->not->toContain('121.02');
 });
 

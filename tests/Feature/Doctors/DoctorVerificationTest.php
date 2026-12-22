@@ -79,7 +79,7 @@ it('lists the queue without licence numbers or documents', function () {
         ->and($row['onboarding_status'])->toBe('DOCUMENTS_SUBMITTED')
         ->and($row['document_count'])->toBe(1)
         ->and($row['submitted_at'])->not->toBeNull()
-        ->and($row)->not->toHaveKeys(['prc_license_number', 'credentials']);
+        ->and($row)->not->toHaveKey('prc_license_number')->not->toHaveKey('credentials');
     $this->getJson('/api/v1/admin/doctors?filter[onboarding_status]=ACTIVE', $headers)->assertOk()->assertJsonPath('meta.total', 0);
     $this->getJson('/api/v1/admin/doctors?filter[nope]=1', $headers)->assertStatus(422);
 });

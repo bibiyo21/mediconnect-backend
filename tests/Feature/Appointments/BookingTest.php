@@ -363,7 +363,7 @@ it('scopes reads and writes to the patient, the doctor and the clinic location',
     $detail = read($here, "/{$id}")->assertOk()->json('data');
     expect($detail['allowed_actions'])->toBe(['cancel'])
         ->and($detail['history'][0])->toHaveKeys(['from_status', 'to_status', 'actor_type', 'occurred_at'])
-        ->and($detail['patient'])->toHaveKeys(['id', 'first_name', 'last_name'])->not->toHaveKeys(['date_of_birth']);
+        ->and($detail['patient'])->toHaveKeys(['id', 'first_name', 'last_name'])->not->toHaveKey('date_of_birth');
 });
 
 it('allows exactly the transitions of architecture.md §8.5', function () {

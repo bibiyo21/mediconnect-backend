@@ -61,7 +61,7 @@ it('stores an upload encrypted in the private disk and marks it clean after the 
     expect($data['scan_status'])->toBe('CLEAN')
         ->and($data['downloadable'])->toBeTrue()
         ->and($data['mime_type'])->toBe('application/pdf')
-        ->and($data)->not->toHaveKeys(['file_path', 'sha256', 'scan_signature']);
+        ->and($data)->not->toHaveKey('file_path')->not->toHaveKey('sha256')->not->toHaveKey('scan_signature');
     $credential = DoctorCredential::findOrFail($data['id']);
     $raw = Storage::disk('documents')->get($credential->file_path);
     expect($raw)->not->toContain('%PDF')

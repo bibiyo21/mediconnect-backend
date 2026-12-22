@@ -21,8 +21,8 @@ return [
 
     'allowed_headers' => ['Accept', 'Content-Type', 'Authorization', 'X-Requested-With', 'X-XSRF-TOKEN', 'X-Request-Id', 'Idempotency-Key', 'Accept-Language', 'X-Client'],
 
-    // Readable by browser code: correlation id, replay marker, rate-limit wait.
-    'exposed_headers' => ['X-Request-Id', 'Idempotency-Replayed', 'Retry-After'],
+    // Readable by browser code: correlation id, replay marker, rate-limit wait, the server's clock.
+    'exposed_headers' => ['X-Request-Id', 'Idempotency-Replayed', 'Retry-After', 'Date'],
 
     'max_age' => 600,
 

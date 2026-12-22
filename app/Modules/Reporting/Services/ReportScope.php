@@ -38,18 +38,7 @@ final class ReportScope
     /** @return list<string> */
     public function locationIds(User $user, string $permission): array
     {
-        $ids = [];
-        foreach ($this->clinics->memberClinicIds($user) as $clinicId) {
-            foreach ($this->clinics->allowedLocationIds($user, $permission, $clinicId) as $locationId) {
-                // allowedLocationIds includes global grants; only memberships count towards a scoped report.
-                if ($this->clinics->memberAllowsAtLocation($user, $permission, $locationId)) {
-                    $ids[] = $locationId;
-                }
-            }
-        }
-        sort($ids);
-
-        return $ids;
+        return $this->clinics->memberLocationIds($user, $permission);
     }
 
     /** The matrix's scope code. Permission names contain dots, so config() dot notation cannot reach them. */

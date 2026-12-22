@@ -143,6 +143,27 @@ final class ClinicAccessService implements ClinicAccess
         return ClinicMember::where('user_id', $user->id)->where('clinic_id', $clinicId)->where('status', 'ACTIVE')->get();
     }
 
+    public function memberLocationIds(User $user, string $permission): array
+    {
+        if (! $user->can($permission)) {
+            return [];
+        }
+        $members = ClinicMember::where('user_id', $user->id)->where('status', 'ACTIVE')->get()
+            ->filter(fn (ClinicMember $m) => $this->memberGrants($user, $m->member_role, $permission));
+        if ($members->isEmpty()) {
+            return [];
+        }
+
+        return array_values(ClinicLocation::whereIn('clinic_id', $members->pluck('clinic_id'))->orderBy('id')->get(['id', 'clinic_id'])
+            ->filter(fn (ClinicLocation $l) => $members->contains(fn (ClinicMember $m) => $m->clinic_id === $l->clinic_id && $this->covers($m, $l->id)))
+            ->pluck('id')->all());
+    }
+
+    public function holdsGlobally(User $user, string $permission): bool
+    {
+        return $user->can($permission) && $this->hasGlobalGrant($user, $permission);
+    }
+
     public function memberClinicIds(User $user): array
     {
         return array_values(ClinicMember::where('user_id', $user->id)->where('status', 'ACTIVE')->distinct()->pluck('clinic_id')->all());

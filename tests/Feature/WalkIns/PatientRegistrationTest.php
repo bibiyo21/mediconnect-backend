@@ -54,7 +54,7 @@ it('registers a patient once the doctor is in: REGISTERED, not arrived, patient 
     $r->assertJsonPath('data.status', 'REGISTERED')->assertJsonPath('data.label', 'A-01')->assertJsonPath('data.arrived_at', null)->assertJsonPath('data.fee.amount', 65000)
         ->assertJsonPath('data.estimate.is_estimate', true)->assertJsonPath('data.estimate.position', 1)->assertJsonPath('data.estimate.wait_status', 'ESTIMATED');
     expect($r->json('data.estimate'))->toHaveKeys(['position', 'min_minutes', 'max_minutes', 'is_estimate', 'may_not_be_served_today', 'wait_status'])->not->toHaveKey('basis')
-        ->and($r->json('data'))->not->toHaveKeys(['name', 'guest_phone', 'registration_channel', 'priority_level', 'hmo_claim']);
+        ->and($r->json('data'))->not->toHaveKey('name')->not->toHaveKey('guest_phone')->not->toHaveKey('registration_channel')->not->toHaveKey('priority_level')->not->toHaveKey('hmo_claim');
 
     $entry = DB::table('walkin_queue_entries')->sole();
     expect($entry->registration_channel)->toBe('PATIENT_APP')->and($entry->arrived_at)->toBeNull()->and($entry->patient_profile_id)->toBe($this->profile)->and($entry->registered_by_user_id)->toBe($this->user->id)

@@ -13,7 +13,13 @@ use Illuminate\Testing\TestResponse;
 
 require_once __DIR__.'/ClinicPaymentWorld.php';
 
-beforeEach(fn () => cp_world($this));
+beforeEach(function () {
+    cp_world($this);
+    // A name the doctor ("Dr. Ana Santos") and the clinic ("Santos Family Clinic") do not share.
+    foreach ([$this->patient->profile(), DB::table('patient_profiles')->where('user_id', $this->patient->id)] as $names) {
+        $names->update(['first_name' => 'Zzpatientfirst', 'last_name' => 'Zzpatientlast']);
+    }
+});
 
 function cpl_list(array $headers, string $query = ''): TestResponse
 {
@@ -52,7 +58,16 @@ it('lists live and voided records for Finance, with what the clinic owes on each
     cp_void(admin_session(Role::FinanceOfficer)[1], $first)->assertOk();
     cpl_list($finance)->assertOk()->assertJsonCount(0, 'data');
     cpl_list($finance, '?view=voided')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.payment.void_reason', 'WRONG_AMOUNT');
-    expect(cpl_list($finance, '?view=voided')->getContent())->not->toContain('Santos', 'Bituin', 'membership');
+    // The keys of a row are fixed: no patient, HMO, card or clinical field can be added without failing here.
+    $row = ['appointment_id', 'reference_code', 'clinic', 'location', 'doctor', 'starts_at', 'timezone', 'fee_amount', 'currency', 'missing_group', 'payment'];
+    $voided = cpl_list($finance, '?view=voided')->json('data.0');
+    expect(array_keys($voided))->toEqualCanonicalizing($row)
+        ->and(array_keys($voided['payment']))->toEqualCanonicalizing(['id', 'appointment_id', 'amount_due', 'amount_collected', 'currency', 'shortfall_reason', 'commission_amount', 'recorded_at', 'voided_at', 'void_reason']);
+    $missing = cpl_list($finance, '?view=missing')->json('data.0');
+    expect(array_keys($missing))->toEqualCanonicalizing($row);
+    foreach (['?view=voided', '?view=missing', '/balances'] as $path) {
+        expect(cpl_list($finance, $path)->getContent())->not->toContain('Zzpatient')->not->toContain('Bituin')->not->toContain('membership');
+    }
 });
 
 it('shows each visit still to record in its group, until it is recorded', function () {
@@ -141,6 +156,8 @@ it('audits who read which list, with no patient data', function () {
 
     $rows = DB::table('audit_logs')->where('action', 'clinic_payments.viewed')->orderBy('id')->get()->map(fn ($r) => json_decode($r->changes, true));
     expect($rows)->toHaveCount(2)
+        ->and(array_keys($rows[0]))->toEqualCanonicalizing(['list', 'view', 'scope', 'location_ids', 'clinic_id', 'count'])
+        ->and(array_keys($rows[1]))->toEqualCanonicalizing(['list', 'scope', 'location_ids', 'clinic_id', 'count'])
         ->and($rows[0])->toMatchArray(['list' => 'records', 'view' => 'recorded', 'scope' => 'GLOBAL', 'count' => 1])
         ->and($rows[1])->toMatchArray(['list' => 'balances', 'scope' => 'CLINIC', 'count' => 0]);
 });
@@ -162,4 +179,61 @@ it('reports clinic payments apart from captured money, with commission owed, and
 
     cp_void(admin_session(Role::FinanceOfficer)[1], $id)->assertOk();
     expect(cpl_report(cpl_finance())['clinic_payments'])->toBe([]);
+});
+
+it('cuts the periods at Manila midnight, dates a void by the day it was made, and pages', function () {
+    cp_rate(1000);
+    cp_ready();
+    $at = function (string $local): array {
+        $this->travelTo(CarbonImmutable::parse($local, 'Asia/Manila'));
+        app('auth')->forgetGuards();
+
+        return clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    };
+    $count = fn (string $query): int => (int) cpl_list(cpl_finance(), $query)->assertOk()->json('meta.total');
+    $day = fn (string $date, string $view = 'recorded'): int => $count("?view={$view}&from={$date}&to={$date}");
+
+    expect($day('2027-03-08', 'missing'))->toBe(1)->and($day('2027-03-07', 'missing'))->toBe(0)->and($count('?view=missing&from=2027-03-09'))->toBe(0);
+
+    $first = cp_record($at('2027-03-09 00:00'))->assertCreated()->json('data.id');
+    expect($day('2027-03-09'))->toBe(1)->and($day('2027-03-08'))->toBe(0);
+
+    $this->travelTo(CarbonImmutable::parse('2027-04-02 10:00', 'Asia/Manila'));
+    cp_void(admin_session(Role::FinanceOfficer)[1], $first)->assertOk();
+    expect($day('2027-04-02', 'voided'))->toBe(1)->and($day('2027-03-09', 'voided'))->toBe(0);
+
+    $second = cp_record($at('2027-04-05 23:59'))->assertCreated()->json('data.id');
+    expect($day('2027-04-05'))->toBe(1)->and($day('2027-04-06'))->toBe(0);
+    // One live and one voided record at the clinic: only the live one is owed.
+    cpl_list(cpl_finance(), '/balances')->assertOk()->assertJsonPath('data.0.commission_owed', 6500);
+
+    cp_void(admin_session(Role::FinanceOfficer)[1], $second)->assertOk();
+    $finance = cpl_finance();
+    $page = fn (int $n): string => (string) cpl_list($finance, "?view=voided&per_page=1&page={$n}")->assertOk()->assertJsonPath('meta.total', 2)->json('data.0.payment.id');
+    expect($page(1))->toBe($second)->and($page(2))->toBe($first);
+});
+
+it('leaves visits that did not happen or had no fee off the follow-up list', function (array $change) {
+    cp_consent();
+    cp_complete();
+    $finance = cpl_finance();
+    cpl_list($finance, '?view=missing')->assertOk()->assertJsonCount(1, 'data');
+
+    DB::table('appointments')->where('id', $this->visit)->update($change);
+    cpl_list($finance, '?view=missing')->assertOk()->assertJsonCount(0, 'data');
+})->with([
+    'cancelled' => [['status' => 'CANCELLED']],
+    'no-show' => [['status' => 'NO_SHOW']],
+    'no fee' => [['fee_amount' => 0]],
+]);
+
+it('opens the lists to the global roles with payments.view, and not to a medical administrator', function () {
+    foreach ([Role::Admin, Role::SupportAgent, Role::SuperAdmin] as $role) {
+        $headers = admin_session($role, stepUp: false)[1];
+        cpl_list($headers)->assertOk();
+        cpl_list($headers, '/balances')->assertOk();
+    }
+    $headers = admin_session(Role::MedicalAdmin, stepUp: false)[1];
+    cpl_list($headers)->assertForbidden();
+    cpl_list($headers, '/balances')->assertForbidden();
 });

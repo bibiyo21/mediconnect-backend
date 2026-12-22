@@ -5,7 +5,7 @@ namespace App\Modules\Payments\Http\Requests;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Http\FormRequest;
 
-/** Shared by the clinic-payment list and balances. `from` and `to` are Asia/Manila calendar days, both included. */
+/** The filters of the clinic-payment list. `from` and `to` are Asia/Manila calendar days, both included. */
 final class ListClinicPaymentsRequest extends FormRequest
 {
     private const TIMEZONE = 'Asia/Manila';
@@ -22,7 +22,9 @@ final class ListClinicPaymentsRequest extends FormRequest
             // `recorded` (default): live records, by recording date. `voided`: voided records, by void date. `missing`: visits to follow up, by visit date.
             'view' => ['sometimes', 'string', 'in:recorded,voided,missing'],
             'clinic_id' => ['sometimes', 'uuid'],
+            // First day of the period, an Asia/Manila calendar day, included.
             'from' => ['sometimes', 'string', 'date_format:Y-m-d'],
+            // Last day of the period, an Asia/Manila calendar day, included.
             'to' => ['sometimes', 'string', 'date_format:Y-m-d', ...($this->filled('from') ? ['after_or_equal:from'] : [])],
             'page' => ['sometimes', 'integer', 'min:1', 'max:100000'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],

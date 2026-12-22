@@ -37,7 +37,7 @@ it('shows the patient\'s own entry with no other patient\'s name and only the id
 
     expect($body)->not->toContain('Juan')->and($body)->not->toContain('Dela Cruz')->and($body)->not->toContain((string) $this->juan)
         ->and(array_diff(ev_uuids($body), $allowed))->toBe([])
-        ->and($r->json('data'))->not->toHaveKeys(['called_at', 'recall_count', 'queue_sort_at', 'priority_reason_code', 'priority_note', 'guest_phone', 'name']);
+        ->and($r->json('data'))->not->toHaveKey('called_at')->not->toHaveKey('recall_count')->not->toHaveKey('queue_sort_at')->not->toHaveKey('priority_reason_code')->not->toHaveKey('priority_note')->not->toHaveKey('guest_phone')->not->toHaveKey('name');
 });
 
 it('gives the restricted reader the same guard: no name, no staff-only field, only the allowed ids', function () {
@@ -47,5 +47,5 @@ it('gives the restricted reader the same guard: no name, no staff-only field, on
 
     expect($body)->not->toContain('Juan')->and($body)->not->toContain((string) $this->juan)
         ->and(array_diff(ev_uuids($body), $allowed))->toBe([])
-        ->and($r->json('data'))->not->toHaveKeys(['called_at', 'recall_count', 'queue_sort_at', 'name', 'guest_phone', 'priority_note', 'hmo_claim', 'estimate']);
+        ->and($r->json('data'))->not->toHaveKey('called_at')->not->toHaveKey('recall_count')->not->toHaveKey('queue_sort_at')->not->toHaveKey('name')->not->toHaveKey('guest_phone')->not->toHaveKey('priority_note')->not->toHaveKey('hmo_claim')->not->toHaveKey('estimate');
 });

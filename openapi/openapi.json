@@ -1669,6 +1669,7 @@
                     {
                         "name": "from",
                         "in": "query",
+                        "description": "First day of the period, an Asia/Manila calendar day, included.",
                         "schema": {
                             "type": "string",
                             "format": "date"
@@ -1677,6 +1678,7 @@
                     {
                         "name": "to",
                         "in": "query",
+                        "description": "Last day of the period, an Asia/Manila calendar day, included.",
                         "schema": {
                             "type": "string",
                             "format": "date"
@@ -4398,7 +4400,7 @@
         "/admin/hmos/{id}/merge": {
             "post": {
                 "operationId": "hmo.adminHmoMerge",
-                "description": "One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the\ndestination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a\n`skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect;\na `replaced_*` count is a destination row that was ended because the source held the same one verified, or verified for longer. 409 when either\norganization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).",
+                "description": "One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the\ndestination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a\n`skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect;\na `replaced_*` count is a destination row that was ended because the source held the same one verified, verified for longer, or (both\nwaiting) requested for longer. `lapsed_replaced_by_waiting_request` counts lapsed destination rows ended for a request that is still waiting:\nnothing there is verified until it is reviewed. 409 when either\norganization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).",
                 "summary": "Merge this organization (the source) into `destination_hmo_id`",
                 "tags": [
                     "AdminHmoMerge"
@@ -29800,7 +29802,8 @@
                                 "withdraw_reschedule",
                                 "check_in",
                                 "no_show",
-                                "complete"
+                                "complete",
+                                "record_clinic_payment"
                             ]
                         }
                     },
@@ -35484,7 +35487,7 @@
                             },
                             "clinic_payments": {
                                 "type": "array",
-                                "description": "Payments recorded in the period that clinics took at their desks, voided ones left out. The platform never held this money. `commission_owed` is what clinics owe on them, not money received; null when withheld.",
+                                "description": "Payments recorded in the period that clinics took at their desks, voided ones left out. The platform never held this money. `commission_owed` is what clinics owe on them, not money received; null when withheld. For a doctor who also manages a clinic it covers the managed locations only, while `collected` also includes the doctor's own visits elsewhere: the two are not a rate.",
                                 "items": {
                                     "type": "object",
                                     "properties": {

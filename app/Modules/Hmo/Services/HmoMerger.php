@@ -20,8 +20,9 @@ use Throwable;
  * A child row that would collide with a unique key at the destination stays on the source (still reachable through the redirect) and is
  * counted as skipped, except that a verified acceptance or accreditation is never lost to a weaker one: a destination row that is still
  * waiting, or verified for a shorter period, is ended (`replaced_*`) and the verified source row moves; a waiting row is only replaced by a
- * source row that is still in date. The same holds the other way round: a lapsed verified destination row is ended and a source request still
- * in date moves. A clashing source row that waits for review, or has lapsed, is ended (`ended_*`) and moves with the
+ * source row that is still in date. Of two waiting requests the one asking for the longer period is kept. The same holds the other way round: a
+ * lapsed verified destination row is ended and a source request still in date moves (`lapsed_replaced_by_waiting_request`, counted apart
+ * because nothing there is verified yet). Any other clashing source row that waits for review, or has lapsed, is ended (`ended_*`) and moves with the
  * history, so nothing undecided stays on the merged organization. A verified row that loses passes on its `loa_required`. Every ended row is
  * recorded (accreditation event, or an audit entry for an acceptance). A skipped card still books: its organization is resolved through the
  * redirect. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
@@ -41,6 +42,10 @@ final class HmoMerger
     /** `x` is a lapsed verified row at the destination and `a` a source request still in date: the request must not be lost to it. */
     private const LAPSED = "a.hmo_id = ? AND x.hmo_id = ? AND x.verification_status = 'VERIFIED' AND x.effective_until < ?::date
         AND a.verification_status IN ('SELF_REPORTED', 'PENDING') AND (a.effective_until IS NULL OR a.effective_until >= ?::date)";
+
+    /** Both wait for review and the source asks for a longer period (no end is the longest): the longer request is the one kept. */
+    private const LONGER_REQUEST = "a.hmo_id = ? AND x.hmo_id = ? AND a.verification_status IN ('SELF_REPORTED', 'PENDING') AND x.verification_status IN ('SELF_REPORTED', 'PENDING')
+        AND COALESCE(a.effective_until, 'infinity'::date) > COALESCE(x.effective_until, 'infinity'::date)";
 
     private const ACCREDITATION_KEY = 'a.clinic_location_id = x.clinic_location_id AND a.effective_from = x.effective_from';
 
@@ -159,9 +164,12 @@ final class HmoMerger
             'Replaced in a merge by the verified accreditation of the merged organization.');
         $moved['replaced_hmo_doctor_acceptance'] = $this->endAcceptances('x', "x.verification_status NOT IN ('REJECTED', 'EXPIRED')", self::WEAKER, $accredited, $today, $because);
         $lapsed = [$source, $destination, $today, $today];
-        $moved['replaced_hmo_clinic_accreditations'] += $this->endAccreditations($admin, 'x', "x.verification_status = 'VERIFIED'", self::ACCREDITATION_KEY, self::LAPSED, $lapsed, $today,
-            'Lapsed, and replaced in a merge by the waiting request of the merged organization.');
-        $moved['replaced_hmo_doctor_acceptance'] += $this->endAcceptances('x', "x.verification_status = 'VERIFIED'", self::LAPSED, $lapsed, $today, $because);
+        $moved['lapsed_replaced_by_waiting_request'] = $this->endAccreditations($admin, 'x', "x.verification_status = 'VERIFIED'", self::ACCREDITATION_KEY, self::LAPSED, $lapsed, $today,
+            'Lapsed, and replaced in a merge by the waiting request of the merged organization.')
+            + $this->endAcceptances('x', "x.verification_status = 'VERIFIED'", self::LAPSED, $lapsed, $today, $because);
+        $moved['replaced_hmo_clinic_accreditations'] += $this->endAccreditations($admin, 'x', "x.verification_status IN ('SELF_REPORTED', 'PENDING')", self::ACCREDITATION_KEY, self::LONGER_REQUEST, [$source, $destination], $today,
+            'Replaced in a merge by the request of the merged organization for a longer period.');
+        $moved['replaced_hmo_doctor_acceptance'] += $this->endAcceptances('x', "x.verification_status IN ('SELF_REPORTED', 'PENDING')", self::LONGER_REQUEST, [$source, $destination], $today, $because);
         // Read after the replacements: a destination row just ended no longer clashes.
         $moved['ended_hmo_clinic_accreditations'] = $this->endAccreditations($admin, 'a', "x.verification_status IN ('PENDING', 'VERIFIED')", self::ACCREDITATION_KEY, self::STALE, [$source, $destination, $today], $today,
             'Ended in a merge: the organization it became already has a request or accreditation from the same date.');
@@ -201,7 +209,7 @@ final class HmoMerger
     /**
      * Ends the rows of one side (`x` destination, `a` source) of the clashing pairs. Each keeps its place in the append-only history.
      *
-     * @param  list<string>  $bindings  source, destination, today
+     * @param  list<string>  $bindings  as the condition asks: source, destination and any dates
      */
     private function endAccreditations(User $admin, string $side, string $live, string $key, string $condition, array $bindings, string $today, string $reason): int
     {
@@ -218,7 +226,7 @@ final class HmoMerger
     /**
      * Acceptances have no event table: the audit entry is the only record of which row ended and who had verified it.
      *
-     * @param  list<string>  $bindings  source, destination, today
+     * @param  list<string>  $bindings  as the condition asks: source, destination and any dates
      * @param  array<string, string>  $because
      */
     private function endAcceptances(string $side, string $live, string $condition, array $bindings, string $today, array $because): int

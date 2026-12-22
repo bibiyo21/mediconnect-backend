@@ -185,7 +185,7 @@ it('the notices, audit rows, events and queue events carry no guest name and no 
 
     $sinks = ['notifications', 'audit_logs', 'doctor_presence_events', 'doctor_presence_sessions', 'walkin_queue_events', 'walkin_queue_entries'];
     foreach ($sinks as $table) {
-        expect(cos_table_text($table))->not->toContain(COS_GUEST_NAME, 'name leaked into '.$table)->not->toContain('Alpha Guest');
+        expect(cos_table_text($table))->not->toContain(COS_GUEST_NAME)->not->toContain('Alpha Guest');
     }
     expect(cos_table_text('notifications'))->not->toContain('END_OF_SHIFT')->and(cos_table_text('audit_logs'))->toContain('presence.checked_out');
     // The sinks are non-empty, so the absence scans above mean something: both entries cancelled, and the walk-in notices written.

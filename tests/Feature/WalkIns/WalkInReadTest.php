@@ -41,7 +41,7 @@ it('shows the staff board in call order: urgent first, then arrival, then patien
         ->and(collect($queue['entries'])->pluck('estimate.position')->all())->toBe([1, 2, 3])
         ->and($r->json('data.restricted'))->toBeFalse()->and($r->json('data.timezone'))->toBe('Asia/Manila');
     // The phone and the note appear only in the detail of one entry.
-    expect($r->getContent())->not->toContain('555')->not->toContain('near term')->not->toContain('guest_phone');
+    expect($r->getContent())->not->toContain('9185550100')->not->toContain('555 0100')->not->toContain('near term')->not->toContain('guest_phone');
     expect($queue['entries'][1]['estimate']['basis'])->toContain('queue_ahead')->and($queue['entries'][0]['estimate']['basis'])->not->toContain('queue_ahead');
 });
 
@@ -59,7 +59,7 @@ it('limits global-scope readers to a restricted view, and audits every such read
     foreach ([Role::Admin, Role::SupportAgent] as $role) {
         $r = wi_json($this->board, session_for(account($role)))->assertOk()->assertJsonPath('data.restricted', true);
         foreach ($r->json('data.queues.0.entries') as $entry) {
-            expect($entry)->not->toHaveKeys(['name', 'hmo_claim', 'guest_phone', 'priority_note', 'estimate', 'priority_reason_code']);
+            expect($entry)->not->toHaveKey('name')->not->toHaveKey('hmo_claim')->not->toHaveKey('guest_phone')->not->toHaveKey('priority_note')->not->toHaveKey('estimate')->not->toHaveKey('priority_reason_code');
         }
         expect($r->getContent())->not->toContain('Juan')->not->toContain('Maria')->not->toContain('Clara')->not->toContain('Cruz');
     }
@@ -120,14 +120,14 @@ it('does not audit the detail of a patient\'s entry, and shows the doctor names 
     expect(DB::table('audit_logs')->where('action', 'walkins.entry_read')->count())->toBe(0);
 
     $r = wi_json("/api/v1/walk-ins/{$this->maria}", $this->w['doctorHeaders'])->assertOk()->assertJsonPath('data.name', 'Maria Clara');
-    expect($r->json('data'))->not->toHaveKeys(['guest_phone', 'priority_note']);
+    expect($r->json('data'))->not->toHaveKey('guest_phone')->not->toHaveKey('priority_note');
     expect(json_decode(DB::table('audit_logs')->where('action', 'walkins.entry_read')->sole()->changes, true)['audience'])->toBe('DOCTOR');
 });
 
 it('gives a global-scope reader the restricted detail and audits it', function () {
     $r = wi_json("/api/v1/walk-ins/{$this->maria}", session_for(account(Role::SupportAgent)))->assertOk();
 
-    expect($r->json('data'))->not->toHaveKeys(['name', 'guest_phone', 'priority_note', 'hmo_claim', 'estimate'])->and($r->getContent())->not->toContain('Maria');
+    expect($r->json('data'))->not->toHaveKey('name')->not->toHaveKey('guest_phone')->not->toHaveKey('priority_note')->not->toHaveKey('hmo_claim')->not->toHaveKey('estimate')->and($r->getContent())->not->toContain('Maria');
     expect(json_decode(DB::table('audit_logs')->where('action', 'walkins.entry_read')->sole()->changes, true)['audience'])->toBe('RESTRICTED');
 });
 
@@ -135,7 +135,7 @@ it('shows the patient only their own entry, with the patient estimate view and n
     $r = wi_json("/api/v1/walk-ins/{$this->ana}", $this->headers)->assertOk();
 
     expect($r->json('data.label'))->toBe('A-03')->and($r->json('data.estimate'))->toHaveKeys(['position', 'min_minutes', 'max_minutes', 'is_estimate', 'may_not_be_served_today', 'wait_status'])
-        ->and($r->json('data.estimate'))->not->toHaveKey('basis')->and($r->json('data'))->not->toHaveKeys(['name', 'guest_phone', 'priority_level', 'registration_channel', 'hmo_claim']);
+        ->and($r->json('data.estimate'))->not->toHaveKey('basis')->and($r->json('data'))->not->toHaveKey('name')->not->toHaveKey('guest_phone')->not->toHaveKey('priority_level')->not->toHaveKey('registration_channel')->not->toHaveKey('hmo_claim');
 
     [, , $stranger] = remote_patient();
     foreach ([$this->ana, $this->maria] as $id) {
@@ -192,7 +192,7 @@ it('searches the location\'s live entries by number, phone and name, and never r
     }
     expect($search('maria')->json('data.0.name'))->toBe('Maria Clara')->and($search('CRUZ')->json('data.0.id'))->toBe($this->juan)->and($search('ana santos')->json('data.0.id'))->toBe($this->ana)
         ->and($search('maria')->json('meta.match_type'))->toBe('name')->and($search('nobody here')->json('data'))->toBe([]);
-    expect($search('Maria')->json('data.0'))->not->toHaveKeys(['guest_phone', 'priority_note']);
+    expect($search('Maria')->json('data.0'))->not->toHaveKey('guest_phone')->not->toHaveKey('priority_note');
 
     $audit = DB::table('audit_logs')->where('action', 'walkins.search')->get();
     expect($audit)->not->toBeEmpty()->and($audit->every(fn ($a) => (bool) $a->is_access_event))->toBeTrue()
@@ -255,7 +255,7 @@ it('previews the queue for a patient: state, whether the app can register them, 
 
     expect($r->json('data'))->toHaveKeys(['state', 'state_reason_code', 'accepts_remote_registration', 'remote_refusal_reason_code', 'fee', 'estimate', 'requires_late_risk_acknowledgement', 'doctor_name', 'location_name', 'timezone', 'local_date'])
         ->and($r->json('data.state'))->toBe('OPEN')->and($r->json('data.accepts_remote_registration'))->toBeTrue()->and($r->json('data.fee.amount'))->toBe(65000)
-        ->and($r->json('data.estimate'))->toHaveKeys(['min_minutes', 'max_minutes', 'is_estimate', 'wait_status'])->and($r->json('data.estimate'))->not->toHaveKeys(['basis', 'position'])
+        ->and($r->json('data.estimate'))->toHaveKeys(['min_minutes', 'max_minutes', 'is_estimate', 'wait_status'])->and($r->json('data.estimate'))->not->toHaveKey('basis')->not->toHaveKey('position')
         ->and($r->json('data.requires_late_risk_acknowledgement'))->toBeFalse()
         ->and(strtolower($r->getContent()))->not->toContain('capacity')->not->toContain('remaining')->not->toContain('queue_length')->not->toContain('count');
 });

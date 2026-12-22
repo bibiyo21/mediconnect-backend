@@ -51,6 +51,7 @@ final class ClinicPaymentLists
             ->join('payment_transactions as t', 't.id', '=', 'l.payment_transaction_id')
             ->leftJoin('clinic_payments as p', 'p.id', '=', 't.clinic_payment_id')
             ->where('l.account_type', 'COMMISSION_RECEIVABLE')
+            ->where('l.account_owner_type', 'CLINIC') // lets the ledger's owner index apply
             ->when($clinicId !== null, fn (Builder $q) => $q->where('l.account_owner_id', $clinicId))
             ->when($locations !== null, fn (Builder $q) => $q->whereIn('p.clinic_location_id', $locations ?? []))
             ->groupBy('l.account_owner_id', 'l.currency')
@@ -74,20 +75,10 @@ final class ClinicPaymentLists
      */
     private function scope(User $user): ?array
     {
-        // SUPER_ADMIN holds the permission by its blanket grant; the others by the matrix, where G is the only unrestricted scope.
-        $global = $user->can(self::PERMISSION) && $user->getRoleNames()->contains(
-            fn (string $role) => $role === 'SUPER_ADMIN' || (((array) config("rbac.grants.{$role}", []))[self::PERMISSION] ?? null) === 'G');
-        if ($global) {
+        if ($this->clinics->holdsGlobally($user, self::PERMISSION)) {
             return null;
         }
-        $locations = [];
-        foreach ($this->clinics->memberClinicIds($user) as $clinic) {
-            foreach ($this->clinics->allowedLocationIds($user, self::PERMISSION, $clinic) as $location) {
-                if ($this->clinics->memberAllowsAtLocation($user, self::PERMISSION, $location)) {
-                    $locations[] = $location;
-                }
-            }
-        }
+        $locations = $this->clinics->memberLocationIds($user, self::PERMISSION);
         abort_if($locations === [], 403, 'You have no clinic whose payments you may see.');
 
         return $locations;
