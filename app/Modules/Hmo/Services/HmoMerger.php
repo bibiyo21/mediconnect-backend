@@ -7,6 +7,7 @@ use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Throwable;
 
 /**
  * Merges one canonical organization into another (§13.7). Always an administrator's decision (`hmos.merge`, step-up), never taken from a
@@ -21,7 +22,11 @@ use Illuminate\Support\Str;
  */
 final class HmoMerger
 {
-    public function __construct(private readonly HmoDuplicates $duplicates, private readonly RecordsAudit $audit) {}
+    public function __construct(
+        private readonly HmoDuplicates $duplicates,
+        private readonly HmoDirectory $directory,
+        private readonly RecordsAudit $audit,
+    ) {}
 
     /** @return array{merge_id: string, source_hmo_id: string, destination_hmo_id: string, moved_counts: array<string, int>} */
     public function merge(User $admin, string $sourceId, string $destinationId, string $reason): array
@@ -55,7 +60,7 @@ final class HmoMerger
             $this->assertNoPlanCodeClash($sourceId, $destinationId);
 
             $moved = $this->moveChildren($sourceId, $destinationId);
-            $this->keepSourceNameResolvable($source, $destination);
+            $moved['skipped_source_name_alias'] = $this->keepSourceNameResolvable($source, $destination);
             $this->closeDuplicateCandidates($admin, $sourceId, $destinationId);
 
             $mergeId = (string) Str::uuid7();
@@ -75,7 +80,12 @@ final class HmoMerger
         });
 
         // Outside the merge's locks: a new look at what the enlarged organization now resembles.
-        $this->duplicates->scan($destinationId);
+        // The merge is committed, so a failure here is reported, not returned: the daily scan catches up.
+        try {
+            HmoTransaction::run(fn () => $this->duplicates->scan($destinationId));
+        } catch (Throwable $e) {
+            report($e);
+        }
 
         return $result;
     }
@@ -116,17 +126,25 @@ final class HmoMerger
         return $moved;
     }
 
-    /** The merged organization's own name becomes a verified alias of the destination, so a patient typing the old name still finds it (levels 2 and 3). */
-    private function keepSourceNameResolvable(\stdClass $source, \stdClass $destination): void
+    /**
+     * The merged organization's own name becomes a verified alias of the destination, so a patient typing the old name still finds it (levels 2
+     * and 3), unless a third organization has that name. Returns 1 when the alias was left out for that reason.
+     */
+    private function keepSourceNameResolvable(\stdClass $source, \stdClass $destination): int
     {
         if ($source->normalized_name === $destination->normalized_name) {
-            return;
+            return 0;
+        }
+        if ($this->directory->namesAnother($source->canonical_name, $source->normalized_name, [$source->id, $destination->id])) {
+            return 1;
         }
         DB::affectingStatement(
             "INSERT INTO hmo_aliases (id, hmo_id, alias_name, normalized_alias, alias_type, verification_status, source_reference, created_at, updated_at)
              VALUES (?, ?, ?, ?, 'BRAND', 'VERIFIED', ?, now(), now()) ON CONFLICT (normalized_alias) WHERE verification_status = 'VERIFIED' DO NOTHING",
             [(string) Str::uuid7(), $destination->id, $source->canonical_name, $source->normalized_name, 'Merged organization '.$source->id],
         );
+
+        return 0;
     }
 
     /** The reviewed pair is settled as the same organization; every other open pair of the merged row is dismissed (the destination is scanned again afterwards). */

@@ -7,6 +7,7 @@ use App\Modules\Hmo\DTOs\HmoMatchResult;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Hmo\Models\Hmo;
 use App\Modules\Users\Models\User;
+use App\Shared\Enums\ErrorCode;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -31,6 +32,7 @@ final class HmoSubmissions
     /**
      * A patient types an organization name. A single deterministic match (levels 1 to 3) is returned and nothing is stored; anything else
      * is stored as, or collapsed onto, an open submission (the fuzzy candidates are returned for the patient to confirm instead).
+     * One account may hold `hmo.limits.open_submissions` open ones and add `hmo.limits.submissions_per_day` in 24 hours (409 past that).
      *
      * @return array{match: HmoMatchResult, submission: \stdClass|null, created: bool}
      */
@@ -55,6 +57,8 @@ final class HmoSubmissions
     private function attach(User $user, string $input, HmoMatchResult $match): ?array
     {
         $text = trim($input);
+        // Serializes one account's submissions, so parallel requests cannot pass the limits below. Taken before any row lock.
+        DB::select('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ["hmo-submit:{$user->id}"]);
         $id = (string) Str::uuid7();
         $inserted = DB::affectingStatement(
             "INSERT INTO hmo_submissions (id, submitted_name, normalized_name, match_key, submitted_by_user_id, status, submitter_count, created_at, updated_at)
@@ -73,6 +77,10 @@ final class HmoSubmissions
             'INSERT INTO hmo_submission_submitters (hmo_submission_id, user_id, original_input, created_at) VALUES (?, ?, ?, now()) ON CONFLICT (hmo_submission_id, user_id) DO NOTHING',
             [$row->id, $user->id, $text],
         ) === 1;
+        if ($joined) {
+            // Counted with the new row included; a refusal rolls the whole submission back.
+            $this->assertWithinLimits($user);
+        }
         if ($joined && ! $inserted) {
             // Counted from the rows themselves, under the submission's lock, so the number cannot drift.
             DB::update('UPDATE hmo_submissions SET submitter_count = (SELECT count(*) FROM hmo_submission_submitters WHERE hmo_submission_id = ?), updated_at = now() WHERE id = ?', [$row->id, $row->id]);
@@ -81,7 +89,22 @@ final class HmoSubmissions
             $this->audit->record($inserted ? 'hmo.submission_created' : 'hmo.submission_joined', 'hmo_submission', (string) $row->id);
         }
 
-        return [(object) (array) DB::table('hmo_submissions')->where('id', $row->id)->first(), $inserted];
+        $submission = (object) (array) DB::table('hmo_submissions')->where('id', $row->id)->first();
+        // The caller's own date: when somebody else first sent the name is not theirs to see.
+        $submission->created_at = DB::table('hmo_submission_submitters')->where('hmo_submission_id', $row->id)->where('user_id', $user->id)->value('created_at');
+
+        return [$submission, $inserted];
+    }
+
+    private function assertWithinLimits(User $user): void
+    {
+        $mine = DB::table('hmo_submission_submitters as t')->join('hmo_submissions as s', 's.id', '=', 't.hmo_submission_id')->where('t.user_id', $user->id);
+        if ((clone $mine)->whereIn('s.status', self::OPEN)->count() > (int) config('hmo.limits.open_submissions')) {
+            throw new HmoRefused('open_submission_limit', 'You already have the most HMO names that can wait for review. Wait for a decision before sending another.');
+        }
+        if ($mine->whereRaw("t.created_at > now() - interval '24 hours'")->count() > (int) config('hmo.limits.submissions_per_day')) {
+            throw new HmoRefused('daily_submission_limit', 'You reached the daily limit for sending HMO names. Try again tomorrow.', ErrorCode::DailyLimitReached);
+        }
     }
 
     /**

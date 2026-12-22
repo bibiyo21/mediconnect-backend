@@ -31,6 +31,7 @@ final class HmoSubmissionsController
      * A name that matches one verified organization exactly is not stored: the response is 200 with `outcome: MATCHED` and the organization.
      * Otherwise it becomes a submission (201), or joins the open one with the same normalized key (200, `created: false`); `candidates` are
      * suggestions to confirm. A pending submission is never shown as an accredited HMO. Needs an `Idempotency-Key`.
+     * 409 `open_submission_limit` or `daily_submission_limit` past the per-account limits.
      */
     public function store(SubmitHmoRequest $request): JsonResponse
     {

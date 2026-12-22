@@ -104,7 +104,8 @@ final class HmoDirectory
                 throw new HmoRefused('hmo_merged', 'This organization was merged into another and cannot be changed.');
             }
 
-            $before = $hmo->only(['canonical_name', 'verification_status', 'status', 'regulatory_status']);
+            $audited = ['canonical_name', 'legal_name', 'ic_license_number', 'source_reference', 'verification_status', 'status', 'regulatory_status'];
+            $before = $hmo->only($audited);
             $renamed = false;
             foreach (['legal_name', 'organization_type', 'regulatory_status', 'ic_license_number', 'source_reference', 'source_date'] as $field) {
                 if (array_key_exists($field, $data)) {
@@ -128,7 +129,7 @@ final class HmoDirectory
 
             $hmo->updated_by = $admin->id;
             $hmo->save();
-            $this->audit->record('hmo.updated', 'hmo', $id, ['before' => $before, 'after' => $hmo->only(['canonical_name', 'verification_status', 'status', 'regulatory_status'])]);
+            $this->audit->record('hmo.updated', 'hmo', $id, ['before' => $before, 'after' => $hmo->only($audited)]);
             if ($renamed) {
                 $this->duplicates->scan($id);
             }
@@ -144,7 +145,7 @@ final class HmoDirectory
      */
     public function addAlias(User $admin, string $hmoId, array $data): string
     {
-        $normalized = $this->normalize($data['alias_name'])['normalized'];
+        $normalized = $this->normalize($data['alias_name'], 'alias_name')['normalized'];
 
         return HmoTransaction::run(function () use ($hmoId, $data, $normalized) {
             /** @var Hmo|null $hmo */
@@ -155,8 +156,7 @@ final class HmoDirectory
             if ($hmo->status === 'MERGED') {
                 throw new HmoRefused('hmo_merged', 'This organization was merged into another. Add the alias to the organization it became.');
             }
-            $named = DB::table('hmos')->where('id', '<>', $hmoId)->where('status', '<>', 'MERGED')->where(fn ($q) => $q->where('normalized_name', $normalized)->orWhereRaw('lower(btrim(canonical_name)) = ?', [mb_strtolower(trim($data['alias_name']))]))->exists();
-            if ($named) {
+            if ($this->namesAnother($data['alias_name'], $normalized, [$hmoId])) {
                 throw new HmoRefused('alias_names_another_hmo', 'Another organization already has this name.');
             }
 
@@ -179,6 +179,17 @@ final class HmoDirectory
         });
     }
 
+    /**
+     * Whether a non-merged organization outside `$except` is named this: such a name must not become a verified alias, which would win over it.
+     *
+     * @param  list<string>  $except
+     */
+    public function namesAnother(string $name, string $normalized, array $except): bool
+    {
+        return DB::table('hmos')->whereNotIn('id', $except)->where('status', '<>', 'MERGED')
+            ->where(fn ($q) => $q->where('normalized_name', $normalized)->orWhereRaw('lower(btrim(canonical_name)) = ?', [mb_strtolower(trim($name))]))->exists();
+    }
+
     private function applyVerification(Hmo $hmo, string $to, User $admin): void
     {
         if ($to === 'VERIFIED') {
@@ -193,12 +204,12 @@ final class HmoDirectory
     }
 
     /** @return array{normalized: string, key: string} */
-    private function normalize(string $name): array
+    private function normalize(string $name, string $field = 'canonical_name'): array
     {
         try {
             $n = $this->normalizer->normalize($name);
         } catch (InvalidValue) {
-            throw HmoRefused::field('canonical_name', 'invalid_name', 'The name must contain letters or digits.');
+            throw HmoRefused::field($field, 'invalid_name', 'The name must contain letters or digits and not be too long.');
         }
 
         return ['normalized' => $n->normalizedName, 'key' => $n->matchKey];

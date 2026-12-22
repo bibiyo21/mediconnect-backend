@@ -20,6 +20,9 @@ return [
         'submit_per_minute' => 10,
         'read_per_minute' => 60,
         'admin_write_per_minute' => 30,
+        // Per account, so one person cannot flood the review queue: open submissions held at once, and new ones in 24 hours.
+        'open_submissions' => 5,
+        'submissions_per_day' => 10,
     ],
 
     // A merge waits this long for a competing merge or review before answering 409 (the same Idempotency-Key may be retried).

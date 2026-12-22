@@ -72,3 +72,29 @@ it('answers POST /hmos/match with an outcome and stores nothing', function () {
     hmo_call('POST', 'hmos/match', [], ['input' => 'Bituin'])->assertStatus(401);
     expect(DB::table('hmo_submissions')->count())->toBe(0);
 });
+
+it('asks for confirmation when an organization that is not offered shares the name key, or the legal form differs (M-2)', function () {
+    $inc = hmo_org('Sinag Care Inc');
+    $match = fn (string $in) => app(HmoMatcher::class)->match($in);
+
+    expect($match('Sinag Care')->exact)->toBeTrue()
+        ->and($match('Sinag Care Incorporated')->exact)->toBeTrue()
+        ->and($match('Sinag Care Corporation')->candidates[0])->hmoId->toBe($inc)->band->toBe('STRONG')->reason->toBe('different_legal_form');
+
+    hmo_org('Sinag Care Corp', ['verification_status' => 'UNVERIFIED']);
+    $result = $match('Sinag Care');
+    expect($result->exact)->toBeFalse()->and($result->candidates)->toHaveCount(1)->and($result->candidates[0]->reason)->toBe('ambiguous_normalized_name');
+});
+
+it('answers 422, not 500, when a name grows past the column length (L-1)', function () {
+    [, $patient] = hmo_patient();
+    [, $admin] = admin_session();
+    $long = str_repeat('&', 100);
+
+    foreach (['hmos/match', 'hmos/submissions'] as $path) {
+        hmo_call('POST', $path, $patient, ['input' => $long])->assertStatus(422)->assertJsonPath('code', 'VALIDATION_FAILED');
+    }
+    hmo_call('POST', 'admin/hmos', $admin, ['canonical_name' => $long])->assertStatus(422);
+    hmo_call('POST', 'admin/hmos/'.hmo_org('Bituin Health Plans').'/aliases', $admin, ['alias_name' => $long, 'alias_type' => 'BRAND'])->assertStatus(422);
+    expect(DB::table('hmo_submissions')->count())->toBe(0);
+});

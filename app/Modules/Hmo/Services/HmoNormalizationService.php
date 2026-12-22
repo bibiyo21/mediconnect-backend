@@ -44,6 +44,11 @@ final class HmoNormalizationService implements HmoNameNormalizer
             throw new InvalidValue('The HMO name must contain letters or digits.');
         }
 
+        // NFKC and "&" lengthen text; the name and key columns are VARCHAR(255) (the key is never longer than the name).
+        if (mb_strlen($normalized) > 255) {
+            throw new InvalidValue('The HMO name is too long.');
+        }
+
         return new NormalizedHmoName($input, $normalized, $this->matchKey(explode(' ', $normalized)));
     }
 

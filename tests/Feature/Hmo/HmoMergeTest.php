@@ -1,7 +1,10 @@
 <?php
 
+use App\Modules\Hmo\Exceptions\HmoRefused;
+use App\Modules\Hmo\Services\HmoTransaction;
 use App\Modules\Rbac\Enums\Role;
 use Database\Seeders\RbacSeeder;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -105,4 +108,36 @@ it('never puts a membership number or member name in audit rows or responses', f
     $everything = $response->getContent().json_encode(DB::table('audit_logs')->get()).json_encode(DB::table('hmo_merge_history')->get());
 
     expect($everything)->not->toContain('cipher')->not->toContain(str_repeat('a', 64));
+});
+
+it('does not turn the merged name into an alias when another organization has that name (M-2)', function () {
+    [, $admin] = admin_session();
+    $source = hmo_org('Kalinaw Sample Care');
+    $destination = hmo_org('Malaya Sample Health');
+    hmo_org('Kalinaw Sample Care', ['slug' => 'kalinaw-other', 'verification_status' => 'UNVERIFIED']);
+
+    hmo_call('POST', "admin/hmos/{$source}/merge", $admin, ['destination_hmo_id' => $destination, 'reason' => MERGE_REASON])
+        ->assertOk()->assertJsonPath('data.moved_counts.skipped_source_name_alias', 1);
+    expect(DB::table('hmo_aliases')->count())->toBe(0);
+});
+
+it('reports a merge as done when the duplicate scan after it fails (L-3)', function () {
+    [, $admin] = admin_session();
+    $source = hmo_org('Kalinaw Sample Care');
+    $destination = hmo_org('Malaya Sample Health');
+    $failed = false;
+    DB::listen(function ($query) use (&$failed) {
+        if (str_contains($query->sql, 'similarity(o.normalized_name')) {
+            $failed = true;
+            throw new RuntimeException('scan failed');
+        }
+    });
+
+    hmo_call('POST', "admin/hmos/{$source}/merge", $admin, ['destination_hmo_id' => $destination, 'reason' => MERGE_REASON])->assertOk();
+    expect($failed)->toBeTrue()->and(DB::table('hmos')->where('id', $source)->value('status'))->toBe('MERGED');
+});
+
+it('maps a deadlock inside a nested transaction to 409 busy (L-2)', function () {
+    expect(fn () => DB::transaction(fn () => HmoTransaction::run(fn () => throw new DeadlockException('deadlock detected'))))
+        ->toThrow(HmoRefused::class, 'in progress');
 });

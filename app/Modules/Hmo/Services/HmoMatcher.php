@@ -17,7 +17,8 @@ use Illuminate\Support\Facades\DB;
  *
  * Only ACTIVE, VERIFIED organizations are matched for patients (D-29): an unverified or merged row is never offered as an official HMO.
  * A deterministic level that finds more than one organization is ambiguous (two legal entities may share a key), so each is returned as
- * STRONG for confirmation and none as EXACT. Matching is read-only and never merges anything.
+ * STRONG for confirmation and none as EXACT. Level 3 also counts non-merged organizations that are not offered (unverified, inactive), and a
+ * typed legal form ("Corp") that differs from the organization's ("Inc") is STRONG: it may be a different company. Matching is read-only and never merges anything.
  */
 final class HmoMatcher
 {
@@ -30,7 +31,7 @@ final class HmoMatcher
         try {
             $name = $this->normalizer->normalize($input);
         } catch (InvalidValue) {
-            throw HmoRefused::field('input', 'invalid_name', 'Enter the name of the HMO.');
+            throw HmoRefused::field('input', 'invalid_name', 'Enter the name of the HMO, in letters or digits and not too long.');
         }
         $typed = mb_strtolower(trim($input));
 
@@ -53,16 +54,57 @@ final class HmoMatcher
             /** @var list<object{id: string, name: string}> $rows */
             $rows = $find();
             if ($rows !== []) {
-                $one = count($rows) === 1;
+                $doubt = count($rows) > 1 ? "ambiguous_{$reason}" : null;
+                if ($level === 3 && $doubt === null) {
+                    $doubt = $this->doubt($name->normalizedName, $name->matchKey, (string) $rows[0]->id);
+                }
+                $exact = $doubt === null;
 
                 return new HmoMatchResult($name, array_map(
-                    fn ($row) => new HmoMatchCandidate((string) $row->id, (string) $row->name, $level, 1.0, $one ? HmoMatchCandidate::EXACT : HmoMatchCandidate::STRONG, $one ? $reason : "ambiguous_{$reason}"),
+                    fn ($row) => new HmoMatchCandidate((string) $row->id, (string) $row->name, $level, 1.0, $exact ? HmoMatchCandidate::EXACT : HmoMatchCandidate::STRONG, $doubt ?? $reason),
                     $rows,
-                ), $one);
+                ), $exact);
             }
         }
 
         return new HmoMatchResult($name, $this->fuzzy($name->normalizedName), false);
+    }
+
+    /** Why a single normalized-key match must still be confirmed, or null when it may be used without asking. */
+    private function doubt(string $normalized, string $key, string $hmoId): ?string
+    {
+        $other = DB::table('hmos')->where('id', '<>', $hmoId)->where('status', '<>', 'MERGED')
+            ->where(fn ($q) => $q->where('normalized_name', $normalized)->orWhere('match_key', $key))->exists();
+        if ($other) {
+            return 'ambiguous_normalized_name';
+        }
+
+        $typed = $this->legalForms($normalized);
+        $found = DB::table('hmos')->where('id', $hmoId)->first(['canonical_name', 'legal_name']);
+        $known = $found === null ? [] : [...$this->legalForms($this->normalizer->normalize($found->canonical_name)->normalizedName),
+            ...$this->legalForms($this->normalizer->normalize($found->legal_name)->normalizedName)];
+
+        return $typed !== [] && $known !== [] && array_intersect($typed, $known) === [] ? 'different_legal_form' : null;
+    }
+
+    /**
+     * The corporate forms at the end of a normalized name, spelled one way ("corporation" is "corp"). Country words are skipped.
+     *
+     * @return list<string>
+     */
+    private function legalForms(string $normalized): array
+    {
+        $forms = ['inc' => 'inc', 'incorporated' => 'inc', 'corp' => 'corp', 'corporation' => 'corp', 'co' => 'co', 'company' => 'co', 'ltd' => 'ltd', 'limited' => 'ltd', 'llc' => 'llc', 'plc' => 'plc'];
+        $found = [];
+        foreach (array_reverse(explode(' ', $normalized)) as $token) {
+            if (isset($forms[$token])) {
+                $found[] = $forms[$token];
+            } elseif (! in_array($token, ['philippines', 'phils', 'phil', 'ph', 'pilipinas', 'of', 'the'], true)) {
+                break;
+            }
+        }
+
+        return $found;
     }
 
     /** @return list<HmoMatchCandidate> */

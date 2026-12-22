@@ -31,6 +31,17 @@ it('makes one submission when several patients send the same name at the same mo
         ->and((int) DB::table('hmo_submissions')->value('submitter_count'))->toBe(4);
 });
 
+it('holds the open-submission cap when one account sends several names at once', function () {
+    config(['hmo.limits.open_submissions' => 2]);
+    $user = patient_account();
+    $jobs = array_map(fn (string $name) => fn () => app(HmoSubmissions::class)->submit($user, $name)['created'], ['Unknown Sample Alpha', 'Quorum Sample Bravo', 'Zephyr Sample Charlie', 'Nimbus Sample Delta']);
+
+    $outcomes = wi_outcomes(wi_race($jobs));
+    sort($outcomes);
+
+    expect($outcomes)->toBe([HmoRefused::class, HmoRefused::class, 'ok', 'ok'])->and(DB::table('hmo_submissions')->count())->toBe(2);
+});
+
 it('lets exactly one of two simultaneous merges win', function (bool $opposite) {
     $a = hmo_org('Kalinaw Sample Care');
     $b = hmo_org('Malaya Sample Health');

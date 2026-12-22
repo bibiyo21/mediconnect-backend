@@ -79,3 +79,52 @@ it('refuses review without hmos.verify, and audits the refusal', function () {
     }
     expect(DB::table('hmos')->count())->toBe(0)->and(DB::table('audit_logs')->where('action', 'hmo.permission_denied')->count())->toBe(4);
 });
+
+it('caps open submissions per account, without counting a repeat of your own name (M-1)', function () {
+    config(['hmo.limits.open_submissions' => 2]);
+    [, $patient] = hmo_patient();
+    [, $admin] = admin_session();
+    $send = fn (string $name) => hmo_call('POST', 'hmos/submissions', $patient, ['input' => $name]);
+
+    $first = $send('Unknown Sample Alpha')->assertStatus(201)->json('data.submission.id');
+    $send('Quorum Sample Bravo')->assertStatus(201);
+    $send('Zephyr Sample Charlie')->assertStatus(409)->assertJsonPath('reason_code', 'open_submission_limit');
+    $send('unknown sample alpha')->assertOk();
+    expect(DB::table('hmo_submissions')->count())->toBe(2);
+
+    hmo_call('POST', "admin/hmos/submissions/{$first}/reject", $admin, ['note' => 'Not an HMO'])->assertOk();
+    $send('Zephyr Sample Charlie')->assertStatus(201);
+});
+
+it('limits new submissions per account per day, decided ones included (M-1)', function () {
+    config(['hmo.limits.submissions_per_day' => 1]);
+    [, $patient] = hmo_patient();
+    [, $other] = hmo_patient();
+    [, $admin] = admin_session();
+
+    $id = hmo_call('POST', 'hmos/submissions', $patient, ['input' => 'Unknown Sample Alpha'])->assertStatus(201)->json('data.submission.id');
+    hmo_call('POST', "admin/hmos/submissions/{$id}/reject", $admin, ['note' => 'Not an HMO'])->assertOk();
+    hmo_call('POST', 'hmos/submissions', $patient, ['input' => 'Unknown Sample Alpha'])->assertStatus(409)->assertJsonPath('code', 'DAILY_LIMIT_REACHED')->assertJsonPath('reason_code', 'daily_submission_limit');
+    hmo_call('POST', 'hmos/submissions', $other, ['input' => 'Unknown Sample Alpha'])->assertStatus(201);
+
+    DB::table('hmo_submission_submitters')->update(['created_at' => now()->subHours(25)]);
+    hmo_call('POST', 'hmos/submissions', $patient, ['input' => 'Quorum Sample Bravo'])->assertStatus(201);
+});
+
+it('stores a submission instead of answering with a different legal entity (M-2)', function () {
+    hmo_org('Sinag Care Inc');
+    [, $patient] = hmo_patient();
+
+    hmo_call('POST', 'hmos/submissions', $patient, ['input' => 'Sinag Care Corp'])->assertStatus(201)
+        ->assertJsonPath('data.outcome', 'SUBMITTED')->assertJsonPath('data.candidates.0.band', 'STRONG')->assertJsonPath('data.candidates.0.reason', 'different_legal_form');
+    expect(DB::table('hmo_submissions')->count())->toBe(1);
+});
+
+it('returns your own date when you join somebody else\'s submission (L-5)', function () {
+    [, $one] = hmo_patient();
+    [, $two] = hmo_patient();
+    hmo_call('POST', 'hmos/submissions', $one, ['input' => 'Unknown Sample Alpha'])->assertStatus(201);
+    DB::table('hmo_submissions')->update(['created_at' => '2020-01-01 00:00:00+00']);
+
+    expect(hmo_call('POST', 'hmos/submissions', $two, ['input' => 'Unknown Sample Alpha'])->assertOk()->json('data.submission.created_at'))->not->toStartWith('2020');
+});
