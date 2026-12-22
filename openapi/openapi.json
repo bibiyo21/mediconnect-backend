@@ -1636,6 +1636,307 @@
                 ]
             }
         },
+        "/admin/clinic-payments": {
+            "get": {
+                "operationId": "adminClinicPayments.index",
+                "description": "`payments.view` at global scope, or a clinic manager for their own locations. `view=recorded` (default) and `voided` show records,\nnewest first; `missing` shows self-pay HMO visits without a live record, oldest first, grouped by `missing_group`.",
+                "summary": "List clinic payments, or the HMO visits still to record",
+                "tags": [
+                    "AdminClinicPayments"
+                ],
+                "parameters": [
+                    {
+                        "name": "view",
+                        "in": "query",
+                        "description": "`recorded` (default): live records, by recording date. `voided`: voided records, by void date. `missing`: visits to follow up, by visit date.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "recorded",
+                                "voided",
+                                "missing"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "clinic_id",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "from",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    },
+                    {
+                        "name": "to",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/ClinicPaymentRowResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/clinic-payments/balances": {
+            "get": {
+                "operationId": "adminClinicPayments.balances",
+                "description": "Read from the ledger. It is owed, not received, and nothing collects it. Clinics that owe nothing are left out. A clinic manager\nsees only the commission from their own locations.",
+                "summary": "List the commission each clinic owes, largest first",
+                "tags": [
+                    "AdminClinicPayments"
+                ],
+                "parameters": [
+                    {
+                        "name": "clinic_id",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/ClinicBalanceResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/admin/clinics": {
             "get": {
                 "operationId": "adminClinics.index",
@@ -30705,6 +31006,43 @@
                 ],
                 "title": "ClassifyHmoDuplicateRequest"
             },
+            "ClinicBalanceResource": {
+                "type": "object",
+                "properties": {
+                    "clinic": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "currency": {
+                        "type": "string"
+                    },
+                    "commission_owed": {
+                        "type": "integer",
+                        "description": "Minor units."
+                    },
+                    "formatted": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "clinic",
+                    "currency",
+                    "commission_owed",
+                    "formatted"
+                ],
+                "title": "ClinicBalanceResource"
+            },
             "ClinicManagementResource": {
                 "type": "object",
                 "properties": {
@@ -31114,6 +31452,113 @@
                     "void_reason"
                 ],
                 "title": "ClinicPaymentResource"
+            },
+            "ClinicPaymentRowResource": {
+                "type": "object",
+                "properties": {
+                    "appointment_id": {
+                        "type": "string"
+                    },
+                    "reference_code": {
+                        "type": "string"
+                    },
+                    "clinic": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "location": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "doctor": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "display_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "display_name"
+                        ]
+                    },
+                    "starts_at": {
+                        "type": "string"
+                    },
+                    "timezone": {
+                        "type": "string"
+                    },
+                    "fee_amount": {
+                        "type": "integer",
+                        "description": "The fee fixed at booking, in minor units."
+                    },
+                    "currency": {
+                        "type": "string"
+                    },
+                    "missing_group": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Only on `view=missing`.",
+                        "enum": [
+                            "NOT_RECORDED",
+                            "NO_CONSENT",
+                            "NOT_COMPLETED",
+                            null
+                        ]
+                    },
+                    "payment": {
+                        "anyOf": [
+                            {
+                                "description": "The record; null on `view=missing`. Its `commission_amount` is owed by the clinic, not received.",
+                                "$ref": "#/components/schemas/ClinicPaymentResource"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    }
+                },
+                "required": [
+                    "appointment_id",
+                    "reference_code",
+                    "clinic",
+                    "location",
+                    "doctor",
+                    "starts_at",
+                    "timezone",
+                    "fee_amount",
+                    "currency",
+                    "missing_group",
+                    "payment"
+                ],
+                "title": "ClinicPaymentRowResource"
             },
             "ClinicSearchResultResource": {
                 "type": "object",
@@ -35036,11 +35481,53 @@
                                         "formatted"
                                     ]
                                 }
+                            },
+                            "clinic_payments": {
+                                "type": "array",
+                                "description": "Payments recorded in the period that clinics took at their desks, voided ones left out. The platform never held this money. `commission_owed` is what clinics owe on them, not money received; null when withheld.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "currency": {
+                                            "type": "string"
+                                        },
+                                        "count": {
+                                            "type": "integer"
+                                        },
+                                        "collected": {
+                                            "type": "integer"
+                                        },
+                                        "collected_formatted": {
+                                            "type": "string"
+                                        },
+                                        "commission_owed": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ]
+                                        },
+                                        "commission_owed_formatted": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        }
+                                    },
+                                    "required": [
+                                        "currency",
+                                        "count",
+                                        "collected",
+                                        "collected_formatted",
+                                        "commission_owed",
+                                        "commission_owed_formatted"
+                                    ]
+                                }
                             }
                         },
                         "required": [
                             "captured",
-                            "refunds"
+                            "refunds",
+                            "clinic_payments"
                         ]
                     }
                 },

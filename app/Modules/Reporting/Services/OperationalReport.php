@@ -24,7 +24,7 @@ final class OperationalReport
      * @return array{
      *   global: bool,
      *   bookings: array{total: int, reached_confirmed: int, by_status: array<string, int>},
-     *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>}|null
+     *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>, clinic_payments: list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}>}|null
      * }
      */
     public function for(User $user, CarbonImmutable $start, CarbonImmutable $end): array
@@ -49,7 +49,8 @@ final class OperationalReport
         return [
             'global' => $global,
             'bookings' => $this->bookings($narrow, $start, $end),
-            'money' => $money ? $this->money($narrow, $start, $end) : null,
+            // A doctor sees what was recorded on their own visits, never the clinic's commission: that sum covers the caller's locations only.
+            'money' => $money ? $this->money($narrow, $start, $end) + ['clinic_payments' => $this->clinicPayments($narrow, $start, $end, $global ? null : $locationIds)] : null,
         ];
     }
 
@@ -75,6 +76,40 @@ final class OperationalReport
             'reached_confirmed' => (int) $rows->sum('confirmed'),
             'by_status' => $byStatus,
         ];
+    }
+
+    /**
+     * Money clinics say patients paid at their desks (never held by the platform, so not part of `captured`), and the commission charged on
+     * it, which the clinic owes and has not paid. Voided records are left out; dated by when recorded.
+     *
+     * @param  callable(Builder): Builder  $narrow
+     * @param  list<string>|null  $commissionLocations  null for every location; empty withholds the commission
+     * @return list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}>
+     */
+    private function clinicPayments(callable $narrow, CarbonImmutable $start, CarbonImmutable $end, ?array $commissionLocations): array
+    {
+        $query = $narrow(DB::table('clinic_payments')->join('appointments', 'appointments.id', '=', 'clinic_payments.appointment_id'))
+            ->whereNull('clinic_payments.voided_at')
+            ->where('clinic_payments.recorded_at', '>=', $start)->where('clinic_payments.recorded_at', '<', $end)
+            ->selectRaw('clinic_payments.currency, count(*) AS total, sum(clinic_payments.amount_collected) AS collected')
+            ->groupBy('clinic_payments.currency')->orderBy('clinic_payments.currency');
+        if ($commissionLocations === null) {
+            $query->selectRaw('sum(clinic_payments.commission_amount) AS owed');
+        } elseif ($commissionLocations !== []) {
+            $marks = implode(', ', array_fill(0, count($commissionLocations), '?'));
+            $query->selectRaw("coalesce(sum(clinic_payments.commission_amount) FILTER (WHERE clinic_payments.clinic_location_id IN ({$marks})), 0) AS owed", $commissionLocations);
+        }
+        $money = fn (?int $amount, string $currency): ?string => $amount === null ? null : Money::of($amount, $currency)->format();
+
+        return array_values($query->get()->map(function (stdClass $r) use ($money) {
+            $owed = isset($r->owed) ? (int) $r->owed : null;
+
+            return [
+                'currency' => (string) $r->currency, 'count' => (int) $r->total,
+                'collected' => (int) $r->collected, 'collected_formatted' => (string) $money((int) $r->collected, (string) $r->currency),
+                'commission_owed' => $owed, 'commission_owed_formatted' => $money($owed, (string) $r->currency),
+            ];
+        })->all());
     }
 
     /**

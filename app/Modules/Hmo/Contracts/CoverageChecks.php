@@ -4,6 +4,7 @@ namespace App\Modules\Hmo\Contracts;
 
 use App\Modules\Hmo\DTOs\CoverageRequest;
 use App\Modules\Hmo\Exceptions\HmoRefused;
+use Illuminate\Database\Query\Builder;
 
 /** What booking and walk-in registration need from HMO coverage. Every method runs inside the caller's transaction. */
 interface CoverageChecks
@@ -39,6 +40,9 @@ interface CoverageChecks
      * The visit moved: the same check asks again, without the earlier answer, LOA reference, notes or consent.
      */
     public function reopen(CoverageRequest $request, string $appointmentId): void;
+
+    /** A query of the appointments whose coverage was rejected or unavailable: `appointment_id` and `consented` (to pay). No membership data. */
+    public function failedAppointmentChecks(): Builder;
 
     /**
      * @param  list<string>  $entryIds

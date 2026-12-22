@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Payments\Http\Controllers\AdminClinicPaymentsController;
 use App\Modules\Payments\Http\Controllers\AdminCommissionRulesController;
 use App\Modules\Payments\Http\Controllers\AdminRefundsController;
 use App\Modules\Payments\Http\Controllers\ClinicPaymentsController;
@@ -28,6 +29,12 @@ Route::prefix('admin/refunds')->middleware(['auth:sanctum', 'signin.valid', 'mfa
     foreach (['approve', 'reject'] as $decision) {
         Route::post("{refundId}/{$decision}", [AdminRefundsController::class, $decision])->whereUuid('refundId')->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
     }
+});
+
+// 7C-2: lists and balances. The service narrows to scope G or the caller's own clinic locations.
+Route::prefix('admin/clinic-payments')->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:payments.view', 'throttle:payment-read'])->group(function () {
+    Route::get('/', [AdminClinicPaymentsController::class, 'index']);
+    Route::get('balances', [AdminClinicPaymentsController::class, 'balances']);
 });
 
 Route::post('admin/clinic-payments/{id}/void', [ClinicPaymentsController::class, 'void'])->whereUuid('id')

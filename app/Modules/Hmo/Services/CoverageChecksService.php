@@ -9,6 +9,7 @@ use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Hmo\DTOs\CoverageRequest;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -142,6 +143,12 @@ final class CoverageChecksService implements CoverageChecks
     {
         DB::table('hmo_coverage_checks')->where('appointment_id', $appointmentId)->whereIn('status', ['NOT_CHECKED', 'PENDING'])
             ->update(['status' => 'EXPIRED', 'updated_at' => now()]);
+    }
+
+    public function failedAppointmentChecks(): Builder
+    {
+        return DB::table('hmo_coverage_checks')->whereNotNull('appointment_id')->whereIn('status', ['REJECTED', 'UNAVAILABLE'])
+            ->selectRaw('appointment_id, self_pay_fallback_consent_id IS NOT NULL AS consented');
     }
 
     public function summary(string $appointmentId): ?array

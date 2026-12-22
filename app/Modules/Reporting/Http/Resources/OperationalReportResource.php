@@ -14,7 +14,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *   timezone: string,
  *   global: bool,
  *   bookings: array{total: int, reached_confirmed: int, by_status: array<string, int>},
- *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>}|null
+ *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>, clinic_payments: list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}>}|null
  * } $resource
  */
 final class OperationalReportResource extends JsonResource
@@ -46,6 +46,8 @@ final class OperationalReportResource extends JsonResource
                 'captured' => $money['captured'],
                 /** @var list<array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED', currency: string, count: int, amount: int, formatted: string}> Refunds requested in the period, by their state now. */
                 'refunds' => $money['refunds'],
+                /** @var list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}> Payments recorded in the period that clinics took at their desks, voided ones left out. The platform never held this money. `commission_owed` is what clinics owe on them, not money received; null when withheld. */
+                'clinic_payments' => $money['clinic_payments'],
             ],
         ];
     }

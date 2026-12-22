@@ -111,6 +111,7 @@ it('gives platform finance and admin roles everything, with money', function (Ro
                 ['status' => 'REQUESTED', 'currency' => 'PHP', 'count' => 1, 'amount' => 4000, 'formatted' => '₱40.00'],
                 ['status' => 'SUCCEEDED', 'currency' => 'PHP', 'count' => 1, 'amount' => 400, 'formatted' => '₱4.00'],
             ],
+            'clinic_payments' => [],
         ]);
 })->with([Role::SuperAdmin, Role::Admin, Role::FinanceOfficer]);
 
@@ -160,7 +161,7 @@ it('gives a clinic manager only the locations their membership covers, never onl
         ->and($b['money']['captured'][0]['amount'])->toBe(10000)
         ->and($b['money']['refunds'][0]['amount'])->toBe(4000)
         ->and($none['bookings']['total'])->toBe(0)
-        ->and($none['money'])->toBe(['captured' => [], 'refunds' => []]);
+        ->and($none['money'])->toBe(['captured' => [], 'refunds' => [], 'clinic_payments' => []]);
 });
 
 it('does not count a clinic where the manager is only staff', function () {
@@ -242,7 +243,7 @@ it('answers an empty period with zeros and empty money lists, not null', functio
         ->and($data['bookings']['reached_confirmed'])->toBe(0)
         ->and(array_sum($data['bookings']['by_status']))->toBe(0)
         ->and(count($data['bookings']['by_status']))->toBe(10)
-        ->and($data['money'])->toBe(['captured' => [], 'refunds' => []]);
+        ->and($data['money'])->toBe(['captured' => [], 'refunds' => [], 'clinic_payments' => []]);
 });
 
 it('counts a booking made exactly at the start of the period and not one at its end', function () {

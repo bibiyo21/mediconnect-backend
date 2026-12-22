@@ -5,6 +5,7 @@ namespace App\Modules\Appointments\Services;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\DTOs\CancellationFacts;
 use App\Modules\Appointments\DTOs\ClinicVisit;
+use App\Modules\Appointments\DTOs\ClinicVisitRow;
 use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
@@ -21,8 +22,11 @@ use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use LogicException;
 
 final class PayableAppointmentsService implements PayableAppointments
 {
@@ -68,6 +72,52 @@ final class PayableAppointmentsService implements PayableAppointments
             in_array($coverage['status'] ?? null, ['REJECTED', 'UNAVAILABLE'], true),
             $coverage['self_pay_consented'] ?? false,
             $completed === null ? null : CarbonImmutable::parse($completed),
+        );
+    }
+
+    public function visitRows(array $appointmentIds): array
+    {
+        $rows = [];
+        foreach (Appointment::query()->whereIn('id', $appointmentIds)->get() as $appointment) {
+            $rows[$appointment->id] = $this->visitRow($appointment);
+        }
+
+        return $rows;
+    }
+
+    public function unrecordedClinicVisits(Builder $recordedIds, ?array $locationIds, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator
+    {
+        $completed = AppointmentStatus::Completed->value;
+        $rows = Appointment::query()->toBase()
+            ->joinSub($this->coverage->failedAppointmentChecks(), 'f', 'f.appointment_id', '=', 'appointments.id')
+            ->where('appointments.payer_type', 'HMO')->whereNotNull('appointments.clinic_location_id')->where('appointments.fee_amount', '>', 0)
+            ->whereNotIn('appointments.id', $recordedIds)
+            ->where(fn (Builder $q) => $q->where('appointments.status', $completed)->orWhere(fn (Builder $open) => $open
+                ->whereIn('appointments.status', [AppointmentStatus::Confirmed->value, AppointmentStatus::CheckedIn->value, AppointmentStatus::InProgress->value])
+                ->whereRaw('f.consented')->where('appointments.ends_at', '<=', CarbonImmutable::now())))
+            ->when($locationIds !== null, fn (Builder $q) => $q->whereIn('appointments.clinic_location_id', $locationIds ?? []))
+            ->when($clinicId !== null, fn (Builder $q) => $q->whereIn('appointments.clinic_location_id', ClinicLocation::query()->withoutGlobalScopes()->where('clinic_id', $clinicId)->select('id')->toBase()))
+            ->when($start !== null, fn (Builder $q) => $q->where('appointments.starts_at', '>=', $start))
+            ->when($end !== null, fn (Builder $q) => $q->where('appointments.starts_at', '<', $end))
+            ->select('appointments.id')
+            ->selectRaw("CASE WHEN appointments.status <> ? THEN 'NOT_COMPLETED' WHEN f.consented THEN 'NOT_RECORDED' ELSE 'NO_CONSENT' END AS missing_group", [$completed])
+            ->orderBy('appointments.starts_at')->orderBy('appointments.id')
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $appointments = Appointment::query()->whereIn('id', array_map(fn (\stdClass $r) => $r->id, $rows->items()))->get()->keyBy('id');
+
+        return new LengthAwarePaginator(
+            array_map(fn (\stdClass $r) => $this->visitRow($appointments->get($r->id) ?? throw new LogicException('A listed visit exists.'), $r->missing_group), $rows->items()),
+            $rows->total(), $perPage, $page,
+        );
+    }
+
+    private function visitRow(Appointment $appointment, ?string $missingGroup = null): ClinicVisitRow
+    {
+        return new ClinicVisitRow(
+            $appointment->id, (string) $appointment->getAttribute('reference_code'), $appointment->clinic_location_id, $appointment->doctor_profile_id,
+            $appointment->starts_at, (string) $appointment->getAttribute('timezone'), (int) $appointment->getAttribute('fee_amount'),
+            (string) $appointment->getAttribute('currency'), $missingGroup,
         );
     }
 

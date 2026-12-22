@@ -4,11 +4,14 @@ namespace App\Modules\Appointments\Contracts;
 
 use App\Modules\Appointments\DTOs\CancellationFacts;
 use App\Modules\Appointments\DTOs\ClinicVisit;
+use App\Modules\Appointments\DTOs\ClinicVisitRow;
 use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\PaidOutcome;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
 
 /**
  * What Payments needs from Appointments (increment 6.2). Appointment state stays owned here. lock(), extendHoldForPayment() and
@@ -51,4 +54,20 @@ interface PayableAppointments
      * @return array<string, CancellationFacts> by appointment id, cancelled appointments only
      */
     public function cancellationFacts(array $appointmentIds): array;
+
+    /**
+     * @param  list<string>  $appointmentIds
+     * @return array<string, ClinicVisitRow> keyed by appointment id
+     */
+    public function visitRows(array $appointmentIds): array;
+
+    /**
+     * HMO visits the patient would pay at the clinic that have no record yet, oldest first: completed (agreed or not), or agreed to and
+     * past their time without being closed. Cancelled and no-show visits are left out.
+     *
+     * @param  Builder  $recordedIds  a query of the appointment ids that already have a live record
+     * @param  list<string>|null  $locationIds  null for every location
+     * @return LengthAwarePaginator<int, ClinicVisitRow>
+     */
+    public function unrecordedClinicVisits(Builder $recordedIds, ?array $locationIds, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator;
 }
