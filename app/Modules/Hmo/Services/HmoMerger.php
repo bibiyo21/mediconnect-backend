@@ -20,7 +20,7 @@ use Throwable;
  * A child row that would collide with a unique key at the destination stays on the source (still reachable through the redirect) and is
  * counted as skipped, except that a verified acceptance or accreditation is never lost to a weaker one: a destination row that is still
  * waiting, or verified for a shorter period, is ended (`replaced_*`) and the verified source row moves; a waiting row is only replaced by a
- * source row that is still in date. Of two waiting requests the one asking for the longer period is kept. The same holds the other way round: a
+ * source row that is still in date. Of two waiting requests the one asking for the longer period is kept, in date or not. The same holds the other way round: a
  * lapsed verified destination row is ended and a source request still in date moves (`lapsed_replaced_by_waiting_request`, counted apart
  * because nothing there is verified yet). Any other clashing source row that waits for review, or has lapsed, is ended (`ended_*`) and moves with the
  * history, so nothing undecided stays on the merged organization. A verified row that loses passes on its `loa_required`. Every ended row is

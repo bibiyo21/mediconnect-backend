@@ -102,20 +102,24 @@ it('signs out a native device: its access and refresh tokens stop working', func
     expect(DB::table('user_devices')->where('id', $login['device_id'])->value('revoked_at'))->not->toBeNull();
 });
 
-it('lets a suspended account end its own session and nothing more', function (string $client) {
+it('lets a suspended account end its own session and nothing more', function (string $client, string $status) {
     $user = account(Role::Patient);
+    $other = native_login($user)->json('data.device_id'); // must stay signed in
     $headers = $client === 'web' ? ['Origin' => WEB_ORIGIN] : bearer(native_login($user)->json('data.tokens.access_token'));
     if ($client === 'web') {
         $this->withHeaders($headers)->postJson('/api/v1/auth/login', ['identifier' => $user->email, 'password' => TEST_PASSWORD])->assertOk();
     }
-    $user->forceFill(['status' => 'SUSPENDED'])->save();
+    $user->forceFill(['status' => $status])->save();
     app('auth')->forgetGuards();
 
     $this->getJson('/api/v1/auth/me', $headers)->assertStatus(403);
     $this->getJson('/api/v1/auth/devices', $headers)->assertStatus(403);
+    // They share the logout route's middleware group, so they are the likeliest to be opened by mistake.
+    $this->postJson('/api/v1/auth/mfa/totp/setup', [], $headers)->assertStatus(403);
+    $this->postJson('/api/v1/auth/mfa/totp/confirm', ['code' => '000000'], $headers)->assertStatus(403);
     $this->postJson('/api/v1/auth/logout', [], $headers)->assertOk();
     app('auth')->forgetGuards();
 
     $this->getJson('/api/v1/auth/me', $headers)->assertStatus(401);
-    expect(DB::table('user_devices')->where('user_id', $user->id)->whereNull('revoked_at')->count())->toBe(0);
-})->with(['token', 'web']);
+    expect(DB::table('user_devices')->where('user_id', $user->id)->whereNull('revoked_at')->pluck('id')->all())->toBe([$other]);
+})->with(['token', 'web'])->with(['SUSPENDED', 'DEACTIVATED']);
