@@ -23,7 +23,11 @@ interface DoctorPayable
      *    after a partial refund, or all of it when the refund was rejected). An entitlement with no refund opened yet is held back.
      * Less everything already reserved for payouts (taken off `completed` first), and never above the doctor's whole payable balance.
      *
-     * @return array{completed: int, kept: int}
+     * Two more amounts that are NOT payable and are in neither part above:
+     *  - `on_hold`: the visit ended, but not yet $heldBefore (and no refund is open);
+     *  - `open_refunds`: the doctor's share of payments with a refund still open (whatever the visit's status).
+     *
+     * @return array{completed: int, kept: int, on_hold: int, open_refunds: int}
      */
     public function withdrawableParts(string $doctorProfileId, string $currency, CarbonImmutable $heldBefore): array;
 

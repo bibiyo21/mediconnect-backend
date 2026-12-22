@@ -39,7 +39,7 @@ final class PayoutOperations
     /**
      * The same amount split into its completed-appointment and kept-money parts (docs/financial-ledger.md §3.3).
      *
-     * @return array{completed: int, kept: int}
+     * @return array{completed: int, kept: int, on_hold: int, open_refunds: int}
      */
     public function withdrawableParts(string $doctorProfileId): array
     {

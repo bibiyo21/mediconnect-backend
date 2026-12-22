@@ -4,6 +4,7 @@ namespace App\Modules\Users\Services;
 
 use App\Modules\Audit\Contracts\RecordsSecurityEvents;
 use App\Modules\Audit\Enums\SecurityEventType;
+use App\Modules\Notifications\Contracts\ErasesNotifications;
 use App\Modules\Notifications\Contracts\SendsOneTimeMessages;
 use App\Modules\Notifications\Contracts\TerminatesRealtimeSessions;
 use App\Modules\Users\Contracts\Accounts;
@@ -20,6 +21,7 @@ final class AccountService implements Accounts
         private readonly RecordsSecurityEvents $securityEvents,
         private readonly SendsOneTimeMessages $messages,
         private readonly TerminatesRealtimeSessions $realtime,
+        private readonly ErasesNotifications $notifications,
     ) {}
 
     public function findByEmail(string $email): ?User
@@ -141,6 +143,7 @@ final class AccountService implements Accounts
                 'date_of_birth' => null, 'sex' => null, 'profile_photo_path' => null,
             ]);
             $user->addresses()->delete();
+            $this->notifications->eraseFor($user->id);
             $user->delete(); // soft delete; the row stays for referential integrity
             $this->realtime->terminateForUser($user->id, 'account_deactivated'); // M-3, after commit
         });

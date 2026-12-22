@@ -32,9 +32,21 @@ final class NotificationInbox
         return $this->owned($userId)->where('id', $id)->first();
     }
 
-    public function markAllRead(string $userId): void
+    /**
+     * Marks that notice and everything after it in list order, so one that arrived since the list was read stays unread.
+     *
+     * @return bool false when the id is not this user's notification (nothing is marked)
+     */
+    public function markReadUpTo(string $userId, string $id): bool
     {
-        $this->owned($userId)->whereNull('read_at')->update(['read_at' => now(), 'updated_at' => now()]);
+        $seen = $this->owned($userId)->where('id', $id)->first(['id', 'created_at']);
+        if ($seen === null) {
+            return false;
+        }
+        $this->owned($userId)->whereNull('read_at')->whereRaw('(created_at, id) <= (?, ?)', [$seen->created_at, $seen->id])
+            ->update(['read_at' => now(), 'updated_at' => now()]);
+
+        return true;
     }
 
     private function owned(string $userId): Builder

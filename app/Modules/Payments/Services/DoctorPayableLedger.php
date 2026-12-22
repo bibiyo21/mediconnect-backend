@@ -36,12 +36,12 @@ final class DoctorPayableLedger implements DoctorPayable
             ), earned AS (
                 SELECT payment_id, SUM(signed) AS net FROM doctor_lines WHERE payment_id IS NOT NULL GROUP BY payment_id
             ), eligible AS (
-                SELECT e.net, (a.status = 'COMPLETED') AS completed
+                SELECT e.net, (a.status = 'COMPLETED') AS completed,
+                       EXISTS (SELECT 1 FROM appointment_status_history h WHERE h.appointment_id = a.id AND h.to_status = a.status AND h.occurred_at <= ?) AS ripe
                 FROM earned e
                 JOIN payments p ON p.id = e.payment_id AND p.payable_type = 'APPOINTMENT'
                 JOIN appointments a ON a.id = p.payable_id AND a.status IN ('COMPLETED', 'CANCELLED', 'NO_SHOW')
-                WHERE EXISTS (SELECT 1 FROM appointment_status_history h WHERE h.appointment_id = a.id AND h.to_status = a.status AND h.occurred_at <= ?)
-                  AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id AND r.status IN ('REQUESTED', 'APPROVED', 'PROCESSING', 'FAILED'))
+                WHERE NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id AND r.status IN ('REQUESTED', 'APPROVED', 'PROCESSING', 'FAILED'))
                   -- Kept money (a cancelled or no-show appointment) is the doctor's only when no refund is still owed: either the appointment
                   -- gave no entitlement, or the refund that was asked for has been decided (SUCCEEDED left the remainder, REJECTED left the whole).
                   -- An entitlement with no refund row (not opened yet, or needing a person) is held, never paid out.
@@ -51,8 +51,11 @@ final class DoctorPayableLedger implements DoctorPayable
                        -- so it never unlocks a payment whose entitlement still needs a person (review m-1).
                        OR EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id AND r.reason_code IN (?, ?)))
             )
-            SELECT COALESCE((SELECT SUM(net) FROM eligible WHERE completed), 0)::bigint AS completed,
-                   COALESCE((SELECT SUM(net) FROM eligible WHERE NOT completed), 0)::bigint AS kept,
+            SELECT COALESCE((SELECT SUM(net) FROM eligible WHERE completed AND ripe), 0)::bigint AS completed,
+                   COALESCE((SELECT SUM(net) FROM eligible WHERE NOT completed AND ripe), 0)::bigint AS kept,
+                   COALESCE((SELECT SUM(net) FROM eligible WHERE NOT ripe), 0)::bigint AS on_hold,
+                   COALESCE((SELECT SUM(e.net) FROM earned e WHERE EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = e.payment_id
+                       AND r.status IN ('REQUESTED', 'APPROVED', 'PROCESSING', 'FAILED'))), 0)::bigint AS open_refunds,
                    COALESCE((SELECT -SUM(signed) FROM doctor_lines WHERE payment_id IS NULL), 0)::bigint AS reserved,
                    COALESCE((SELECT SUM(signed) FROM doctor_lines), 0)::bigint AS balance
         SQL, [$doctorProfileId, $currency, $heldBefore->utc()->format('Y-m-d H:i:s.uP'), ...Refund::CANCELLATION_REASONS]);
@@ -65,7 +68,8 @@ final class DoctorPayableLedger implements DoctorPayable
         $total = max(0, min($completedLeft + $keptLeft, (int) $row->balance)); // never above the whole DOCTOR_PAYABLE balance
         $completedPart = min($completedLeft, $total);
 
-        return ['completed' => $completedPart, 'kept' => $total - $completedPart];
+        return ['completed' => $completedPart, 'kept' => $total - $completedPart,
+            'on_hold' => max(0, (int) $row->on_hold), 'open_refunds' => max(0, (int) $row->open_refunds)];
     }
 
     public function reserve(string $payoutId, string $doctorProfileId, int $amount, string $currency): string

@@ -9,7 +9,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A doctor's own balance and payout destination. The account number is never returned, nor the ids of the finance staff who set it.
  *
- * @property array{account: PayoutAccount|null, withdrawable: array{completed: int, kept: int}, currency: string, minimum_amount: int, hold_days_after_completion: int} $resource
+ * @property array{account: PayoutAccount|null, withdrawable: array{completed: int, kept: int, on_hold: int, open_refunds: int}, currency: string, minimum_amount: int, hold_days_after_completion: int} $resource
  */
 final class MyEarningsResource extends JsonResource
 {
@@ -22,6 +22,10 @@ final class MyEarningsResource extends JsonResource
         return [
             /** @var array{amount: int, currency: string, completed: int, kept: int} What can be paid now, past the hold, less what is already reserved. `completed` is from completed visits, `kept` from cancelled or missed ones. */
             'withdrawable' => ['amount' => $parts['completed'] + $parts['kept'], 'currency' => $this->resource['currency'], 'completed' => $parts['completed'], 'kept' => $parts['kept']],
+            /** @var array{amount: int, currency: string} Earned, but the hold after the visit has not passed. Not part of `withdrawable`. */
+            'on_hold' => ['amount' => $parts['on_hold'], 'currency' => $this->resource['currency']],
+            /** @var array{amount: int, currency: string} Your share of payments whose refund is not settled yet. Not part of `withdrawable`; some or all may be returned to the patient. */
+            'open_refunds' => ['amount' => $parts['open_refunds'], 'currency' => $this->resource['currency']],
             /** @var array{amount: int, currency: string} The smallest payout. */
             'minimum_amount' => ['amount' => $this->resource['minimum_amount'], 'currency' => $this->resource['currency']],
             /** @var int Days after a visit ends before its money can be paid out. */

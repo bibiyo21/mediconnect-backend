@@ -10,6 +10,7 @@ use App\Modules\Audit\Contracts\RecordsConsents;
 use App\Modules\Audit\Enums\ConsentType;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Hmo\Contracts\CoverageChecks;
+use App\Modules\Hmo\Contracts\WalkInCoverageHints;
 use App\Modules\Hmo\DTOs\CoverageRequest;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
@@ -43,6 +44,7 @@ final class CoverageDecisions
         private readonly RecordsAudit $audit,
         private readonly RecordsConsents $consents,
         private readonly CoverageChecks $checks,
+        private readonly WalkInCoverageHints $hints,
     ) {}
 
     /**
@@ -123,6 +125,10 @@ final class CoverageDecisions
                 'notes_encrypted' => isset($data['notes']) ? Crypt::encryptString($data['notes']) : null,
             ]);
             $this->audit->record('hmo.coverage_decided', 'hmo_coverage_check', $id, ['from' => $check->status, 'to' => $status]);
+            // The patient may be watching the place screen: a confirmed answer sends no notice, so the screen is told to read again.
+            if ($appointment === null) {
+                $this->hints->answered((string) $seen->walkin_queue_entry_id);
+            }
             if ($status === 'VERIFIED') {
                 return;
             }

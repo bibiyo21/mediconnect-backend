@@ -43,6 +43,8 @@ return [
     // Mobile push (plan Q11): "disabled" (the default) sends nothing; "log" records a line only and is refused in production (set it in .env for LOCAL). Real FCM and APNs delivery needs owner-provided credentials.
     'push' => [
         'driver' => env('PUSH_DRIVER', 'disabled'),
+        // No push to a phone not used for this many days (a sign-out it could not send to the server stays "signed in").
+        'max_idle_days' => (int) env('PUSH_MAX_IDLE_DAYS', 7),
         // A push claimed (SENDING) longer ago than this is taken over by the next worker: its worker died before finishing.
         'reclaim_after_minutes' => (int) env('PUSH_RECLAIM_AFTER_MINUTES', 10),
     ],

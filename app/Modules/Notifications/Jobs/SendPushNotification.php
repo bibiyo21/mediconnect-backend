@@ -72,7 +72,13 @@ final class SendPushNotification implements ShouldQueue
             $userId = (string) $notification->notifiable_id;
             $off = DB::table('notification_preferences')->where('user_id', $userId)->where('event_type', $notification->type)->where('channel', 'PUSH')->where('enabled', false)->exists();
             $registered = DB::table('device_tokens as t')->join('user_devices as d', 'd.id', '=', 't.user_device_id')
-                ->where('d.user_id', $userId)->whereNull('t.invalidated_at')->pluck('t.token', 't.user_device_id');
+                ->where('d.user_id', $userId)->whereNull('t.invalidated_at')
+                // A sign-out the server never heard leaves the phone "signed in" for the life of its refresh token. A phone that has not
+                // been used for a while gets nothing until the app is opened again, which registers the token and refreshes last_seen_at.
+                ->where(function ($q) {
+                    $since = now()->subDays(max(1, (int) config('services.push.max_idle_days')));
+                    $q->where('d.last_seen_at', '>', $since)->orWhere('t.last_registered_at', '>', $since);
+                })->pluck('t.token', 't.user_device_id');
             $signedIn = app(LiveSessions::class)->liveDeviceIds(array_values(array_map('strval', $registered->keys()->all())));
             $tokens = $registered->only($signedIn)->map(fn ($t) => (string) $t)->values()->all();
 
@@ -98,7 +104,9 @@ final class SendPushNotification implements ShouldQueue
 
         // The provider has answered. From here the row is never reset to QUEUED (no duplicate push). The log and
         // disabled drivers deliver nothing: SKIPPED, never SENT.
-        $this->finish($deliveryId, $sent ? 'SENT' : 'SKIPPED', (string) config('services.push.driver'), $sent ? null : 'No push provider configured (log or disabled driver).');
+        $note = $sent ? null : (DB::table('device_tokens')->whereIn('token', $tokens)->exists()
+            ? 'No push provider configured (log or disabled driver).' : 'The provider rejected every token; they were removed.');
+        $this->finish($deliveryId, $sent ? 'SENT' : 'SKIPPED', (string) config('services.push.driver'), $note);
     }
 
     /** After the final failure: FAILED, with one more attempt counted, unless the provider may already have the push. */

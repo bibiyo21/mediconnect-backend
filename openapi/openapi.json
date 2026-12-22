@@ -21080,10 +21080,20 @@
         "/notifications/read-all": {
             "post": {
                 "operationId": "notifications.readAll",
-                "summary": "Mark every notification read. Repeating it changes nothing",
+                "summary": "Mark `up_to_id` and every older notification read. Newer ones stay unread. Repeating it changes nothing.\n422 when the id is not one of your notifications: read the list again",
                 "tags": [
                     "Notifications"
                 ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/MarkAllReadRequest"
+                            }
+                        }
+                    }
+                },
                 "responses": {
                     "200": {
                         "description": "",
@@ -21145,6 +21155,9 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
                     }
                 },
                 "security": [
@@ -35323,6 +35336,20 @@
                 ],
                 "title": "LoginRequest"
             },
+            "MarkAllReadRequest": {
+                "type": "object",
+                "properties": {
+                    "up_to_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The newest notification the person has seen (the first one in their list). It and every older one are marked read."
+                    }
+                },
+                "required": [
+                    "up_to_id"
+                ],
+                "title": "MarkAllReadRequest"
+            },
             "MarkPayoutPaidRequest": {
                 "type": "object",
                 "properties": {
@@ -35858,6 +35885,38 @@
                             "kept"
                         ]
                     },
+                    "on_hold": {
+                        "type": "object",
+                        "description": "Earned, but the hold after the visit has not passed. Not part of `withdrawable`.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "open_refunds": {
+                        "type": "object",
+                        "description": "Your share of payments whose refund is not settled yet. Not part of `withdrawable`; some or all may be returned to the patient.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
                     "minimum_amount": {
                         "type": "object",
                         "description": "The smallest payout.",
@@ -35923,6 +35982,8 @@
                 },
                 "required": [
                     "withdrawable",
+                    "on_hold",
+                    "open_refunds",
                     "minimum_amount",
                     "hold_days_after_completion",
                     "account"

@@ -192,7 +192,7 @@ it('binds the push gateway by config, and refuses unknown drivers and the log dr
 
     PushConfigGuard::assertSafe('local', 'log');
     PushConfigGuard::assertSafe('production', 'disabled');
-    expect(fn () => PushConfigGuard::assertSafe('production', 'log'))->toThrow(RuntimeException::class, 'refused in production')
+    expect(fn () => PushConfigGuard::assertSafe('production', 'log'))->toThrow(RuntimeException::class, 'refused elsewhere')
         ->and(fn () => PushConfigGuard::assertSafe('local', 'fcm'))->toThrow(RuntimeException::class, 'Unknown PUSH_DRIVER');
 });
 

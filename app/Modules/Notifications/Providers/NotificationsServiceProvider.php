@@ -5,6 +5,7 @@ namespace App\Modules\Notifications\Providers;
 use App\Modules\Notifications\Console\PurgeNotifications;
 use App\Modules\Notifications\Console\ReconcileRealtime;
 use App\Modules\Notifications\Console\TerminateRealtime;
+use App\Modules\Notifications\Contracts\ErasesNotifications;
 use App\Modules\Notifications\Contracts\PushGateway;
 use App\Modules\Notifications\Contracts\PushTokens;
 use App\Modules\Notifications\Contracts\SendsNotifications;
@@ -18,6 +19,7 @@ use App\Modules\Notifications\Push\PushConfigGuard;
 use App\Modules\Notifications\Realtime\RealtimeConfigGuard;
 use App\Modules\Notifications\Services\DeviceTokens;
 use App\Modules\Notifications\Services\MailConfigGuard;
+use App\Modules\Notifications\Services\NotificationErasure;
 use App\Modules\Notifications\Services\NotificationService;
 use App\Modules\Notifications\Services\OneTimeMessageSender;
 use App\Modules\Notifications\Services\RealtimeSessions;
@@ -42,6 +44,8 @@ final class NotificationsServiceProvider extends ServiceProvider
         $this->app->singleton(TerminatesRealtimeSessions::class, RealtimeSessions::class);
 
         $this->app->singleton(PushTokens::class, DeviceTokens::class);
+
+        $this->app->singleton(ErasesNotifications::class, NotificationErasure::class);
 
         // Push (plan Q11): only the log and fake (LOCAL) and disabled drivers exist until the owner provides Firebase credentials.
         $this->app->singleton(PushGateway::class, fn () => match ($driver = (string) config('services.push.driver')) {

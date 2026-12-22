@@ -48,6 +48,7 @@ final class LiveSessionChecker implements LiveSessions
         $now = now();
 
         return array_values(array_map('strval', DB::table('user_devices as d')
+            ->join('users as u', 'u.id', '=', 'd.user_id')->where('u.status', UserStatus::Active->value)
             ->whereIn('d.id', $deviceIds)->whereNull('d.revoked_at')
             ->where(fn ($q) => $q
                 ->whereExists(fn ($t) => $t->from('personal_access_tokens as t')->whereColumn('t.user_device_id', 'd.id')

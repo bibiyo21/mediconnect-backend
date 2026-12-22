@@ -18,7 +18,8 @@ final class NotificationResource extends JsonResource
         /** @var array<string, string> $data */
         $data = json_decode((string) $this->resource->data, true) ?: [];
 
-        $identifiers = array_diff_key($data, array_flip(['title', 'body', 'push_title', 'push_body']));
+        // An allow list: whatever else a sender stores (texts, names) never goes out as an "identifier".
+        $identifiers = array_filter($data, fn (string $key): bool => str_ends_with($key, '_id'), ARRAY_FILTER_USE_KEY);
 
         return [
             'id' => (string) $this->resource->id,

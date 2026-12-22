@@ -68,3 +68,63 @@ it('is for doctors only', function (string $who) {
         mine($path, $headers)->assertStatus($who === 'nobody' ? 401 : 403);
     }
 })->with(['patient', 'finance', 'nobody']);
+
+it('shows money still on hold and money waiting on a refund apart from what is owed', function () {
+    earn($this->doctor, 100000);
+    earn($this->doctor, 30000, completedAt: CarbonImmutable::now()->subHour());
+    open_refund(earn($this->doctor, 20000)['payment']);
+
+    mine('earnings', $this->doctorHeaders)->assertOk()
+        ->assertJsonPath('data.withdrawable.amount', 100000)
+        ->assertJsonPath('data.on_hold', ['amount' => 30000, 'currency' => 'PHP'])
+        ->assertJsonPath('data.open_refunds', ['amount' => 20000, 'currency' => 'PHP']);
+});
+
+it("never counts another doctor's money", function () {
+    earn($this->doctor, 100000);
+    earn($this->doctor, 30000, completedAt: CarbonImmutable::now()->subHour());
+    open_refund(earn($this->doctor, 20000)['payment']);
+    [, $otherHeaders] = payout_doctor('Dr. Ben Cruz');
+
+    mine('earnings', $otherHeaders)->assertOk()->assertJsonPath('data.withdrawable.amount', 0)
+        ->assertJsonPath('data.on_hold.amount', 0)->assertJsonPath('data.open_refunds.amount', 0);
+});
+
+it('takes reserved and paid money off what is owed', function () {
+    set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+    verify_account($this->checkerHeaders, $this->doctor->id)->assertOk();
+    earn($this->doctor, 100000);
+    fresh_session();
+    $id = po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 60000])->assertCreated()->json('data.id');
+    mine('earnings', $this->doctorHeaders)->assertOk()->assertJsonPath('data.withdrawable.amount', 40000);
+
+    fresh_session();
+    po('POST', "admin/payouts/{$id}/approve", $this->checkerHeaders, ['reason' => 'checked', 'expected_status' => 'DRAFT'])->assertOk();
+    fresh_session();
+    po('POST', "admin/payouts/{$id}/mark-paid", $this->makerHeaders, ['reason' => 'sent', 'expected_status' => 'APPROVED', 'bank_reference' => 'BANK-1'])->assertOk();
+    mine('earnings', $this->doctorHeaders)->assertOk()->assertJsonPath('data.withdrawable.amount', 40000)->assertJsonPath('data.on_hold.amount', 0);
+});
+
+it('keeps finance notes out of an approved and a cancelled payout', function () {
+    set_account($this->makerHeaders, $this->doctor->id)->assertOk();
+    verify_account($this->checkerHeaders, $this->doctor->id)->assertOk();
+    earn($this->doctor, 100000);
+    $make = function () {
+        fresh_session();
+
+        return po('POST', 'admin/payouts', $this->makerHeaders, ['doctor_profile_id' => $this->doctor->id, 'amount' => 50000])->assertCreated()->json('data.id');
+    };
+    $approved = $make();
+    fresh_session();
+    po('POST', "admin/payouts/{$approved}/approve", $this->checkerHeaders, ['reason' => 'Internal approval note', 'expected_status' => 'DRAFT'])->assertOk();
+    $cancelled = $make();
+    fresh_session();
+    po('POST', "admin/payouts/{$cancelled}/cancel", $this->checkerHeaders, ['reason' => 'Internal cancel note', 'expected_status' => 'DRAFT'])->assertOk();
+
+    $response = mine('payouts', $this->doctorHeaders)->assertOk()->assertJsonPath('meta.total', 2);
+
+    foreach ($response->json('data') as $payout) {
+        expect($payout['approved_by'])->toBeNull()->and($payout['approval_note'])->toBeNull()->and($payout['cancel_reason'])->toBeNull();
+    }
+    expect($response->getContent())->not->toContain('Internal');
+});

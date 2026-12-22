@@ -2,6 +2,7 @@
 
 namespace App\Modules\WalkIns\Providers;
 
+use App\Modules\Hmo\Contracts\WalkInCoverageHints;
 use App\Modules\Presence\Events\PresenceChanged;
 use App\Modules\WalkIns\Console\ClosePastDaysCommand;
 use App\Modules\WalkIns\Contracts\BreakOverrunNotices;
@@ -12,6 +13,7 @@ use App\Modules\WalkIns\Contracts\WalkInConsultationEntries;
 use App\Modules\WalkIns\Estimation\EstimationConfig;
 use App\Modules\WalkIns\Estimation\EstimatorSettings;
 use App\Modules\WalkIns\Listeners\FanOutOnPresenceChange;
+use App\Modules\WalkIns\Realtime\CoverageHints;
 use App\Modules\WalkIns\Services\BreakOverrunNotice;
 use App\Modules\WalkIns\Services\CalledEntryCheck;
 use App\Modules\WalkIns\Services\CheckOutQueues as CheckOutQueuesService;
@@ -37,6 +39,7 @@ final class WalkInsServiceProvider extends ServiceProvider
         $this->app->bind(QueueActivity::class, QueueActivityLog::class);
         $this->app->bind(CalledEntries::class, CalledEntryCheck::class);
         $this->app->bind(BreakOverrunNotices::class, BreakOverrunNotice::class);
+        $this->app->bind(WalkInCoverageHints::class, CoverageHints::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([ClosePastDaysCommand::class]);

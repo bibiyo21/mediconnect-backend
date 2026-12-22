@@ -3,12 +3,14 @@
 namespace App\Modules\Notifications\Http\Controllers;
 
 use App\Modules\Notifications\Http\Requests\ListNotificationsRequest;
+use App\Modules\Notifications\Http\Requests\MarkAllReadRequest;
 use App\Modules\Notifications\Http\Resources\NotificationResource;
 use App\Modules\Notifications\Services\NotificationInbox;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 /** The signed-in user's own in-app notifications. Another user's id answers 404, as a missing one does. */
 final class NotificationsController
@@ -41,12 +43,15 @@ final class NotificationsController
     }
 
     /**
-     * Mark every notification read. Repeating it changes nothing.
+     * Mark `up_to_id` and every older notification read. Newer ones stay unread. Repeating it changes nothing.
+     * 422 when the id is not one of your notifications: read the list again.
      */
-    public function readAll(Request $request): JsonResponse
+    public function readAll(MarkAllReadRequest $request): JsonResponse
     {
         $userId = (string) $request->user()?->getAuthIdentifier();
-        $this->inbox->markAllRead($userId);
+        if (! $this->inbox->markReadUpTo($userId, (string) $request->validated('up_to_id'))) {
+            throw ValidationException::withMessages(['up_to_id' => 'That notification is not in your list.']);
+        }
 
         return ApiResponse::success(['unread_count' => $this->inbox->unreadCount($userId)]);
     }

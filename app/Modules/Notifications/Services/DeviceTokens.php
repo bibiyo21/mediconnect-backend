@@ -34,7 +34,7 @@ final class DeviceTokens implements PushTokens
             );
 
             return true;
-        });
+        }, 3); // two phones swapping tokens at once can deadlock: the loser runs again
     }
 
     public function forgetDevices(array $userDeviceIds): void

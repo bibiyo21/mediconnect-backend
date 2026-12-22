@@ -93,7 +93,7 @@ function payout_device(User $user, string $token): void
 {
     $device = new UserDevice(['platform' => 'ANDROID']);
     $device->user()->associate($user)->save();
-    DB::table('device_tokens')->insert(['id' => (string) Str::uuid7(), 'user_device_id' => $device->id, 'provider' => 'FCM', 'token' => $token, 'created_at' => now(), 'updated_at' => now()]);
+    DB::table('device_tokens')->insert(['id' => (string) Str::uuid7(), 'user_device_id' => $device->id, 'provider' => 'FCM', 'token' => $token, 'last_registered_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
     sign_in_device($device->id);
 }
 

@@ -2,8 +2,10 @@
 
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\WalkIns\Events\WalkInEntryUpdated;
 use Database\Seeders\SpecialtySeeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 
 /*
@@ -289,4 +291,22 @@ it('tells the patient when a walk-in card is rejected, shows the answer, and kee
 
     expect(DB::table('notifications')->where('type', 'appointments.needs_attention')->count())->toBe(1);
     hmo_call('GET', "walk-ins/{$entry}", $this->headers)->assertOk()->assertJsonPath('data.coverage.status', 'REJECTED')->assertJsonPath('data.coverage.hmo_name', 'Bituin Health Plans');
+});
+
+it('tells the watching screen about a confirmed walk-in coverage answer (7M-4 m-1)', function () {
+    doctor_in($this->w);
+    $hmo = hmo_org();
+    $card = hmo_membership($this->profile, $hmo);
+    $by = account(Role::Admin)->id;
+    DB::table('hmo_doctor_acceptance')->insert(['id' => (string) Str::uuid7(), 'doctor_profile_id' => $this->w['doctor']->id, 'hmo_id' => $hmo, 'clinic_location_id' => $this->w['location'],
+        'consultation_type' => 'IN_PERSON', 'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'verified_by' => $by, 'verified_at' => now(), 'created_by' => $by]);
+    DB::table('hmo_clinic_accreditations')->insert(['id' => (string) Str::uuid7(), 'clinic_location_id' => $this->w['location'], 'hmo_id' => $hmo,
+        'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'created_by' => $by]);
+    $entry = register_walkin($this->headers, patient_body($this->svc, $this->profile, ['payer_type' => 'HMO', 'hmo_membership_id' => $card]))->assertCreated()->json('data.id');
+    $check = DB::table('hmo_coverage_checks')->value('id');
+    Event::fake([WalkInEntryUpdated::class]);
+
+    hmo_call('PATCH', "hmos/coverage-checks/{$check}", session_for(account(Role::Admin)), ['status' => 'VERIFIED', 'loa_reference' => 'LOA-SYN-1'])->assertOk();
+
+    Event::assertDispatched(WalkInEntryUpdated::class, fn (WalkInEntryUpdated $e) => $e->entryId === $entry && $e->userId === $this->user->id);
 });

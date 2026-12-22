@@ -21,7 +21,9 @@ final class ListNotificationsRequest extends FormRequest
         $readable = function (string $attribute, mixed $value, Closure $fail): void {
             $parts = is_string($value) ? Cursor::fromEncoded($value)?->toArray() : null;
             $at = $parts['created_at'] ?? null;
-            if (! Str::isUuid($parts['id'] ?? null) || ! is_string($at) || preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d([+-]\d\d(:?\d\d)?)?$/', $at) !== 1) {
+            if (! Str::isUuid($parts['id'] ?? null) || ! is_string($at) || preg_match('/^(\d{4})-(\d\d)-(\d\d) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d([+-](0\d|1[0-4])(:?[0-5]\d)?)?$/', $at, $m) !== 1
+                // The digits alone would let 2026-99-99 reach PostgreSQL, which answers with a 500.
+                || ! checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
                 $fail('The cursor is not valid.');
             }
         };

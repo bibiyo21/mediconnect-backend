@@ -125,11 +125,46 @@ it('removes a token the provider reports dead', function () {
     register_push($this->headers, 'dead-token-aaaa')->assertOk();
 
     expect(push_to($this->patient)->sent)->toBe([])->and(stored_tokens())->toBe([]);
+    expect(DB::table('notification_deliveries')->where('channel', 'PUSH')->value('error'))->toContain('rejected every token');
 });
 
-it('refuses the local push drivers in production', function (string $driver) {
-    expect(fn () => PushConfigGuard::assertSafe('production', $driver))->toThrow(RuntimeException::class);
-})->with(['log', 'fake']);
+it('refuses the local push drivers everywhere but local and testing', function (string $environment) {
+    foreach (['log', 'fake'] as $driver) {
+        expect(fn () => PushConfigGuard::assertSafe($environment, $driver))->toThrow(RuntimeException::class);
+    }
+    PushConfigGuard::assertSafe($environment, 'disabled');
+})->with(['production', 'PRODUCTION', 'prod', 'staging']);
+
+it('sends nothing to the phone of a suspended account whose sessions were not ended', function () {
+    register_push($this->headers)->assertOk();
+    DB::table('users')->where('id', $this->patient->id)->update(['status' => 'SUSPENDED']);
+
+    expect(push_to($this->patient)->sent)->toBe([]);
+    expect(DB::table('notification_deliveries')->where('channel', 'PUSH')->value('status'))->toBe('SKIPPED');
+});
+
+it('sends nothing to a phone that has not been used for a week, until it registers again', function () {
+    register_push($this->headers)->assertOk();
+    DB::table('user_devices')->update(['last_seen_at' => now()->subDays(8)]);
+    DB::table('device_tokens')->update(['last_registered_at' => now()->subDays(8)]);
+
+    expect(push_to($this->patient)->sent)->toBe([])->and(stored_tokens())->toHaveCount(1);
+
+    register_push($this->headers)->assertOk();
+    expect(push_to($this->patient)->sent)->toHaveCount(1);
+});
+
+it('purges the token of a phone that is no longer signed in, and keeps a live one', function () {
+    register_push($this->headers)->assertOk();
+    $this->artisan('notifications:purge')->assertSuccessful();
+    expect(stored_tokens())->toHaveCount(1);
+
+    DB::table('personal_access_tokens')->update(['expires_at' => now()->subMinute()]);
+    DB::table('auth_refresh_tokens')->update(['expires_at' => now()->subMinute()]);
+    $this->artisan('notifications:purge')->assertSuccessful();
+
+    expect(stored_tokens())->toBe([]);
+});
 
 it('limits how often a token is registered', function () {
     foreach (range(1, 20) as $_) {

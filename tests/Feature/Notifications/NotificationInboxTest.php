@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Notifications\Contracts\SendsNotifications;
+use App\Modules\Users\Contracts\Accounts;
 use App\Modules\Users\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -57,6 +58,7 @@ it('refuses a made-up cursor', function (string $cursor) {
     'junk' => 'abc',
     'no id' => base64_encode('{"created_at":"2026-01-01 00:00:00+00"}'),
     'bad id' => base64_encode('{"created_at":"2026-01-01 00:00:00+00","id":"x","_pointsToNextItems":true}'),
+    'impossible date' => base64_encode('{"created_at":"2026-99-99 99:99:99+00","id":"019a0000-0000-7000-8000-000000000000","_pointsToNextItems":true}'),
 ]);
 
 it('marks one read once, filters unread, and marks all read', function () {
@@ -73,8 +75,8 @@ it('marks one read once, filters unread, and marks all read', function () {
 
     expect(array_column($this->getJson('/api/v1/notifications?filter[unread]=true', $this->headers)->assertOk()->json('data'), 'id'))->toBe([$second]);
 
-    $this->postJson('/api/v1/notifications/read-all', [], $this->headers)->assertOk()->assertJsonPath('data.unread_count', 0);
-    $this->postJson('/api/v1/notifications/read-all', [], $this->headers)->assertOk()->assertJsonPath('data.unread_count', 0);
+    $this->postJson('/api/v1/notifications/read-all', ['up_to_id' => $second], $this->headers)->assertOk()->assertJsonPath('data.unread_count', 0);
+    $this->postJson('/api/v1/notifications/read-all', ['up_to_id' => $second], $this->headers)->assertOk()->assertJsonPath('data.unread_count', 0);
 });
 
 it("cannot read or mark another user's notification", function () {
@@ -82,7 +84,7 @@ it("cannot read or mark another user's notification", function () {
     $theirs = inbox_notice($other);
 
     $this->postJson("/api/v1/notifications/{$theirs}/read", [], $this->headers)->assertNotFound();
-    $this->postJson('/api/v1/notifications/read-all', [], $this->headers)->assertOk();
+    $this->postJson('/api/v1/notifications/read-all', ['up_to_id' => $theirs], $this->headers)->assertStatus(422);
 
     expect(DB::table('notifications')->where('id', $theirs)->value('read_at'))->toBeNull();
 });
@@ -112,4 +114,46 @@ it('deletes notifications and their deliveries after the retention period, and n
 
     expect(DB::table('notifications')->pluck('id')->all())->toBe([$kept])
         ->and(DB::table('notification_deliveries')->where('notification_id', $old)->count())->toBe(0);
+});
+
+it('leaves a notice that arrived after the one the person saw unread', function () {
+    $older = inbox_notice($this->patient);
+    $this->travel(1)->minutes();
+    $seen = inbox_notice($this->patient);
+    $this->travel(1)->minutes();
+    $later = inbox_notice($this->patient);
+
+    $this->postJson('/api/v1/notifications/read-all', ['up_to_id' => $seen], $this->headers)->assertOk()->assertJsonPath('data.unread_count', 1);
+
+    expect(DB::table('notifications')->whereNull('read_at')->pluck('id')->all())->toBe([$later])
+        ->and(DB::table('notifications')->where('id', $older)->value('read_at'))->not->toBeNull();
+    $this->postJson('/api/v1/notifications/read-all', [], $this->headers)->assertStatus(422);
+});
+
+it('returns only id keys as data, whatever else a sender stored', function () {
+    inbox_notice($this->patient, ['entry_id' => 'e-1', 'note' => 'some text']);
+
+    expect($this->getJson('/api/v1/notifications', $this->headers)->assertOk()->json('data.0.data'))->toBe(['entry_id' => 'e-1']);
+});
+
+it("erases the account's own notices and switches when it is anonymised", function () {
+    inbox_notice($this->patient);
+    $other = patient_account();
+    $kept = inbox_notice($other);
+    DB::table('notification_preferences')->insert(['user_id' => $this->patient->id, 'event_type' => 'walkins.cancelled', 'channel' => 'PUSH', 'enabled' => false, 'created_at' => now(), 'updated_at' => now()]);
+
+    app(Accounts::class)->anonymize($this->patient);
+
+    expect(DB::table('notifications')->pluck('id')->all())->toBe([$kept])
+        ->and(DB::table('notification_preferences')->where('user_id', $this->patient->id)->count())->toBe(0);
+});
+
+it('keeps notices for at least 30 days, whatever the setting', function () {
+    config(['notifications.retention_days' => 1]);
+    $recent = inbox_notice($this->patient);
+    DB::table('notifications')->where('id', $recent)->update(['created_at' => now()->subDays(29)]);
+
+    $this->artisan('notifications:purge')->assertSuccessful();
+
+    expect(DB::table('notifications')->pluck('id')->all())->toBe([$recent]);
 });

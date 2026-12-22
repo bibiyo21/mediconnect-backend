@@ -14,8 +14,8 @@ final class PushConfigGuard
         if (! in_array($driver, self::DRIVERS, true)) {
             throw new RuntimeException("Unknown PUSH_DRIVER [{$driver}]; use one of: ".implode(', ', self::DRIVERS).'.');
         }
-        if ($environment === 'production' && $driver !== 'disabled') {
-            throw new RuntimeException("PUSH_DRIVER={$driver} is for LOCAL use and is refused in production; use \"disabled\" until real push delivery exists.");
+        if (! in_array($environment, ['local', 'testing'], true) && $driver !== 'disabled') {
+            throw new RuntimeException("PUSH_DRIVER={$driver} is for LOCAL and testing use only and is refused elsewhere; use \"disabled\" until real push delivery exists.");
         }
     }
 }
