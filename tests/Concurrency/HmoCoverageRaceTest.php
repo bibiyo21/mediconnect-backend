@@ -6,18 +6,11 @@ use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Hmo\Services\CoverageDecisions;
 use App\Modules\Hmo\Services\HmoMemberships;
-use App\Modules\Patients\Models\PatientProfile;
-use App\Modules\Rbac\Enums\Role;
-use App\Modules\Scheduling\Services\AvailabilityProjector;
 use App\Modules\Scheduling\Services\SlotHolds;
 use App\Modules\Users\Models\User;
-use Carbon\CarbonImmutable;
 use Database\Seeders\RbacSeeder;
-use Database\Seeders\SchedulingPolicySeeder;
-use Database\Seeders\SpecialtySeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Str;
 
 /* 7B-1: consents, caps and card edits arriving together on real parallel sessions. */
 
@@ -99,39 +92,4 @@ function rejected_hmo_booking(): array
     DB::table('hmo_coverage_checks')->update(['status' => 'REJECTED', 'checked_by' => $by, 'checked_at' => now()]);
 
     return [$patient, $check];
-}
-
-/**
- * A doctor who accepts an accredited HMO, a patient with a card, and next Monday's open times.
- *
- * @return array{0: User, 1: string, 2: string, 3: list<string>, 4: string} patient, profile, card, slot ids, an administrator
- */
-function hmo_race_world(): array
-{
-    test()->seed(SchedulingPolicySeeder::class);
-    test()->seed(SpecialtySeeder::class);
-    $location = directory_clinic();
-    $doctor = directory_doctor('ACTIVE', 'Dr. Ana Santos', $location);
-    $service = DB::table('doctor_services')->where('doctor_profile_id', $doctor->id)->where('consultation_type', 'IN_PERSON')->value('id');
-    DB::table('doctor_services')->where('id', $service)->update(['fee_amount' => 65000]);
-    $mode = (string) Str::uuid7();
-    DB::table('doctor_service_modes')->insert(['id' => $mode, 'doctor_profile_id' => $doctor->id, 'clinic_location_id' => $location->id, 'doctor_service_id' => $service, 'consultation_type' => 'IN_PERSON', 'service_mode' => 'APPOINTMENT', 'effective_from' => '2026-01-01']);
-    $schedule = (string) Str::uuid7();
-    DB::table('doctor_schedules')->insert(['id' => $schedule, 'doctor_profile_id' => $doctor->id, 'name' => 'Mondays', 'effective_from' => '2026-01-01', 'status' => 'ACTIVE', 'created_by' => $doctor->user_id]);
-    DB::table('doctor_schedule_shifts')->insert(['id' => (string) Str::uuid7(), 'doctor_schedule_id' => $schedule, 'day_of_week' => 1, 'clinic_location_id' => $location->id, 'doctor_service_mode_id' => $mode, 'starts_at_local' => '09:00', 'ends_at_local' => '12:00', 'timezone' => 'Asia/Manila', 'slot_duration_minutes' => 20, 'buffer_minutes' => 5]);
-    $monday = CarbonImmutable::now('Asia/Manila')->addDays(2)->next(CarbonImmutable::MONDAY)->toDateString();
-    app(AvailabilityProjector::class)->refresh($doctor->id);
-    $slots = DB::table('doctor_availability_slots')->where('local_date', $monday)->orderBy('starts_at')->pluck('id')->all();
-
-    $patient = patient_account();
-    $profile = (string) PatientProfile::query()->where('user_id', $patient->id)->value('id');
-    $hmo = hmo_org();
-    $card = hmo_membership($profile, $hmo);
-    $by = account(Role::Admin)->id;
-    DB::table('hmo_doctor_acceptance')->insert(['id' => (string) Str::uuid7(), 'doctor_profile_id' => $doctor->id, 'hmo_id' => $hmo, 'clinic_location_id' => $location->id,
-        'consultation_type' => 'IN_PERSON', 'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'verified_by' => $by, 'verified_at' => now(), 'created_by' => $by]);
-    DB::table('hmo_clinic_accreditations')->insert(['id' => (string) Str::uuid7(), 'clinic_location_id' => $location->id, 'hmo_id' => $hmo,
-        'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'created_by' => $by]);
-
-    return [$patient, $profile, $card, $slots, $by];
 }

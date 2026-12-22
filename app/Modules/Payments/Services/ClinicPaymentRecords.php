@@ -1,0 +1,205 @@
+<?php
+
+namespace App\Modules\Payments\Services;
+
+use App\Modules\Appointments\Contracts\ClinicPayments;
+use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Appointments\DTOs\ClinicVisit;
+use App\Modules\Appointments\DTOs\PayableAppointment;
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Clinics\Contracts\ClinicAccess;
+use App\Modules\Payments\Exceptions\ClinicPaymentRefused;
+use App\Modules\Payments\Exceptions\PaymentBusy;
+use App\Modules\Users\Models\User;
+use App\Shared\Database\LockTimeoutTransaction;
+use App\Shared\Enums\ErrorCode;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Money the patient paid at the clinic for an HMO visit the HMO did not cover (7C, HAG-93). The clinic states it; the platform only charges
+ * its commission on what was collected, at the rate in force when the visit was completed. Nothing is collected from anyone here.
+ * Lock order: holds, appointment, clinic payment. Recording and voiding both take the appointment lock, so they never cross.
+ */
+final class ClinicPaymentRecords implements ClinicPayments
+{
+    public const PERMISSION = 'payments.record_clinic';
+
+    public function __construct(
+        private readonly PayableAppointments $appointments,
+        private readonly ClinicAccess $clinics,
+        private readonly CommissionRules $commissions,
+        private readonly ClinicCommissionLedger $ledger,
+        private readonly PaymentNotices $notices,
+        private readonly RecordsAudit $audit,
+    ) {}
+
+    public function recorded(string $appointmentId): ?array
+    {
+        $row = $this->live($appointmentId);
+
+        return $row === null ? null : ['amount_collected' => (int) $row->amount_collected, 'currency' => (string) $row->currency,
+            'recorded_at' => CarbonImmutable::parse($row->recorded_at)->utc()->toIso8601ZuluString()];
+    }
+
+    public function mayRecord(User $user, string $appointmentId): bool
+    {
+        $visit = $this->appointments->clinicVisit($appointmentId);
+        $appointment = $this->appointments->find($appointmentId);
+        if ($visit === null || $appointment === null || $visit->locationId === null || ! $this->clinics->memberAllowsAtLocation($user, self::PERMISSION, $visit->locationId)) {
+            return false;
+        }
+
+        return $this->refusal($user, $appointment, $visit) === null;
+    }
+
+    /** @return \stdClass the record, with `shows_commission` for this caller */
+    public function record(User $user, string $appointmentId, int $collected, ?string $shortfall): \stdClass
+    {
+        // Judged before any lock, so a stranger can neither wait on nor hold the appointment.
+        $this->authorize($user, $appointmentId);
+
+        try {
+            $id = $this->locked(function () use ($user, $appointmentId, $collected, $shortfall) {
+                $appointment = $this->appointments->lock($appointmentId) ?? abort(404, 'Appointment not found.');
+                $visit = $this->authorize($user, $appointmentId);
+                if (($refusal = $this->refusal($user, $appointment, $visit)) !== null) {
+                    throw $refusal;
+                }
+                $this->assertAmount($collected, $appointment->feeAmount, $shortfall);
+                // Every check above held, so these are set.
+                $completedAt = $visit->completedAt ?? abort(409);
+                $clinicId = (string) $visit->clinicId;
+                $rule = $this->commissions->resolve($appointment, $appointment->currency, $completedAt);
+                $commission = CommissionRules::commissionOn($collected, $rule);
+                $id = (string) Str::uuid7();
+                DB::table('clinic_payments')->insert([
+                    'id' => $id, 'appointment_id' => $appointmentId, 'clinic_id' => $clinicId, 'clinic_location_id' => $visit->locationId,
+                    'doctor_profile_id' => $appointment->doctorProfileId, 'amount_due' => $appointment->feeAmount, 'amount_collected' => $collected,
+                    'currency' => $appointment->currency, 'shortfall_reason' => $shortfall, 'platform_commission_id' => $rule?->id,
+                    'scope_type' => $rule?->scope_type, 'rate_basis_points' => $rule?->rate_basis_points, 'fixed_amount' => $rule?->fixed_amount,
+                    'commission_amount' => $commission, 'visit_completed_at' => $completedAt, 'recorded_by' => $user->id, 'recorded_at' => now(),
+                ]);
+                $this->ledger->charge($id, $clinicId, $commission, $appointment->currency);
+                $this->audit->record('clinic_payments.recorded', 'clinic_payment', $id, [
+                    'appointment_id' => $appointmentId, 'amount_due' => $appointment->feeAmount, 'amount_collected' => $collected,
+                    'commission_amount' => $commission, 'shortfall_reason' => $shortfall,
+                ], clinicId: $clinicId);
+                $this->notices->visitUpdated($appointmentId);
+
+                return $id;
+            });
+        } catch (UniqueConstraintViolationException) {
+            throw $this->alreadyRecorded();
+        }
+
+        return $this->view($user, $id);
+    }
+
+    /** Finance takes a wrong record back: the whole commission is reversed and the clinic may record the visit again. */
+    public function void(User $staff, string $id, string $reason): \stdClass
+    {
+        $seen = DB::table('clinic_payments')->where('id', $id)->first(['appointment_id']) ?? abort(404, 'Clinic payment not found.');
+
+        $this->locked(function () use ($staff, $id, $reason, $seen) {
+            $this->appointments->lock($seen->appointment_id);
+            $row = DB::table('clinic_payments')->where('id', $id)->lockForUpdate()->first() ?? abort(404, 'Clinic payment not found.');
+            if ($row->recorded_by === $staff->id || in_array($row->clinic_id, $this->clinics->memberClinicIds($staff), true)
+                || $this->appointments->isProvider($staff, $row->appointment_id) || in_array($staff->id, $this->appointments->patientUserIds($row->appointment_id), true)) {
+                throw new ClinicPaymentRefused('conflict_of_interest', 'Someone else must void this record: you are part of the visit, the clinic or the money.', ErrorCode::Forbidden);
+            }
+            if ($row->voided_at !== null) {
+                throw new ClinicPaymentRefused('already_voided', 'This record was already voided.');
+            }
+            DB::table('clinic_payments')->where('id', $id)->update(['voided_at' => now(), 'voided_by' => $staff->id, 'void_reason' => $reason]);
+            $this->ledger->reverse($id, $row->clinic_id);
+            $this->audit->record('clinic_payments.voided', 'clinic_payment', $id, [
+                'appointment_id' => $row->appointment_id, 'amount_collected' => (int) $row->amount_collected,
+                'commission_amount' => (int) $row->commission_amount, 'void_reason' => $reason,
+            ], clinicId: $row->clinic_id);
+            $this->notices->visitUpdated($row->appointment_id);
+        });
+
+        return $this->view($staff, $id);
+    }
+
+    /** 404 without any standing at the appointment, 403 with standing but without the permission at its location. No global role passes. */
+    private function authorize(User $user, string $appointmentId): ClinicVisit
+    {
+        $visit = $this->appointments->clinicVisit($appointmentId);
+        if ($visit !== null && $visit->locationId !== null && $this->clinics->memberAllowsAtLocation($user, self::PERMISSION, $visit->locationId)) {
+            return $visit;
+        }
+        $known = $this->appointments->knows($user, $appointmentId);
+        abort($known ? 403 : 404, $known ? 'You are not allowed to do this.' : 'Appointment not found.');
+    }
+
+    private function refusal(User $user, PayableAppointment $appointment, ClinicVisit $visit): ?ClinicPaymentRefused
+    {
+        return match (true) {
+            in_array($user->id, $this->appointments->patientUserIds($appointment->id), true) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record your own payment.', ErrorCode::Forbidden),
+            ! $visit->selfPayAtClinic => new ClinicPaymentRefused('not_self_pay_at_clinic', 'This visit is not an HMO visit the patient pays for at the clinic.'),
+            ! $visit->selfPayConsented => new ClinicPaymentRefused('consent_missing', 'The patient has not agreed in the app to pay for this visit.'),
+            $visit->completedAt === null => new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording the payment.'),
+            $appointment->feeAmount <= 0 => new ClinicPaymentRefused('nothing_to_pay', 'This visit has no fee.'),
+            $this->live($appointment->id) !== null => $this->alreadyRecorded(),
+            default => null,
+        };
+    }
+
+    private function alreadyRecorded(): ClinicPaymentRefused
+    {
+        return new ClinicPaymentRefused('already_recorded', 'A payment is already recorded for this visit.');
+    }
+
+    private function assertAmount(int $collected, int $due, ?string $shortfall): void
+    {
+        $error = match (true) {
+            $collected > $due => ['amount_collected' => ['The patient agreed to pay the fee shown; record no more than that.']],
+            $collected < $due && $shortfall === null => ['shortfall_reason' => ['Say why less than the fee was collected.']],
+            $collected === $due && $shortfall !== null => ['shortfall_reason' => ['The whole fee was collected: give no reason.']],
+            $shortfall !== null && ($shortfall === 'NOT_COLLECTED') !== ($collected === 0) => ['shortfall_reason' => ['Use NOT_COLLECTED when, and only when, nothing was collected.']],
+            default => null,
+        };
+        if ($error !== null) {
+            throw ValidationException::withMessages($error);
+        }
+    }
+
+    private function live(string $appointmentId): ?\stdClass
+    {
+        return DB::table('clinic_payments')->where('appointment_id', $appointmentId)->whereNull('voided_at')->first();
+    }
+
+    private function view(User $user, string $id): \stdClass
+    {
+        $row = DB::table('clinic_payments')->where('id', $id)->first() ?? abort(404, 'Clinic payment not found.');
+        // Clinic staff record money but do not see what the platform charges (payments.view, at this location or global).
+        $row->shows_commission = $user->can('payments.view') && $this->clinics->allowsAtLocation($user, 'payments.view', $row->clinic_location_id)
+            || $this->clinics->memberAllowsAtLocation($user, 'payments.view', $row->clinic_location_id);
+
+        return $row;
+    }
+
+    /**
+     * @template T
+     *
+     * @param  \Closure(): T  $work
+     * @return T
+     */
+    private function locked(\Closure $work): mixed
+    {
+        try {
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), $work);
+        } catch (QueryException $e) {
+            if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
+                throw new PaymentBusy;
+            }
+            throw $e;
+        }
+    }
+}

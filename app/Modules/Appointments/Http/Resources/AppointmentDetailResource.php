@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -66,6 +66,13 @@ final class AppointmentDetailResource extends AppointmentResource
              * @var array{id: string, status: 'NOT_CHECKED'|'PENDING'|'VERIFIED'|'REJECTED'|'EXPIRED'|'UNAVAILABLE', loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null
              */
             'coverage' => $this->resource['coverage'],
+            /**
+             * HMO only: what the clinic recorded that the patient paid at the desk (`amount_collected` in minor units), or null. Not an
+             * official receipt. A voided record is not shown.
+             *
+             * @var array{amount_collected: int, currency: string, recorded_at: string}|null
+             */
+            'clinic_payment' => $this->resource['clinic_payment'],
             /** The service mode this booking is for; a move must offer a time of the same mode. */
             'doctor_service_mode_id' => (string) $this->resource['appointment']->getAttribute('doctor_service_mode_id'),
         ];

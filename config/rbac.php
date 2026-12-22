@@ -79,6 +79,7 @@ return [
         'payments.refund',
         'refunds.approve',
         'payments.reconcile',
+        'payments.record_clinic',
         'payouts.view',
         'payouts.process',
         'payments.commission.manage',
@@ -272,6 +273,7 @@ return [
             'hmos.manage_accreditation' => 'AC',
             'hmos.verify_coverage' => 'AC',
             'payments.view' => 'AC',
+            'payments.record_clinic' => 'AC',
             'payouts.view' => 'AC',
             'reports.view' => 'AC',
             'walkins.manage_displays' => 'AC',
@@ -294,6 +296,7 @@ return [
             'hmos.view' => 'G',
             'hmos.submit' => 'AC',
             'hmos.verify_coverage' => 'AC',
+            'payments.record_clinic' => 'AC',
         ],
         'FINANCE_OFFICER' => [
             'users.view' => 'G',

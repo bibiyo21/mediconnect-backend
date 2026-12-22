@@ -3,6 +3,7 @@
 namespace App\Modules\Appointments\Services;
 
 use App\Modules\Appointments\Contracts\AppointmentPaymentOffer;
+use App\Modules\Appointments\Contracts\ClinicPayments;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Models\Appointment;
@@ -34,6 +35,7 @@ final class AppointmentReader
         private readonly ClinicAccess $clinics,
         private readonly AppointmentActions $cancellations,
         private readonly CoverageChecks $coverage,
+        private readonly ClinicPayments $clinicPayments,
     ) {}
 
     /**
@@ -147,6 +149,7 @@ final class AppointmentReader
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
             'allowed_actions' => $actions,
             'coverage' => $this->coverage->summary($appointment->id),
+            'clinic_payment' => $this->clinicPayments->recorded($appointment->id),
         ];
     }
 
@@ -209,6 +212,10 @@ final class AppointmentReader
         if (($completer === CancellationParty::Clinic || ($completer === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))
             && in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true) && CarbonImmutable::now()->gte($appointment->starts_at)) {
             $actions[] = 'complete';
+        }
+
+        if ($this->clinicPayments->mayRecord($user, $appointment->id)) {
+            $actions[] = 'record_clinic_payment';
         }
 
         return $actions;

@@ -55,6 +55,8 @@ final class DocumentsErrorEnvelope
         // Starting a payment (6.2).
         'not_awaiting_payment', 'hold_expired', 'payment_in_progress',
         // HMO coverage and cards (7B-1).
+        // Paid at the clinic (7C).
+        'not_self_pay_at_clinic', 'consent_missing', 'visit_not_completed', 'nothing_to_pay', 'already_recorded', 'already_voided',
         'coverage_already_decided', 'coverage_closed', 'coverage_not_failed', 'fee_changed', 'membership_in_use', 'membership_retired', 'membership_not_valid_on_date', 'membership_pending_organization', 'hmo_not_accepted', 'clinic_not_accredited', 'loa_reference_required',
         // Register import (7A-2).
         'import_closed', 'nothing_to_decide', 'record_invalid', 'organization_changed', 'review_incomplete', 'import_stale', 'import_outdated', 'import_date_differs',
@@ -427,6 +429,20 @@ final class DocumentsErrorEnvelope
             $add(404, 'NOT_FOUND: no such refund.');
             $add(409, 'INVALID_STATE_TRANSITION (reason_code already_decided, manual_only, payment_not_refundable or doctor_already_paid: the doctor may already be inside a payout, so Finance handles it by hand) or CONCURRENT_MODIFICATION (retry).');
             $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
+            $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+            $parameter->required = true;
+            $operation->addParameters([$parameter]);
+        }
+        if (in_array($key, ['POST appointments/{id}/clinic-payment', 'POST admin/clinic-payments/{id}/void'], true)) {
+            $record = str_starts_with($key, 'POST appointments/');
+            $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
+            $add(403, $record
+                ? 'FORBIDDEN: the caller can see the visit but may not record payments at its location (no global role may), or (reason_code conflict_of_interest) is the patient or guardian.'
+                : 'FORBIDDEN: the caller lacks payments.reconcile, or (reason_code conflict_of_interest) recorded it, belongs to that clinic or is part of the visit. STEP_UP is a 401.');
+            $add(404, $record ? 'NOT_FOUND: no such appointment, or the caller has no standing at it.' : 'NOT_FOUND: no such clinic payment.');
+            $add(409, ($record
+                ? 'INVALID_STATE_TRANSITION (reason_code not_self_pay_at_clinic, consent_missing, visit_not_completed, nothing_to_pay or already_recorded)'
+                : 'INVALID_STATE_TRANSITION (reason_code already_voided)').', or CONCURRENT_MODIFICATION (retry with the same key: it is released).');
             $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
             $parameter->required = true;
             $operation->addParameters([$parameter]);

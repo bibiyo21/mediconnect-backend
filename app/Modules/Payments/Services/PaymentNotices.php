@@ -41,6 +41,14 @@ final class PaymentNotices
         $this->send($payment, 'payments.refund_failed', 'Refund not sent', 'We could not send your refund. Please contact support.');
     }
 
+    /** A clinic recorded or Finance voided a payment at the desk (7C). No amount or reason: the app shows them. */
+    public function visitUpdated(string $appointmentId): void
+    {
+        foreach ($this->appointments->patientUserIds($appointmentId) as $userId) {
+            $this->notifications->notify($userId, 'appointments.visit_updated', 'Your visit was updated', 'Your visit was updated. Open MediConnect to see it.', ['appointment_id' => $appointmentId], false);
+        }
+    }
+
     private function send(Payment $payment, string $type, string $title, string $body): void
     {
         foreach ($this->appointments->patientUserIds($payment->payable_id) as $userId) {

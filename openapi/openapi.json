@@ -13615,6 +13615,296 @@
                 ]
             }
         },
+        "/appointments/{id}/clinic-payment": {
+            "post": {
+                "operationId": "clinicPayments.store",
+                "description": "Clinic managers and clinic staff of the visit's location only. The visit must be COMPLETED and the patient must have agreed to pay.\nNeeds an `Idempotency-Key`. Platform commission on the collected amount is added to what the clinic owes; nothing is collected now.",
+                "summary": "Record what the patient paid at the clinic for an HMO visit the HMO did not cover",
+                "tags": [
+                    "ClinicPayments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/RecordClinicPaymentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/ClinicPaymentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller can see the visit but may not record payments at its location (no global role may), or (reason_code conflict_of_interest) is the patient or guardian.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_self_pay_at_clinic, consent_missing, visit_not_completed, nothing_to_pay or already_recorded), or CONCURRENT_MODIFICATION (retry with the same key: it is released).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/clinic-payments/{id}/void": {
+            "post": {
+                "operationId": "clinicPayments.void",
+                "description": "Finance, with a fresh step-up, a `reason` and an `Idempotency-Key`. Not for a record you made, your clinic or your own visit. The\nclinic may then record the visit again.",
+                "summary": "Void a wrong clinic payment record and reverse its commission",
+                "tags": [
+                    "ClinicPayments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VoidClinicPaymentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/ClinicPaymentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks payments.reconcile, or (reason_code conflict_of_interest) recorded it, belongs to that clinic or is part of the visit. STEP_UP is a 401.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such clinic payment.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code already_voided), or CONCURRENT_MODIFICATION (retry with the same key: it is released).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/clinics/{clinicId}/service-modes": {
             "get": {
                 "operationId": "clinicServiceModes.index",
@@ -29369,6 +29659,29 @@
                             "blocking_reason"
                         ]
                     },
+                    "clinic_payment": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "HMO only: what the clinic recorded that the patient paid at the desk (`amount_collected` in minor units), or null. Not an\nofficial receipt. A voided record is not shown.",
+                        "properties": {
+                            "amount_collected": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            },
+                            "recorded_at": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount_collected",
+                            "currency",
+                            "recorded_at"
+                        ]
+                    },
                     "doctor_service_mode_id": {
                         "type": "string",
                         "description": "The service mode this booking is for; a move must offer a time of the same mode."
@@ -29399,6 +29712,7 @@
                     "allowed_actions",
                     "reschedule_proposal",
                     "coverage",
+                    "clinic_payment",
                     "doctor_service_mode_id"
                 ],
                 "title": "AppointmentDetailResource"
@@ -30729,6 +31043,77 @@
                     "abilities"
                 ],
                 "title": "ClinicManagementResource"
+            },
+            "ClinicPaymentResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "appointment_id": {
+                        "type": "string"
+                    },
+                    "amount_due": {
+                        "type": "integer"
+                    },
+                    "amount_collected": {
+                        "type": "integer"
+                    },
+                    "currency": {
+                        "type": "string"
+                    },
+                    "shortfall_reason": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "LEGAL_DISCOUNT",
+                            "CLINIC_DISCOUNT",
+                            "PARTIAL_PAYMENT",
+                            "NOT_COLLECTED",
+                            null
+                        ]
+                    },
+                    "commission_amount": {
+                        "type": "integer",
+                        "description": "Only for callers with `payments.view` on this clinic location."
+                    },
+                    "recorded_at": {
+                        "type": "string"
+                    },
+                    "voided_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "void_reason": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "WRONG_AMOUNT",
+                            "WRONG_VISIT",
+                            "CLINIC_REFUNDED",
+                            "OTHER",
+                            null
+                        ]
+                    }
+                },
+                "required": [
+                    "id",
+                    "appointment_id",
+                    "amount_due",
+                    "amount_collected",
+                    "currency",
+                    "shortfall_reason",
+                    "recorded_at",
+                    "voided_at",
+                    "void_reason"
+                ],
+                "title": "ClinicPaymentResource"
             },
             "ClinicSearchResultResource": {
                 "type": "object",
@@ -33030,6 +33415,12 @@
                             "not_awaiting_payment",
                             "hold_expired",
                             "payment_in_progress",
+                            "not_self_pay_at_clinic",
+                            "consent_missing",
+                            "visit_not_completed",
+                            "nothing_to_pay",
+                            "already_recorded",
+                            "already_voided",
                             "coverage_already_decided",
                             "coverage_closed",
                             "coverage_not_failed",
@@ -36224,6 +36615,35 @@
                 ],
                 "title": "QueueResource"
             },
+            "RecordClinicPaymentRequest": {
+                "type": "object",
+                "description": "What the clinic collected, in minor units. The amount due is the fee fixed at booking, read on the server.",
+                "properties": {
+                    "amount_collected": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000000000000
+                    },
+                    "shortfall_reason": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Required when less than the fee was collected; NOT_COLLECTED for zero. LEGAL_DISCOUNT never says which discount.",
+                        "enum": [
+                            "LEGAL_DISCOUNT",
+                            "CLINIC_DISCOUNT",
+                            "PARTIAL_PAYMENT",
+                            "NOT_COLLECTED",
+                            null
+                        ]
+                    }
+                },
+                "required": [
+                    "amount_collected"
+                ],
+                "title": "RecordClinicPaymentRequest"
+            },
             "RefreshRequest": {
                 "type": "object",
                 "properties": {
@@ -39031,6 +39451,25 @@
                     }
                 },
                 "title": "VerifyRequest"
+            },
+            "VoidClinicPaymentRequest": {
+                "type": "object",
+                "description": "A reason code only: no free text reaches the record.",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "enum": [
+                            "WRONG_AMOUNT",
+                            "WRONG_VISIT",
+                            "CLINIC_REFUNDED",
+                            "OTHER"
+                        ]
+                    }
+                },
+                "required": [
+                    "reason"
+                ],
+                "title": "VoidClinicPaymentRequest"
             },
             "WalkInEntryResource": {
                 "anyOf": [

@@ -27,7 +27,7 @@ final class CommissionRules
             return (int) $recorded;
         }
         $rule = $this->resolve($appointment, $payment->currency, $payment->paid_at ?? now());
-        $commission = $rule === null ? 0 : min($payment->amount, self::share($payment->amount, (int) ($rule->rate_basis_points ?? 0), self::BASIS) + (int) ($rule->fixed_amount ?? 0));
+        $commission = self::commissionOn($payment->amount, $rule);
         DB::table('payment_commission_snapshots')->insert([
             'payment_id' => $payment->id, 'platform_commission_id' => $rule?->id, 'scope_type' => $rule?->scope_type,
             'rate_basis_points' => $rule?->rate_basis_points, 'fixed_amount' => $rule?->fixed_amount,
@@ -37,6 +37,16 @@ final class CommissionRules
         ]);
 
         return $commission;
+    }
+
+    /**
+     * The commission of a rule on an amount (financial-ledger.md §3.1); none without a rule.
+     *
+     * @param  object{rate_basis_points: int|null, fixed_amount: int|null}|null  $rule
+     */
+    public static function commissionOn(int $amount, ?object $rule): int
+    {
+        return $rule === null ? 0 : min($amount, self::share($amount, (int) ($rule->rate_basis_points ?? 0), self::BASIS) + (int) ($rule->fixed_amount ?? 0));
     }
 
     /**

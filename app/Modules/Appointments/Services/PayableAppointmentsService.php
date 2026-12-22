@@ -4,6 +4,7 @@ namespace App\Modules\Appointments\Services;
 
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\DTOs\CancellationFacts;
+use App\Modules\Appointments\DTOs\ClinicVisit;
 use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
@@ -16,6 +17,7 @@ use App\Modules\Appointments\Models\AppointmentStatusHistory;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Doctors\Models\DoctorProfile;
+use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
@@ -30,6 +32,7 @@ final class PayableAppointmentsService implements PayableAppointments
         private readonly AppointmentNotices $notices,
         private readonly BookableSlots $slots,
         private readonly ClinicAccess $clinics,
+        private readonly CoverageChecks $coverage,
     ) {}
 
     public function lock(string $appointmentId): ?PayableAppointment
@@ -46,6 +49,34 @@ final class PayableAppointmentsService implements PayableAppointments
         $hold = AppointmentSlotReservation::query()->where('appointment_id', $appointmentId)->where('status', 'ACTIVE')->first();
 
         return $appointment === null ? null : $this->payable($appointment, $hold);
+    }
+
+    public function clinicVisit(string $appointmentId): ?ClinicVisit
+    {
+        $appointment = Appointment::query()->find($appointmentId);
+        if ($appointment === null) {
+            return null;
+        }
+        $coverage = $appointment->payer_type === 'HMO' ? $this->coverage->summary($appointmentId) : null;
+        $completed = $appointment->status !== AppointmentStatus::Completed->value ? null
+            : AppointmentStatusHistory::query()->where('appointment_id', $appointmentId)->where('to_status', AppointmentStatus::Completed->value)->value('occurred_at');
+        $location = $appointment->clinic_location_id;
+
+        return new ClinicVisit(
+            $location === null ? null : ClinicLocation::query()->whereKey($location)->value('clinic_id'),
+            $location,
+            in_array($coverage['status'] ?? null, ['REJECTED', 'UNAVAILABLE'], true),
+            $coverage['self_pay_consented'] ?? false,
+            $completed === null ? null : CarbonImmutable::parse($completed),
+        );
+    }
+
+    public function knows(User $user, string $appointmentId): bool
+    {
+        $appointment = Appointment::query()->find($appointmentId);
+
+        return $appointment !== null && ($this->access->party($user, $appointment, 'appointments.view') !== null
+            || ($appointment->clinic_location_id !== null && $this->clinics->isMemberAtLocation($user, $appointment->clinic_location_id)));
     }
 
     public function extendHoldForPayment(string $appointmentId): ?CarbonImmutable

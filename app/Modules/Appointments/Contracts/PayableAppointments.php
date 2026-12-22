@@ -3,6 +3,7 @@
 namespace App\Modules\Appointments\Contracts;
 
 use App\Modules\Appointments\DTOs\CancellationFacts;
+use App\Modules\Appointments\DTOs\ClinicVisit;
 use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\PaidOutcome;
@@ -20,6 +21,12 @@ interface PayableAppointments
 
     /** The same facts as lock(), without locking: for reads only, never to decide a write. */
     public function find(string $appointmentId): ?PayableAppointment;
+
+    /** The facts of a visit paid at the clinic (7C). Call lock() first when the answer decides a write. */
+    public function clinicVisit(string $appointmentId): ?ClinicVisit;
+
+    /** True when the user has some standing at the appointment: may read it, or is a member of its location. */
+    public function knows(User $user, string $appointmentId): bool;
 
     /** The one extension of D-10 for a payment that is going to the gateway. Returns the hold's expiry, or null when it has ended. */
     public function extendHoldForPayment(string $appointmentId): ?CarbonImmutable;
