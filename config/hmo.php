@@ -37,6 +37,23 @@ return [
     // The wording a patient agrees to before paying for a visit the HMO did not cover (§15). Stored with each consent.
     'self_pay_consent_version' => '2026-12',
 
+    // Official register import (§12.2). The operator's official file is not published as CSV, so this template is ours:
+    // `columns` is the only place that maps a CSV header to a field. `legal_name` is required; an empty value stays empty.
+    'import' => [
+        'columns' => [
+            'legal_name' => 'legal_name',
+            'trade_name' => 'trade_name',
+            'license_number' => 'certificate_of_authority_no',
+        ],
+        'parser_version' => '1',
+        'max_kilobytes' => 512,
+        'max_rows' => 1000,
+        'source' => [
+            'name' => 'Insurance Commission: HMOs with Certificate of Authority',
+            'url' => 'https://site.insurance.gov.ph/health-maintenance-organizations/',
+        ],
+    ],
+
     // A merge waits this long for a competing merge or review before answering 409 (the same Idempotency-Key may be retried).
     'lock_timeout_ms' => 3000,
 ];

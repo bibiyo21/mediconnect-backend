@@ -82,7 +82,7 @@ final class HmoDuplicates
         $items = $base->join('hmos as s', 's.id', '=', 'd.source_hmo_id')->join('hmos as c', 'c.id', '=', 'd.candidate_hmo_id')
             ->orderBy('d.created_at')->orderBy('d.id')->forPage($page, $perPage)
             ->get(['d.id', 'd.source_hmo_id', 'd.candidate_hmo_id', 'd.similarity_score', 'd.match_reason', 'd.relationship_type', 'd.review_status', 'd.reviewed_at', 'd.created_at',
-                's.canonical_name as source_name', 's.verification_status as source_verification', 'c.canonical_name as candidate_name', 'c.verification_status as candidate_verification'])
+                's.canonical_name as source_name', 's.status as source_status', 'c.status as candidate_status', 's.verification_status as source_verification', 'c.canonical_name as candidate_name', 'c.verification_status as candidate_verification'])
             ->all();
 
         return new LengthAwarePaginator($items, $total, $perPage, $page);

@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Hmo\Http\Controllers\AdminHmoDuplicatesController;
+use App\Modules\Hmo\Http\Controllers\AdminHmoImportsController;
 use App\Modules\Hmo\Http\Controllers\AdminHmoMergeController;
 use App\Modules\Hmo\Http\Controllers\AdminHmoPlansController;
 use App\Modules\Hmo\Http\Controllers\AdminHmosController;
@@ -45,6 +46,18 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
 
         Route::get('duplicates', [AdminHmoDuplicatesController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.review_duplicates']);
         Route::post('duplicates/{id}/classify', [AdminHmoDuplicatesController::class, 'classify'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.review_duplicates', 'idempotent']);
+
+        // Official register import (`hmos.import`): upload stages a diff, a person decides every change, apply needs a fresh step-up.
+        Route::prefix('imports')->group(function () {
+            Route::get('/', [AdminHmoImportsController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.import']);
+            Route::post('/', [AdminHmoImportsController::class, 'store'])->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.import']);
+            Route::get('{id}', [AdminHmoImportsController::class, 'show'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.import']);
+            Route::get('{id}/records', [AdminHmoImportsController::class, 'records'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.import']);
+            // One decision per row, so the higher read limit: a register has more rows than the write limit allows in a minute.
+            Route::post('{id}/records/{recordId}/decision', [AdminHmoImportsController::class, 'decide'])->whereUuid(['id', 'recordId'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.import', 'idempotent']);
+            Route::post('{id}/apply', [AdminHmoImportsController::class, 'apply'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.import', 'step-up', 'idempotent']);
+            Route::post('{id}/abandon', [AdminHmoImportsController::class, 'abandon'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.import', 'idempotent']);
+        });
 
         Route::get('{id}/plans', [AdminHmoPlansController::class, 'index'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.verify']);
         Route::post('{id}/plans', [AdminHmoPlansController::class, 'store'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);

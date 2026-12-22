@@ -2,7 +2,9 @@
 
 namespace App\Modules\Hmo\Providers;
 
+use App\Modules\Hmo\Console\ImportHmoRegister;
 use App\Modules\Hmo\Console\ScanHmoDuplicates;
+use App\Modules\Hmo\Console\SeedHmoAliasCandidates;
 use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Hmo\Contracts\ErasesPatientMemberships;
 use App\Modules\Hmo\Contracts\HmoNameNormalizer;
@@ -22,7 +24,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 
-/** HMO directory (Phase 7A): name normalization, matching, patient submissions, duplicate review, merge, plans and memberships. Import follows in 7A-2; search lives in Discovery. */
+/** HMO directory (Phase 7A): name normalization, matching, patient submissions, duplicate review, merge, plans, memberships and the official register import. Search lives in Discovery. */
 final class HmoServiceProvider extends ServiceProvider
 {
     public function register(): void
@@ -46,7 +48,7 @@ final class HmoServiceProvider extends ServiceProvider
         Route::middleware('api')->prefix('api/v1')->group(__DIR__.'/../Routes/api.php');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([ScanHmoDuplicates::class]);
+            $this->commands([ScanHmoDuplicates::class, ImportHmoRegister::class, SeedHmoAliasCandidates::class]);
         }
     }
 }

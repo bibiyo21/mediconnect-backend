@@ -15,8 +15,8 @@ final class HmoDuplicateResource extends JsonResource
 
         return [
             'id' => $r->id,
-            'source' => ['id' => $r->source_hmo_id, 'name' => $r->source_name, 'verification_status' => $r->source_verification],
-            'candidate' => ['id' => $r->candidate_hmo_id, 'name' => $r->candidate_name, 'verification_status' => $r->candidate_verification],
+            'source' => ['id' => $r->source_hmo_id, 'name' => $r->source_name, 'verification_status' => $r->source_verification, 'merged' => $r->source_status === 'MERGED'],
+            'candidate' => ['id' => $r->candidate_hmo_id, 'name' => $r->candidate_name, 'verification_status' => $r->candidate_verification, 'merged' => $r->candidate_status === 'MERGED'],
             'similarity_score' => (float) $r->similarity_score,
             'match_reason' => $r->match_reason,
             'relationship_type' => $r->relationship_type,
