@@ -29,7 +29,7 @@ final class AuditLogger implements RecordsAudit
             'subject_type' => $subjectType,
             'subject_id' => $subjectId,
             'clinic_id' => $clinicId,
-            'changes' => $changes === [] ? null : json_encode(RedactSensitiveData::scrubArray($changes)),
+            'changes' => $changes === [] ? null : json_encode(RedactSensitiveData::scrubArray($changes, contacts: false)),
             'is_access_event' => $accessEvent,
             'ip_hash' => Fingerprint::ip($request?->ip()),
             'user_agent' => mb_substr((string) $request?->userAgent(), 0, 255) ?: null,

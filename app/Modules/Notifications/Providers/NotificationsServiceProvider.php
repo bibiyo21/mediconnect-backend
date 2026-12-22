@@ -13,6 +13,7 @@ use App\Modules\Notifications\Push\DisabledPushGateway;
 use App\Modules\Notifications\Push\LogPushGateway;
 use App\Modules\Notifications\Push\PushConfigGuard;
 use App\Modules\Notifications\Realtime\RealtimeConfigGuard;
+use App\Modules\Notifications\Services\MailConfigGuard;
 use App\Modules\Notifications\Services\NotificationService;
 use App\Modules\Notifications\Services\OneTimeMessageSender;
 use App\Modules\Notifications\Services\RealtimeSessions;
@@ -61,6 +62,7 @@ final class NotificationsServiceProvider extends ServiceProvider
         }
 
         PushConfigGuard::assertSafe((string) config('app.env'), (string) config('services.push.driver'));
+        MailConfigGuard::assertSafe((string) config('app.env'), (string) config('mail.default'));
         RealtimeConfigGuard::assertSafe((string) config('app.env'), (string) config('broadcasting.default'), (array) config('reverb.apps.apps.0.allowed_origins', []), (bool) config('reverb.servers.reverb.scaling.enabled', false));
 
         // Channel authorization callbacks (routes/channels.php), registered on the configured broadcaster.

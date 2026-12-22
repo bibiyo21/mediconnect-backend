@@ -19,7 +19,7 @@ final class SecurityEventRecorder implements RecordsSecurityEvents
             'event_type' => $type->value,
             'severity' => ($severity ?? $type->defaultSeverity())->value,
             'ip_hash' => Fingerprint::ip(request()->ip()),
-            'metadata' => $metadata === [] ? null : json_encode(RedactSensitiveData::scrubArray($metadata)),
+            'metadata' => $metadata === [] ? null : json_encode(RedactSensitiveData::scrubArray($metadata, contacts: false)),
             'request_id' => Context::get('request_id'),
             'occurred_at' => now(),
         ]);

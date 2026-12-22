@@ -25,7 +25,7 @@ it('redacts sensitive keys at any depth, ignoring case and separators', function
     expect($record->context['Password'])->toBe(R)
         ->and($record->context['user']['refresh-token'])->toBe(R)
         ->and($record->context['user']['mfa']['totp'])->toBe(R)
-        ->and($record->context['user']['email'])->toBe('p@example.com')
+        ->and($record->context['user']['email'])->toBe(R)
         ->and($record->context['headers']['Authorization'])->toBe(R)
         ->and($record->context['headers']['X-XSRF-TOKEN'])->toBe(R)
         ->and($record->context['membership_number'])->toBe(R)

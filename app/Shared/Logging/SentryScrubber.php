@@ -23,6 +23,9 @@ final class SentryScrubber
 {
     public static function beforeSend(Event $event, ?EventHint $hint = null): Event
     {
+        // The application sets no user; one set by a library or a later change does not leave either.
+        $event->setUser(null);
+
         $request = $event->getRequest();
 
         if ($request !== []) {

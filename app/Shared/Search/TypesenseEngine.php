@@ -19,7 +19,8 @@ use Typesense\Exceptions\TypesenseClientError;
 /**
  * Typesense implementation (self-hosted, D-P1-1). Network and server errors
  * become SearchUnavailable so callers can fall back to PostgreSQL; client
- * errors (bad schema or query) are programming errors and are rethrown.
+ * errors (bad schema or query) are programming errors and are thrown on
+ * without the server's text.
  */
 final class TypesenseEngine implements SearchEngine
 {
@@ -114,7 +115,10 @@ final class TypesenseEngine implements SearchEngine
         if ($response->serverError()) {
             throw SearchUnavailable::because('synonym set: HTTP '.$response->status());
         }
-        $response->throw();
+        if ($response->failed()) {
+            // Not $response->throw(): that puts part of the server's answer into the message.
+            throw new \UnexpectedValueException('The search engine refused the synonym set: HTTP '.$response->status().'.');
+        }
     }
 
     /**
@@ -130,7 +134,8 @@ final class TypesenseEngine implements SearchEngine
         } catch (ServiceUnavailable|ServerError|Timeout|HTTPStatus0Error|HttpException $e) {
             throw SearchUnavailable::because($e::class, $e);
         } catch (TypesenseClientError $e) {
-            throw $e;
+            // The server's text can repeat a filter value, so neither it nor the previous exception is carried on.
+            throw new \UnexpectedValueException('The search engine refused the request: '.$e::class.'.');
         } catch (ClientExceptionInterface $e) {
             throw SearchUnavailable::because('network', $e);
         }

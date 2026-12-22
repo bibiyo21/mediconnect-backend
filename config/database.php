@@ -99,6 +99,8 @@ return [
             // Timestamps are bound as plain text (no offset); pinning the session zone makes them mean UTC whatever the server default is.
             'timezone' => 'UTC',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+            // A QueryException must never carry the bound values: they would reach Sentry, the logs and failed_jobs.
+            'mask_bindings_in_exception_messages' => true,
         ],
 
         // Schema owner. Used ONLY to run migrations (php artisan migrate --database=pgsql_owner).
@@ -118,6 +120,7 @@ return [
             // Timestamps are bound as plain text (no offset); pinning the session zone makes them mean UTC whatever the server default is.
             'timezone' => 'UTC',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+            'mask_bindings_in_exception_messages' => true,
         ],
 
         'sqlsrv' => [

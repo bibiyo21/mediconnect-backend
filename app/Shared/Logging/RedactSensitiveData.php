@@ -48,6 +48,13 @@ final class RedactSensitiveData implements ProcessorInterface
         'q', 'query', 'search', 'http.query', 'url.query', 'http.fragment', 'url.fragment', 'input',
     ];
 
+    /** Keys whose value is a name or a sentence: in free text everything up to the next separator is redacted, not one word. */
+    private const FREE_TEXT_KEYS = [
+        'chief_complaint', 'diagnosis', 'assessment', 'treatment_plan', 'medical_notes', 'message_body',
+        'guest_name', 'guest_name_encrypted', 'hmo_card_name_text', 'hmo_card_name_encrypted', 'priority_note', 'triage_note', 'triage_note_encrypted',
+        'account_name', 'account_name_encrypted', 'member_name', 'member_name_encrypted', 'submitted_name', 'original_input', 'review_note',
+    ];
+
     /** Keys whose string value is a URL or a path: the query string and fragment are cut off. */
     private const URL_KEYS = ['url', 'url.full', 'http.url', 'referer', 'referrer', 'from', 'to'];
 
@@ -76,7 +83,7 @@ final class RedactSensitiveData implements ProcessorInterface
      * @param  array<mixed>  $data
      * @return array<mixed>
      */
-    public static function scrubArray(array $data, bool $urls = false): array
+    public static function scrubArray(array $data, bool $urls = false, bool $contacts = true): array
     {
         foreach ($data as $key => $value) {
             if (is_string($key) && self::isSensitiveKey($key)) {
@@ -89,13 +96,36 @@ final class RedactSensitiveData implements ProcessorInterface
             $isUrl = is_string($key) ? in_array(strtolower($key), self::URL_KEYS, true) : $urls;
 
             if (is_array($value)) {
-                $data[$key] = self::scrubArray($value, $isUrl);
+                $data[$key] = self::scrubArray($value, $isUrl, $contacts);
             } elseif (is_string($value)) {
-                $data[$key] = self::scrubMessage($isUrl ? self::scrubUrl($value) : $value);
+                $data[$key] = self::scrubMessage($isUrl ? self::scrubUrl($value) : $value, $contacts);
             }
         }
 
         return $data;
+    }
+
+    /**
+     * Every pattern goes through here: when the engine gives up, the whole text goes, never the unscrubbed one.
+     *
+     * @param  string|callable(array<int|string, string>): string  $with
+     */
+    private static function replace(string $pattern, string|callable $with, string $subject, int $limit = -1): string
+    {
+        $result = is_string($with) ? preg_replace($pattern, $with, $subject, $limit) : preg_replace_callback($pattern, $with, $subject, $limit);
+
+        return $result ?? self::REDACTED;
+    }
+
+    /** Email addresses and Philippine mobile numbers, whatever text they sit in: a mail server or a library repeats them. */
+    private static function redactContacts(string $text): string
+    {
+        $part = '[^\s<>()\[\]{}",;:@\/\\\\?&=#|]';
+        $label = '[^\s<>()\[\]{}",;:\'@\/\\\\?&=#|.]';
+        // The lookbehind and possessive quantifiers keep this linear on long text without an "@".
+        $text = self::replace('/(?<!'.$part.')'.$part.'++@'.$label.'++(?:\.'.$label.'++)+/', self::REDACTED, $text);
+
+        return self::replace('/(?<![A-Za-z0-9])(?<![0-9a-f]{4}-[0-9a-f]{4}-)(?:\+?63|0)[ .\-]?9\d{2}[ .\-]?\d{3}[ .\-]?\d{4}(?![A-Za-z0-9])/', self::REDACTED, $text);
     }
 
     /**
@@ -105,25 +135,28 @@ final class RedactSensitiveData implements ProcessorInterface
      * With $sql (the statement with ? placeholders, from QueryException::getSql()) the shape is
      * "SQLSTATE[..]: ... (SQL: select ... where id = ?)".
      */
-    public static function scrubQueryMessage(string $message, ?string $sql = null): string
+    public static function scrubQueryMessage(string $message, ?string $sql = null, bool $contacts = true): string
     {
-        if (! str_contains($message, 'SQLSTATE[')) {
-            return $message;
-        }
-
+        // First, whatever the error is: Laravel wraps any exception thrown during a query, not only database errors, and
+        // the connection text after it holds the statement (with the bound values unless the connection masks them).
         $cut = strpos($message, '(Connection:');
         if ($cut !== false) {
             $message = rtrim(substr($message, 0, $cut));
         }
-        $message = preg_replace('/\R\s*(?:DETAIL|CONTEXT|HINT|LINE \d+):.*$/s', '', $message) ?? $message;
-        // "invalid input syntax for type uuid: "<user input>"" repeats the input.
-        $message = preg_replace('/(invalid input syntax for type [a-z0-9 ]+):.*$/si', '$1', $message) ?? $message;
-        // Any quoted value after a colon in the error text ("...for enum x: "value"") is user data.
-        $at = strpos($message, 'ERROR:');
-        if ($at !== false) {
-            $message = substr($message, 0, $at + 6).(preg_replace('/:\s*"[^"]*"/', ': "'.self::REDACTED.'"', substr($message, $at + 6)) ?? substr($message, $at + 6));
+        if (str_contains($message, 'SQLSTATE[')) {
+            $message = self::replace('/\R\s*(?:DETAIL|CONTEXT|HINT|LINE \d+):.*$/s', '', $message);
+            // "invalid input syntax for type uuid: "<user input>"" repeats the input.
+            $message = self::replace('/(invalid input syntax for type [a-z0-9 ]+):.*$/si', '$1', $message);
+            // 'value "<user input>" is out of range for type integer': no colon before the quote.
+            $message = self::replace('/\bvalue ".*" is out of range/s', 'value "'.self::REDACTED.'" is out of range', $message);
+            // Any quoted value after a colon in the error text ("...for enum x: "value"") is user data. The value may
+            // itself hold quotes or line breaks, so everything from there on goes.
+            $at = strpos($message, 'ERROR:');
+            if ($at !== false) {
+                $message = substr($message, 0, $at + 6).self::replace('/:\s*".*$/s', ': "'.self::REDACTED.'"', substr($message, $at + 6));
+            }
         }
-        $message = rtrim($message);
+        $message = rtrim($contacts ? self::redactContacts($message) : $message);
 
         return $sql === null ? $message : $message.' (SQL: '.$sql.')';
     }
@@ -205,22 +238,34 @@ final class RedactSensitiveData implements ProcessorInterface
         return implode('&', $safe);
     }
 
-    public static function scrubMessage(string $message): string
+    public static function scrubMessage(string $message, bool $contacts = true): string
     {
-        $message = self::scrubQueryMessage($message);
+        $message = self::scrubQueryMessage($message, contacts: $contacts);
         // Query strings of URLs and paths inside free text. A "?" after a space, "(", "=" or "," is an SQL placeholder.
-        $message = preg_replace_callback(
+        $message = self::replace(
             '~(?<=[\w/%.\-\]}])\?[^\s"\'<>)]+~',
             fn (array $m): string => ($safe = self::safeQueryString(substr($m[0], 1))) === '' ? '' : '?'.$safe,
             $message,
-        ) ?? $message;
-        $message = preg_replace('/\b(Bearer|Basic)\s+[A-Za-z0-9\-\._~\+\/=|]+/i', '$1 '.self::REDACTED, $message) ?? $message;
+        );
+        $message = self::replace('/\b(Bearer|Basic)\s+[A-Za-z0-9\-\._~\+\/=|]+/i', '$1 '.self::REDACTED, $message);
 
         $messageKeys = array_diff(self::SENSITIVE_KEYS, self::EXACT_ONLY_KEYS);
-        $keys = implode('|', array_map(fn (string $k) => preg_quote($k, '/'), $messageKeys));
+        $message = self::replaceValues(array_intersect($messageKeys, self::FREE_TEXT_KEYS), '[^,;&}\r\n]+', $message);
 
         // The lookahead leaves "Authorization: Bearer [REDACTED]" to the rule above.
-        return preg_replace('/(["\']?\b(?:'.$keys.')\b["\']?\s*[:=]\s*)(?!(?:Bearer|Basic)\s)("[^"]*"|\'[^\']*\'|[^\s,&;}]+)/i', '$1'.self::REDACTED, $message) ?? $message;
+        return self::replaceValues(array_diff($messageKeys, self::FREE_TEXT_KEYS), '[^\s,&;}]+', $message);
+    }
+
+    /**
+     * "key=value" and "key: value" for these keys; `$unquoted` says how far a value without quotes runs.
+     *
+     * @param  array<string>  $keys
+     */
+    private static function replaceValues(array $keys, string $unquoted, string $message): string
+    {
+        $keys = implode('|', array_map(fn (string $k) => preg_quote($k, '/'), $keys));
+
+        return self::replace('/(["\']?\b(?:'.$keys.')\b["\']?\s*[:=]\s*+)(?!(?:Bearer|Basic)\s)("[^"]*"|\'[^\']*\'|'.$unquoted.')/i', '$1'.self::REDACTED, $message);
     }
 
     private static function isSensitiveKey(string $key): bool
