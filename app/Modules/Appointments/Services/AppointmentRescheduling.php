@@ -125,9 +125,10 @@ final class AppointmentRescheduling
 
         $slot = $this->slots->lockForBooking($hold->doctor_availability_slot_id);
         $this->assertSameTerms($appointment, $slot);
-        // The card, the doctor's acceptance and the accreditation must also hold on the new date.
+        // The card, the doctor's acceptance and the accreditation must also hold on the new date, unless the patient already agreed to pay:
+        // HMO never blocks a visit (owner, 2026-12-22). The check is locked before the card.
         $covered = null;
-        if ($appointment->payer_type === 'HMO') {
+        if ($appointment->payer_type === 'HMO' && ! $this->coverage->lockForMove($appointment->id)) {
             $covered = $this->coverage->prepare((string) $appointment->getAttribute('hmo_membership_id'), $appointment->patient_profile_id, $slot->doctorProfileId,
                 (string) $slot->clinicLocationId, $slot->consultationType, $slot->startsAt->setTimezone($slot->timezone)->toDateString());
         }

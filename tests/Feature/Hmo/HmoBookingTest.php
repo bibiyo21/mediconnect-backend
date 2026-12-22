@@ -136,7 +136,7 @@ it('closes an unanswered check when the visit is cancelled, and takes no late an
 
 it('clears the clinic\'s notes on the checks of an erased patient', function () {
     hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
-    hmo_call('PATCH', 'hmos/coverage-checks/'.DB::table('hmo_coverage_checks')->value('id'), $this->manager, ['status' => 'REJECTED', 'notes' => 'Synthetic note', 'loa_reference' => 'LOA-1'])->assertOk();
+    hmo_answer($this->manager, DB::table('hmo_coverage_checks')->value('id'), ['status' => 'REJECTED', 'notes' => 'Synthetic note', 'loa_reference' => 'LOA-1'])->assertOk();
     expect(DB::table('hmo_coverage_checks')->value('notes_encrypted'))->not->toContain('Synthetic');
 
     app(ErasesPatientMemberships::class)->erasePatientMemberships($this->profile);

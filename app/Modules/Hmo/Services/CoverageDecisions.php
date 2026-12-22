@@ -14,6 +14,7 @@ use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
 use App\Shared\Enums\ErrorCode;
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
@@ -23,8 +24,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The clinic's manual coverage answer and the patient's consent to pay instead (§12.10, §15). No money moves here and no answer changes the
- * visit (owner decision 2026-12-22): a rejection only tells the patient, who may consent to pay or cancel. Lock order: appointment, check,
- * membership.
+ * visit (owner decision 2026-12-22): a rejection only tells the patient, who may consent to pay or cancel. Lock order, shared by every writer (move, erasure):
+ * appointment, check, membership.
  */
 final class CoverageDecisions
 {
@@ -66,7 +67,7 @@ final class CoverageDecisions
         return new LengthAwarePaginator($rows, $total, $perPage, $page);
     }
 
-    /** @param  array{status: string, loa_reference?: string|null, notes?: string|null}  $data */
+    /** @param  array{status: string, expected_starts_at?: string|null, loa_reference?: string|null, notes?: string|null}  $data */
     public function decide(User $user, string $id, array $data): \stdClass
     {
         $seen = DB::table('hmo_coverage_checks')->where('id', $id)->first();
@@ -92,6 +93,16 @@ final class CoverageDecisions
             $waiting = $appointment === null ? in_array($entry?->status, self::OPEN_ENTRIES, true) : $appointment->isOpen();
             if (! $waiting) {
                 throw new HmoRefused('coverage_closed', 'This visit is no longer waiting for a coverage answer.');
+            }
+            // The answer is about one date: compared under the appointment lock, which a move also takes.
+            if ($appointment !== null) {
+                $expected = $data['expected_starts_at'] ?? null;
+                if ($expected === null) {
+                    throw HmoRefused::field('expected_starts_at', 'expected_starts_at_required', 'Send the visit time this answer is for.');
+                }
+                if (! CarbonImmutable::parse($expected)->equalTo($appointment->startsAt)) {
+                    throw new HmoRefused('visit_moved', 'This visit was moved. Check the new date with the HMO and answer again.');
+                }
             }
             if ($status === 'VERIFIED') {
                 $this->assertStillEligible($check, (string) $patient, $appointment === null
@@ -191,7 +202,7 @@ final class CoverageDecisions
     private function query(): Builder
     {
         return DB::table('hmo_coverage_checks as c')->join('hmo_memberships as m', 'm.id', '=', 'c.hmo_membership_id')
-            ->leftJoin('hmos as h', 'h.id', '=', 'm.hmo_id')->leftJoin('hmo_plans as p', 'p.id', '=', 'm.hmo_plan_id')
+            ->leftJoin('hmos as h', 'h.id', '=', 'm.hmo_id')
             ->leftJoin('appointments as a', 'a.id', '=', 'c.appointment_id')->leftJoin('walkin_queue_entries as e', 'e.id', '=', 'c.walkin_queue_entry_id')
             ->join('patient_profiles as pp', 'pp.id', '=', 'm.patient_profile_id');
     }
@@ -200,7 +211,7 @@ final class CoverageDecisions
     private function columns(): array
     {
         return ['c.id', 'c.appointment_id', 'c.walkin_queue_entry_id', 'c.clinic_location_id', 'c.status', 'c.loa_required', 'c.checked_at', 'c.created_at', 'c.self_pay_fallback_consent_id',
-            'h.canonical_name as hmo_name', 'p.plan_name', 'm.membership_number_last4', 'pp.first_name', 'pp.last_name',
+            'h.canonical_name as hmo_name', 'c.card_plan_name as plan_name', 'c.card_last4 as membership_number_last4', 'pp.first_name', 'pp.last_name',
             'a.reference_code', 'a.starts_at', 'e.queue_number'];
     }
 }

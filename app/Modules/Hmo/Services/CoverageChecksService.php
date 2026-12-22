@@ -38,7 +38,9 @@ final class CoverageChecksService implements CoverageChecks
             throw $this->refused('clinic_not_accredited', 'This clinic location is not confirmed as accredited by this HMO on that date.');
         }
 
-        return new CoverageRequest($membershipId, $patientProfileId, $acceptance['loa_required']);
+        $plan = $card->hmo_plan_id === null ? null : DB::table('hmo_plans')->where('id', $card->hmo_plan_id)->value('plan_name');
+
+        return new CoverageRequest($membershipId, $patientProfileId, $acceptance['loa_required'], $card->membership_number_last4, $plan, $card->valid_from, $card->valid_until);
     }
 
     public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId): string
@@ -47,11 +49,18 @@ final class CoverageChecksService implements CoverageChecks
         DB::table('hmo_coverage_checks')->insert([
             'id' => $id, 'hmo_membership_id' => $request->membershipId, 'patient_profile_id' => $request->patientProfileId, 'appointment_id' => $appointmentId, 'walkin_queue_entry_id' => $walkinEntryId,
             'doctor_profile_id' => $doctorId, 'clinic_location_id' => $locationId, 'status' => 'PENDING', 'method' => 'MANUAL_CLINIC',
-            'loa_required' => $request->loaRequired, 'created_at' => now(), 'updated_at' => now(),
+            'loa_required' => $request->loaRequired, ...$this->cardSnapshot($request), 'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->audit->record('hmo.coverage_check_opened', 'hmo_coverage_check', $id, ['appointment_id' => $appointmentId, 'walkin_queue_entry_id' => $walkinEntryId]);
 
         return $id;
+    }
+
+    public function lockForMove(string $appointmentId): bool
+    {
+        $check = DB::table('hmo_coverage_checks')->where('appointment_id', $appointmentId)->lockForUpdate()->first(['self_pay_fallback_consent_id']);
+
+        return $check !== null && $check->self_pay_fallback_consent_id !== null;
     }
 
     public function reopen(CoverageRequest $request, string $appointmentId): void
@@ -61,7 +70,7 @@ final class CoverageChecksService implements CoverageChecks
             return;
         }
         DB::table('hmo_coverage_checks')->where('id', $check->id)->update([
-            'status' => 'PENDING', 'loa_required' => $request->loaRequired, 'loa_reference_encrypted' => null, 'notes_encrypted' => null,
+            ...$this->cardSnapshot($request), 'status' => 'PENDING', 'loa_required' => $request->loaRequired, 'loa_reference_encrypted' => null, 'notes_encrypted' => null,
             'checked_by' => null, 'checked_at' => null, 'self_pay_fallback_consent_id' => null, 'updated_at' => now(),
         ]);
         $this->audit->record('hmo.coverage_check_reopened', 'hmo_coverage_check', $check->id, ['from' => $check->status, 'appointment_id' => $appointmentId]);
@@ -93,6 +102,16 @@ final class CoverageChecksService implements CoverageChecks
         $at = fn (?string $time) => $time === null ? null : CarbonImmutable::parse($time)->utc()->toIso8601ZuluString();
 
         return ['id' => $row->id, 'status' => $row->status, 'loa_required' => $row->loa_required, 'checked_at' => $at($row->checked_at), 'self_pay_consented' => $row->self_pay_fallback_consent_id !== null];
+    }
+
+    /**
+     * The card as the clinic is asked about it: a later edit of the card does not rewrite what this check was answered on.
+     *
+     * @return array<string, string|null>
+     */
+    private function cardSnapshot(CoverageRequest $request): array
+    {
+        return ['card_last4' => $request->cardLast4, 'card_plan_name' => $request->planName, 'card_valid_from' => $request->validFrom, 'card_valid_until' => $request->validUntil];
     }
 
     private function refused(string $reason, string $message): HmoRefused

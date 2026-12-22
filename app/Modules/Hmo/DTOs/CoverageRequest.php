@@ -6,5 +6,6 @@ namespace App\Modules\Hmo\DTOs;
 final class CoverageRequest
 {
     public function __construct(public readonly string $membershipId,
-        public readonly string $patientProfileId, public readonly ?bool $loaRequired) {}
+        public readonly string $patientProfileId, public readonly ?bool $loaRequired,
+        public readonly ?string $cardLast4, public readonly ?string $planName, public readonly ?string $validFrom, public readonly ?string $validUntil) {}
 }

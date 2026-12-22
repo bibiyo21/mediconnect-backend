@@ -3,6 +3,7 @@
 use App\Modules\Hmo\Contracts\HmoNameNormalizer;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Rbac\Enums\Role;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -96,5 +97,13 @@ function hmo_book(array $headers, string $slotId, string $card): TestResponse
 
 function hmo_decide(array $headers, string $checkId, string $status): TestResponse
 {
-    return hmo_call('PATCH', "hmos/coverage-checks/{$checkId}", $headers, ['status' => $status]);
+    return hmo_answer($headers, $checkId, ['status' => $status]);
+}
+
+/** An answer for the visit time the check's appointment has now (none for a walk-in). */
+function hmo_answer(array $headers, string $checkId, array $body): TestResponse
+{
+    $at = DB::table('hmo_coverage_checks as c')->join('appointments as a', 'a.id', '=', 'c.appointment_id')->where('c.id', $checkId)->value('a.starts_at');
+
+    return hmo_call('PATCH', "hmos/coverage-checks/{$checkId}", $headers, [...($at === null ? [] : ['expected_starts_at' => CarbonImmutable::parse((string) $at)->toIso8601ZuluString()]), ...$body]);
 }

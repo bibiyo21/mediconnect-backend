@@ -96,9 +96,9 @@ final class HmoMemberships implements ErasesPatientMemberships
 
         $this->write(function () use ($user, $id, $data, $number) {
             $membership = $this->lockOwn($user, $id);
-            // What the clinic is checking, or has confirmed, must stay what it saw. A renewed or corrected card is saved as a new one.
+            // A card an upcoming or open visit relies on stays as the clinic saw it. Ended visits keep their own copy on the check.
             if (array_intersect(array_keys($data), self::CHECKED_FIELDS) !== [] && $this->inUse($id)) {
-                throw new HmoRefused('membership_in_use', 'This card is used by a visit whose coverage is being checked or was confirmed. Save a new card instead.');
+                throw new HmoRefused('membership_in_use', 'This card is used by an upcoming visit whose coverage is being checked or was confirmed. Save a new card instead.');
             }
             foreach (['hmo_plan_id', 'principal_member_id', 'relationship_to_principal', 'valid_from', 'valid_until'] as $field) {
                 if (array_key_exists($field, $data)) {
@@ -123,10 +123,9 @@ final class HmoMemberships implements ErasesPatientMemberships
     private function inUse(string $id): bool
     {
         return DB::table('hmo_coverage_checks as c')->leftJoin('appointments as a', 'a.id', '=', 'c.appointment_id')->leftJoin('walkin_queue_entries as e', 'e.id', '=', 'c.walkin_queue_entry_id')
-            ->where('c.hmo_membership_id', $id)->whereNull('c.self_pay_fallback_consent_id')
-            ->where(fn ($q) => $q->where('c.status', 'VERIFIED')->orWhere(fn ($open) => $open->whereIn('c.status', ['NOT_CHECKED', 'PENDING', 'UNAVAILABLE'])
-                ->where(fn ($live) => $live->whereIn('a.status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live()))
-                    ->orWhereIn('e.status', CoverageDecisions::OPEN_ENTRIES))))
+            ->where('c.hmo_membership_id', $id)->whereNull('c.self_pay_fallback_consent_id')->whereIn('c.status', ['NOT_CHECKED', 'PENDING', 'VERIFIED', 'UNAVAILABLE'])
+            ->where(fn ($live) => $live->whereIn('a.status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live()))
+                ->orWhereIn('e.status', CoverageDecisions::OPEN_ENTRIES))
             ->exists();
     }
 
@@ -141,8 +140,8 @@ final class HmoMemberships implements ErasesPatientMemberships
     public function erasePatientMemberships(string $patientProfileId): void
     {
         $ids = DB::table('hmo_memberships')->where('patient_profile_id', $patientProfileId)->orderBy('id')->pluck('id');
-        // Checks before memberships: the order a coverage answer locks them in.
-        DB::table('hmo_coverage_checks')->whereIn('hmo_membership_id', $ids)->update(['loa_reference_encrypted' => null, 'notes_encrypted' => null, 'updated_at' => now()]);
+        // Checks before memberships: the order a coverage answer and a move lock them in.
+        DB::table('hmo_coverage_checks')->whereIn('hmo_membership_id', $ids)->update(['loa_reference_encrypted' => null, 'notes_encrypted' => null, 'card_last4' => null, 'updated_at' => now()]);
         foreach ($ids as $id) {
             DB::table('hmo_memberships')->where('id', $id)->update([
                 'membership_number_encrypted' => Crypt::encryptString('ERASED'), 'membership_number_hash' => hash('sha256', random_bytes(32)),

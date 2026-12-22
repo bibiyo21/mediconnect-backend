@@ -20,6 +20,12 @@ interface CoverageChecks
     public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId): string;
 
     /**
+     * First step of moving an HMO visit: locks its check before the card (the lock order of an answer and of an erasure). True when the
+     * patient has consented to pay, so the move needs no HMO check.
+     */
+    public function lockForMove(string $appointmentId): bool;
+
+    /**
      * The visit moved: the same check asks again, without the earlier answer, LOA reference, notes or consent.
      */
     public function reopen(CoverageRequest $request, string $appointmentId): void;

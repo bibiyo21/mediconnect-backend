@@ -18,6 +18,8 @@ final class DecideCoverageCheckRequest extends FormRequest
         return [
             /** UNAVAILABLE: the HMO could not be reached; it can still be answered later. */
             'status' => ['required', 'string', Rule::in(['VERIFIED', 'REJECTED', 'UNAVAILABLE'])],
+            /** Required for an appointment check: `appointment.starts_at` as listed, so an answer for a visit that moved is refused. */
+            'expected_starts_at' => ['sometimes', 'nullable', 'date'],
             /** The HMO's approval (LOA) reference. Stored encrypted, never returned. */
             'loa_reference' => ['sometimes', 'nullable', 'string', 'max:100'],
             /** Administrative note, no health information. Stored encrypted, never returned. */

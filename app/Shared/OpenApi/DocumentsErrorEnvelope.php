@@ -115,7 +115,7 @@ final class DocumentsErrorEnvelope
 
     /** HMO coverage and card refusals (7B-1): 404 and 409 text by operation. */
     private const HMO_REFUSALS = [
-        'PATCH hmos/coverage-checks/{id}' => ['NOT_FOUND: no such check, or no authority at its location.', 'INVALID_STATE_TRANSITION (reason_code coverage_already_decided, coverage_closed, membership_retired, membership_not_valid_on_date, membership_pending_organization, hmo_not_accepted or clinic_not_accredited), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'PATCH hmos/coverage-checks/{id}' => ['NOT_FOUND: no such check, or no authority at its location.', 'INVALID_STATE_TRANSITION (reason_code coverage_already_decided, coverage_closed, visit_moved, membership_retired, membership_not_valid_on_date, membership_pending_organization, hmo_not_accepted or clinic_not_accredited), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'POST hmos/coverage-checks/{id}/self-pay-consent' => ['NOT_FOUND: no such check, or it is not yours or your dependant\'s.', 'INVALID_STATE_TRANSITION (reason_code coverage_not_failed, coverage_closed or fee_changed), or CONCURRENT_MODIFICATION (retry with the same key).'],
         'PATCH patients/me/hmo-memberships/{id}' => ['NOT_FOUND: not your or your dependant\'s live card.', 'INVALID_STATE_TRANSITION (reason_code membership_in_use: number, name, plan and dates are fixed while a visit\'s coverage is being checked or was confirmed; membership_exists), or CONCURRENT_MODIFICATION (retry).'],
     ];

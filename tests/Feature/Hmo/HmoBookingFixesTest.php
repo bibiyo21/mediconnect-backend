@@ -6,6 +6,7 @@ use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Scheduling\Services\SlotHolds;
+use App\Modules\Users\Models\User;
 use App\Shared\Logging\RedactSensitiveData;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
@@ -44,6 +45,12 @@ beforeEach(function () {
     hmo_accredit($this->locationId, $this->hmo, $this->reviewer);
 });
 
+function hmo_child(array $headers): string
+{
+    return hmo_call('POST', 'patients/me/dependents', $headers, ['first_name' => 'Ben', 'last_name' => 'Santos', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+        'guardian_attestation' => true, 'guardian_attestation_version' => (string) config('mediconnect.dependents.guardian_attestation_version')])->assertCreated()->json('data.id');
+}
+
 function hmo_check_id(): string
 {
     return (string) DB::table('hmo_coverage_checks')->value('id');
@@ -70,7 +77,7 @@ it('fixes a card while its visit is being checked and after it was confirmed, bu
 
 it('keeps a moved HMO visit CONFIRMED and asks the clinic again, on another date or the same one', function (int $slot) {
     $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
-    hmo_call('PATCH', 'hmos/coverage-checks/'.hmo_check_id(), $this->manager, ['status' => 'VERIFIED', 'loa_reference' => 'LOA-1', 'notes' => 'Synthetic'])->assertOk();
+    hmo_answer($this->manager, hmo_check_id(), ['status' => 'VERIFIED', 'loa_reference' => 'LOA-1', 'notes' => 'Synthetic'])->assertOk();
     DB::table('hmo_doctor_acceptance')->update(['loa_required' => true]);
     $hold = hmo_hold($this->headers, $slot === 0 ? $this->nextWeek : $this->slots[$slot]);
 
@@ -82,7 +89,7 @@ it('keeps a moved HMO visit CONFIRMED and asks the clinic again, on another date
         ->and(DB::table('doctor_availability_slots')->where('id', $this->slots[0])->value('status'))->toBe('OPEN');
     // The clinic can answer again; an LOA is now required.
     hmo_decide($this->manager, $check->id, 'VERIFIED')->assertStatus(422)->assertJsonPath('reason_code', 'loa_reference_required');
-    hmo_call('PATCH', "hmos/coverage-checks/{$check->id}", $this->manager, ['status' => 'VERIFIED', 'loa_reference' => 'LOA-2'])->assertOk();
+    hmo_answer($this->manager, $check->id, ['status' => 'VERIFIED', 'loa_reference' => 'LOA-2'])->assertOk();
     expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
 })->with(['another date' => 0, 'same date' => 3]);
 
@@ -125,8 +132,10 @@ it('caps upcoming HMO visits per patient, without blocking other holds or a move
 
 it('caps upcoming HMO visits across one account\'s patients', function () {
     config(['hmo.limits.upcoming_per_account' => 1]);
+    $child = hmo_child($this->headers);
     hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
-    hmo_book($this->headers, $this->slots[1], $this->card)->assertStatus(422)
+    $hold = hmo_call('POST', 'availability/holds', $this->headers, ['slot_id' => $this->slots[1], 'patient_profile_id' => $child])->assertCreated()->json('data.reservation_id');
+    hmo_call('POST', 'appointments', $this->headers, ['reservation_id' => $hold, 'payer_type' => 'HMO', 'hmo_membership_id' => hmo_membership($child, $this->hmo, hash: 'b')])->assertStatus(422)
         ->assertJsonPath('errors.reservation_id.0', 'Your account already has 1 upcoming HMO appointments. Cancel one or pay for this one yourself.');
 });
 
@@ -145,7 +154,7 @@ it('caps the holds of one account across its dependants', function () {
     expect(fn () => $hold(4, $others[1]))->toThrow(ValidationException::class);
 });
 
-it('can be answered after UNAVAILABLE, never by the patient, and lets an authorized guardian consent for a dependant', function () {
+it('can be answered after UNAVAILABLE, never by the patient', function () {
     hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
     app(RoleAssignment::class)->assignApproved($this->patient, Role::Admin);
     hmo_decide($this->headers, hmo_check_id(), 'VERIFIED')->assertForbidden();
@@ -153,6 +162,100 @@ it('can be answered after UNAVAILABLE, never by the patient, and lets an authori
     hmo_decide($this->manager, hmo_check_id(), 'VERIFIED')->assertOk();
     expect(DB::table('hmo_coverage_checks')->value('status'))->toBe('VERIFIED');
 });
+
+it('lets a guardian consent for a dependant only while the link is authorized', function () {
+    $child = hmo_child($this->headers);
+    $hold = hmo_call('POST', 'availability/holds', $this->headers, ['slot_id' => $this->slots[0], 'patient_profile_id' => $child])->assertCreated()->json('data.reservation_id');
+    hmo_call('POST', 'appointments', $this->headers, ['reservation_id' => $hold, 'payer_type' => 'HMO', 'hmo_membership_id' => hmo_membership($child, $this->hmo, hash: 'b')])->assertCreated();
+    hmo_decide($this->manager, hmo_check_id(), 'REJECTED')->assertOk();
+    $consent = fn () => hmo_call('POST', 'hmos/coverage-checks/'.hmo_check_id().'/self-pay-consent', $this->headers, ['consent' => true, 'accepted_fee_amount' => 65000]);
+
+    $link = (array) DB::table('dependents')->where('dependent_patient_profile_id', $child)->first();
+    hmo_call('DELETE', "patients/me/dependents/{$child}", $this->headers)->assertOk();
+    $consent()->assertNotFound();
+    expect(DB::table('consent_records')->where('consent_type', 'SELF_PAY_FALLBACK')->count())->toBe(0);
+
+    DB::table('dependents')->where('dependent_patient_profile_id', $child)->update(array_diff_key($link, ['id' => true]));
+    $consent()->assertOk();
+    expect(DB::table('consent_records')->where('consent_type', 'SELF_PAY_FALLBACK')->value('subject_patient_profile_id'))->toBe($child);
+});
+
+it('refuses an answer for a time the visit has left', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    $check = hmo_check_id();
+    $seen = hmo_call('GET', "hmos/coverage-checks?clinic_location_id={$this->locationId}", $this->manager)->json('data.0.appointment.starts_at');
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk();
+
+    hmo_call('PATCH', "hmos/coverage-checks/{$check}", $this->manager, ['status' => 'VERIFIED', 'expected_starts_at' => $seen])->assertStatus(409)->assertJsonPath('reason_code', 'visit_moved');
+    hmo_call('PATCH', "hmos/coverage-checks/{$check}", $this->manager, ['status' => 'REJECTED'])->assertStatus(422)->assertJsonPath('reason_code', 'expected_starts_at_required');
+    expect(DB::table('hmo_coverage_checks')->value('status'))->toBe('PENDING');
+    hmo_decide($this->manager, $check, 'VERIFIED')->assertOk();
+});
+
+it('moves a visit the patient agreed to pay for without any HMO check, keeping the check and consent', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    hmo_decide($this->manager, hmo_check_id(), 'REJECTED')->assertOk();
+    hmo_call('POST', 'hmos/coverage-checks/'.hmo_check_id().'/self-pay-consent', $this->headers, ['consent' => true, 'accepted_fee_amount' => 65000])->assertOk();
+    $before = DB::table('hmo_coverage_checks')->sole();
+    DB::table('hmo_memberships')->update(['retired_at' => now()]);
+    DB::table('hmo_clinic_accreditations')->update(['verification_status' => 'PENDING']);
+
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => hmo_hold($this->headers, $this->nextWeek)])->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+
+    expect(DB::table('hmo_coverage_checks')->sole())->toEqual($before);
+});
+
+it('locks the check before the card when a visit moves, the order an erasure uses', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    $hold = hmo_hold($this->headers, $this->slots[3]);
+    DB::enableQueryLog();
+
+    hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => $hold])->assertOk();
+
+    $sql = array_column(DB::getQueryLog(), 'query');
+    $first = fn (string $table, string $lock) => array_key_first(array_filter($sql, fn (string $q) => str_contains($q, "from \"{$table}\"") && str_contains($q, $lock)));
+    expect($first('hmo_coverage_checks', 'for update'))->toBeLessThan($first('hmo_memberships', 'for share'));
+});
+
+it('lets a card be edited once its verified visit ended, and the check keeps what was verified', function () {
+    DB::table('hmo_memberships')->update(['membership_number_encrypted' => Crypt::encryptString('SYN-0001'), 'member_name_encrypted' => Crypt::encryptString('Synthetic Member'),
+        'membership_number_last4' => '0001', 'valid_until' => '2027-12-31']);
+    hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
+    hmo_decide($this->manager, hmo_check_id(), 'VERIFIED')->assertOk();
+    DB::table('appointments')->update(['status' => 'COMPLETED']);
+
+    hmo_edit($this->headers, $this->card, ['membership_number' => 'SYN-9999', 'valid_until' => '2028-12-31'])->assertOk();
+
+    $check = DB::table('hmo_coverage_checks')->sole();
+    expect([$check->status, $check->card_last4, $check->card_valid_until])->toBe(['VERIFIED', '0001', '2027-12-31']);
+    hmo_call('GET', "hmos/coverage-checks?clinic_location_id={$this->locationId}&status=VERIFIED", $this->manager)->assertOk();
+});
+
+it('adds nothing to money or payouts when an HMO visit is completed, a no-show or cancelled by the provider', function (string $end) {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
+    $doctor = session_for(User::findOrFail($this->doctor->user_id));
+    $post = fn (array $headers, string $action, array $body = []) => hmo_call('POST', "appointments/{$id}/{$action}", $headers, $body);
+
+    if ($end === 'COMPLETED') {
+        $this->travelTo(CarbonImmutable::parse('2027-03-08 09:00', 'Asia/Manila'));
+        $doctor = session_for(User::findOrFail($this->doctor->user_id));
+        $post(session_for(clinic_member($this->clinicId, Role::ClinicStaff)[0]), 'check-in')->assertOk();
+        $post($doctor, 'complete')->assertOk();
+    } elseif ($end === 'NO_SHOW') {
+        $this->travelTo(CarbonImmutable::parse('2027-03-08 10:00', 'Asia/Manila'));
+        $doctor = session_for(User::findOrFail($this->doctor->user_id));
+        $post($doctor, 'no-show')->assertOk();
+    } else {
+        $post($doctor, 'cancel', ['reason' => 'DOCTOR_UNAVAILABLE'])->assertOk();
+    }
+
+    expect(DB::table('appointments')->value('status'))->toBe($end)
+        ->and(DB::table('payments')->count())->toBe(0)->and(DB::table('refunds')->count())->toBe(0)
+        ->and(DB::table('financial_ledger')->count())->toBe(0);
+    $this->travel(10)->days();
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    expect(withdrawable($finance, $this->doctor->id))->toBe(0);
+})->with(['completed' => 'COMPLETED', 'no-show' => 'NO_SHOW', 'provider cancel' => 'CANCELLED']);
 
 it('records who read the check list', function () {
     hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();

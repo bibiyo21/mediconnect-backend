@@ -79,7 +79,7 @@ it('never confirms a card that was changed, when the edit and the clinic\'s answ
     $check = (string) DB::table('hmo_coverage_checks')->value('id');
 
     $outcomes = wi_outcomes(wi_race([
-        fn () => app(CoverageDecisions::class)->decide(User::query()->findOrFail($by), $check, ['status' => 'VERIFIED'])->id,
+        fn () => app(CoverageDecisions::class)->decide(User::query()->findOrFail($by), $check, ['status' => 'VERIFIED', 'expected_starts_at' => Appointment::query()->sole()->starts_at->toIso8601ZuluString()])->id,
         fn () => app(HmoMemberships::class)->update($patient, $card, ['valid_until' => '2099-01-01'])->hmo_name,
     ]));
 

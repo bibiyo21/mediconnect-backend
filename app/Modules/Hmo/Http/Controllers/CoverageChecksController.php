@@ -29,13 +29,14 @@ final class CoverageChecksController
     /**
      * Record the answer of a coverage check.
      *
-     * Needs an `Idempotency-Key`. No answer changes the appointment. REJECTED and UNAVAILABLE charge nothing: the patient is told and may
+     * Needs an `Idempotency-Key`. An appointment check needs `expected_starts_at` (422 without it); `409 visit_moved` when the visit is no
+     * longer at that time: read the list again. No answer changes the appointment. REJECTED and UNAVAILABLE charge nothing: the patient is told and may
      * consent to pay or cancel. It can be answered until the visit ends. `409` with a reason_code when it was already answered, the visit no longer waits, or the card was
      * removed; `403 conflict_of_interest` for your own or your dependant's coverage.
      */
     public function update(DecideCoverageCheckRequest $request, string $id): JsonResponse
     {
-        /** @var array{status: string, loa_reference?: string|null, notes?: string|null} $data */
+        /** @var array{status: string, expected_starts_at?: string|null, loa_reference?: string|null, notes?: string|null} $data */
         $data = $request->validated();
 
         return ApiResponse::success(new CoverageCheckResource($this->decisions->decide($this->user($request), $id, $data)));
