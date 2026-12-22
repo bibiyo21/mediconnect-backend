@@ -66,9 +66,10 @@ final class AppointmentsController
     /**
      * Book an appointment from your hold.
      *
-     * Needs an `Idempotency-Key`. A priced appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free one is
-     * CONFIRMED. An HMO appointment is PENDING_CONFIRMATION: the clinic has to confirm coverage (`coverage` on the single read), nothing
-     * is charged, and the time is released at `hold_expires_at` if there is no confirmation. 422 when the card, the doctor or the clinic
+     * Needs an `Idempotency-Key`. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free
+     * one is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
+     * before or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or
+     * when the card, the doctor or the clinic
      * cannot be used for this visit. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`
      * when the time was busy: retry with the same key.
      */

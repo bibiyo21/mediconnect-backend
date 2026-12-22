@@ -264,3 +264,25 @@ it('takes a saved HMO card of the patient who registers, checks it, and opens a 
         ->and(DB::table('hmo_coverage_checks')->sole()->status)->toBe('PENDING')
         ->and(DB::table('payments')->count())->toBe(0);
 });
+
+it('tells the patient when a walk-in card is rejected, shows the answer, and keeps a skipped one in the clinic list (7B-1 findings)', function () {
+    doctor_in($this->w);
+    $hmo = hmo_org();
+    $card = hmo_membership($this->profile, $hmo);
+    $by = account(Role::Admin)->id;
+    DB::table('hmo_doctor_acceptance')->insert(['id' => (string) Str::uuid7(), 'doctor_profile_id' => $this->w['doctor']->id, 'hmo_id' => $hmo, 'clinic_location_id' => $this->w['location'],
+        'consultation_type' => 'IN_PERSON', 'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'verified_by' => $by, 'verified_at' => now(), 'created_by' => $by]);
+    DB::table('hmo_clinic_accreditations')->insert(['id' => (string) Str::uuid7(), 'clinic_location_id' => $this->w['location'], 'hmo_id' => $hmo,
+        'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'created_by' => $by]);
+    $entry = register_walkin($this->headers, patient_body($this->svc, $this->profile, ['payer_type' => 'HMO', 'hmo_membership_id' => $card]))->assertCreated()->json('data.id');
+    $check = DB::table('hmo_coverage_checks')->value('id');
+    $admin = session_for(account(Role::Admin));
+    hmo_call('PATCH', "patients/me/hmo-memberships/{$card}", $this->headers, ['membership_number' => 'SYN-9999'])->assertStatus(409)->assertJsonPath('reason_code', 'membership_in_use');
+    DB::table('walkin_queue_entries')->update(['status' => 'SKIPPED']);
+    expect(hmo_call('GET', "hmos/coverage-checks?clinic_location_id={$this->w['location']}", $admin)->assertOk()->json('data.0.id'))->toBe($check);
+
+    hmo_call('PATCH', "hmos/coverage-checks/{$check}", $admin, ['status' => 'REJECTED'])->assertOk();
+
+    expect(DB::table('notifications')->where('type', 'appointments.needs_attention')->count())->toBe(1);
+    hmo_call('GET', "walk-ins/{$entry}", $this->headers)->assertOk()->assertJsonPath('data.coverage.status', 'REJECTED')->assertJsonPath('data.coverage.hmo_name', 'Bituin Health Plans');
+});

@@ -126,14 +126,19 @@ final class AppointmentRescheduling
         $slot = $this->slots->lockForBooking($hold->doctor_availability_slot_id);
         $this->assertSameTerms($appointment, $slot);
         // The card, the doctor's acceptance and the accreditation must also hold on the new date.
+        $covered = null;
         if ($appointment->payer_type === 'HMO') {
-            $this->coverage->prepare((string) $appointment->getAttribute('hmo_membership_id'), $appointment->patient_profile_id, $slot->doctorProfileId,
+            $covered = $this->coverage->prepare((string) $appointment->getAttribute('hmo_membership_id'), $appointment->patient_profile_id, $slot->doctorProfileId,
                 (string) $slot->clinicLocationId, $slot->consultationType, $slot->startsAt->setTimezone($slot->timezone)->toDateString());
         }
 
         $oldSlotId = $appointment->getAttribute('doctor_availability_slot_id');
         $this->states->moved($appointment, $slot, $actor);
         $hold->forceFill(['appointment_id' => $appointment->id, 'status' => 'CONVERTED'])->save();
+        // Owner decision 2026-12-22: HMO never holds up the visit. It stays CONFIRMED and the clinic is asked about coverage again.
+        if ($covered !== null) {
+            $this->coverage->reopen($covered, $appointment->id);
+        }
         $this->slots->markBooked($slot->id);
         if (is_string($oldSlotId)) {
             $this->slots->release([$oldSlotId]);

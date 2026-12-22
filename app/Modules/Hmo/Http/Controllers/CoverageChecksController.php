@@ -29,8 +29,8 @@ final class CoverageChecksController
     /**
      * Record the answer of a coverage check.
      *
-     * Needs an `Idempotency-Key`. VERIFIED confirms a PENDING_CONFIRMATION appointment. REJECTED and UNAVAILABLE charge nothing: the patient
-     * is told and may consent to pay. `409` with a reason_code when it was already answered, the visit no longer waits, or the card was
+     * Needs an `Idempotency-Key`. No answer changes the appointment. REJECTED and UNAVAILABLE charge nothing: the patient is told and may
+     * consent to pay or cancel. It can be answered until the visit ends. `409` with a reason_code when it was already answered, the visit no longer waits, or the card was
      * removed; `403 conflict_of_interest` for your own or your dependant's coverage.
      */
     public function update(DecideCoverageCheckRequest $request, string $id): JsonResponse
@@ -44,9 +44,9 @@ final class CoverageChecksController
     /**
      * Consent to pay yourself after coverage failed.
      *
-     * Needs an `Idempotency-Key`. Only for your own or your dependant's appointment whose check is REJECTED or UNAVAILABLE and still held.
-     * The appointment becomes a self-pay PENDING_PAYMENT one (CONFIRMED if the fee is zero) with a new payment hold; nothing is charged
-     * until you pay it with POST /payments. `409 fee_changed` when the accepted fee is not the booked one.
+     * Needs an `Idempotency-Key`. Only for your own or your dependant's appointment whose check is REJECTED or UNAVAILABLE and not ended.
+     * Only the consent is recorded: the visit stays as it is and the fee is settled at the clinic. `409 fee_changed` when the accepted fee
+     * is not the booked one.
      */
     public function selfPayConsent(SelfPayConsentRequest $request, string $id): JsonResponse
     {

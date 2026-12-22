@@ -2,6 +2,7 @@
 
 namespace App\Modules\Hmo\Services;
 
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Hmo\Contracts\ErasesPatientMemberships;
 use App\Modules\Hmo\Contracts\OrganizationLocks;
@@ -24,6 +25,8 @@ use Illuminate\Support\Str;
  */
 final class HmoMemberships implements ErasesPatientMemberships
 {
+    private const CHECKED_FIELDS = ['membership_number', 'member_name', 'hmo_plan_id', 'valid_from', 'valid_until'];
+
     public function __construct(private readonly OrganizationLocks $locks, private readonly RecordsAudit $audit) {}
 
     /** @return LengthAwarePaginator<int, \stdClass> */
@@ -93,6 +96,10 @@ final class HmoMemberships implements ErasesPatientMemberships
 
         $this->write(function () use ($user, $id, $data, $number) {
             $membership = $this->lockOwn($user, $id);
+            // What the clinic is checking, or has confirmed, must stay what it saw. A renewed or corrected card is saved as a new one.
+            if (array_intersect(array_keys($data), self::CHECKED_FIELDS) !== [] && $this->inUse($id)) {
+                throw new HmoRefused('membership_in_use', 'This card is used by a visit whose coverage is being checked or was confirmed. Save a new card instead.');
+            }
             foreach (['hmo_plan_id', 'principal_member_id', 'relationship_to_principal', 'valid_from', 'valid_until'] as $field) {
                 if (array_key_exists($field, $data)) {
                     $membership->setAttribute($field, $data[$field]);
@@ -113,6 +120,16 @@ final class HmoMemberships implements ErasesPatientMemberships
         return $this->views($user, [$id])[0];
     }
 
+    private function inUse(string $id): bool
+    {
+        return DB::table('hmo_coverage_checks as c')->leftJoin('appointments as a', 'a.id', '=', 'c.appointment_id')->leftJoin('walkin_queue_entries as e', 'e.id', '=', 'c.walkin_queue_entry_id')
+            ->where('c.hmo_membership_id', $id)->whereNull('c.self_pay_fallback_consent_id')
+            ->where(fn ($q) => $q->where('c.status', 'VERIFIED')->orWhere(fn ($open) => $open->whereIn('c.status', ['NOT_CHECKED', 'PENDING', 'UNAVAILABLE'])
+                ->where(fn ($live) => $live->whereIn('a.status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live()))
+                    ->orWhereIn('e.status', CoverageDecisions::OPEN_ENTRIES))))
+            ->exists();
+    }
+
     public function retire(User $user, string $id): void
     {
         $this->write(function () use ($user, $id) {
@@ -123,13 +140,15 @@ final class HmoMemberships implements ErasesPatientMemberships
 
     public function erasePatientMemberships(string $patientProfileId): void
     {
-        foreach (DB::table('hmo_memberships')->where('patient_profile_id', $patientProfileId)->orderBy('id')->pluck('id') as $id) {
+        $ids = DB::table('hmo_memberships')->where('patient_profile_id', $patientProfileId)->orderBy('id')->pluck('id');
+        // Checks before memberships: the order a coverage answer locks them in.
+        DB::table('hmo_coverage_checks')->whereIn('hmo_membership_id', $ids)->update(['loa_reference_encrypted' => null, 'notes_encrypted' => null, 'updated_at' => now()]);
+        foreach ($ids as $id) {
             DB::table('hmo_memberships')->where('id', $id)->update([
                 'membership_number_encrypted' => Crypt::encryptString('ERASED'), 'membership_number_hash' => hash('sha256', random_bytes(32)),
                 'membership_number_last4' => null, 'member_name_encrypted' => Crypt::encryptString('Deleted Patient'),
                 'retired_at' => DB::raw('COALESCE(retired_at, now())'), 'updated_at' => now(),
             ]);
-            DB::table('hmo_coverage_checks')->where('hmo_membership_id', $id)->update(['loa_reference_encrypted' => null, 'notes_encrypted' => null, 'updated_at' => now()]);
         }
     }
 

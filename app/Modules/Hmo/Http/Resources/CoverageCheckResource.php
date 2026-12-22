@@ -31,7 +31,8 @@ final class CoverageCheckResource extends JsonResource
             'membership_number_masked' => $r->membership_number_last4 === null ? null : '••••'.$r->membership_number_last4,
             'loa_required' => $r->loa_required === null ? null : (bool) $r->loa_required,
             'checked_at' => $at($r->checked_at),
-            'decide_by' => $at($r->expires_at),
+            /** The patient agreed to pay the fee themselves. */
+            'self_pay_consented' => $r->self_pay_fallback_consent_id !== null,
             'created_at' => (string) $at($r->created_at),
         ];
     }

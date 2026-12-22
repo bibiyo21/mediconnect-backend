@@ -260,7 +260,7 @@ final class WalkInRegistration
         ])->save();
 
         if ($covered !== null) {
-            $this->coverage->open($covered, null, $entry->id, $doctorId, $locationId, null);
+            $this->coverage->open($covered, null, $entry->id, $doctorId, $locationId);
         }
 
         $this->record($c, $queue, $entry, $status, $created, $overridden, $held, $capacity);

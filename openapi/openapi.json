@@ -7521,7 +7521,7 @@
             },
             "post": {
                 "operationId": "appointments.store",
-                "description": "Needs an `Idempotency-Key`. A priced appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free one is\nCONFIRMED. An HMO appointment is PENDING_CONFIRMATION: the clinic has to confirm coverage (`coverage` on the single read), nothing\nis charged, and the time is released at `hold_expires_at` if there is no confirmation. 422 when the card, the doctor or the clinic\ncannot be used for this visit. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
+                "description": "Needs an `Idempotency-Key`. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic\ncannot be used for this visit. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
                 "summary": "Book an appointment from your hold",
                 "tags": [
                     "Appointments"
@@ -12987,7 +12987,7 @@
         "/hmos/coverage-checks/{id}": {
             "patch": {
                 "operationId": "coverageChecks.update",
-                "description": "Needs an `Idempotency-Key`. VERIFIED confirms a PENDING_CONFIRMATION appointment. REJECTED and UNAVAILABLE charge nothing: the patient\nis told and may consent to pay. `409` with a reason_code when it was already answered, the visit no longer waits, or the card was\nremoved; `403 conflict_of_interest` for your own or your dependant's coverage.",
+                "description": "Needs an `Idempotency-Key`. No answer changes the appointment. REJECTED and UNAVAILABLE charge nothing: the patient is told and may\nconsent to pay or cancel. It can be answered until the visit ends. `409` with a reason_code when it was already answered, the visit no longer waits, or the card was\nremoved; `403 conflict_of_interest` for your own or your dependant's coverage.",
                 "summary": "Record the answer of a coverage check",
                 "tags": [
                     "CoverageChecks"
@@ -13070,6 +13070,26 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such check, or no authority at its location.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code coverage_already_decided, coverage_closed, membership_retired, membership_not_valid_on_date, membership_pending_organization, hmo_not_accepted or clinic_not_accredited), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -13085,7 +13105,7 @@
         "/hmos/coverage-checks/{id}/self-pay-consent": {
             "post": {
                 "operationId": "coverageChecks.selfPayConsent",
-                "description": "Needs an `Idempotency-Key`. Only for your own or your dependant's appointment whose check is REJECTED or UNAVAILABLE and still held.\nThe appointment becomes a self-pay PENDING_PAYMENT one (CONFIRMED if the fee is zero) with a new payment hold; nothing is charged\nuntil you pay it with POST /payments. `409 fee_changed` when the accepted fee is not the booked one.",
+                "description": "Needs an `Idempotency-Key`. Only for your own or your dependant's appointment whose check is REJECTED or UNAVAILABLE and not ended.\nOnly the consent is recorded: the visit stays as it is and the fee is settled at the clinic. `409 fee_changed` when the accepted fee\nis not the booked one.",
                 "summary": "Consent to pay yourself after coverage failed",
                 "tags": [
                     "CoverageChecks"
@@ -13176,6 +13196,26 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such check, or it is not yours or your dependant's.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code coverage_not_failed, coverage_closed or fee_changed), or CONCURRENT_MODIFICATION (retry with the same key).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -15441,6 +15481,26 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: not your or your dependant's live card.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code membership_in_use: number, name, plan and dates are fixed while a visit's coverage is being checked or was confirmed; membership_exists), or CONCURRENT_MODIFICATION (retry).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -26482,7 +26542,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "The HMO coverage check of this booking, else null. Coverage is confirmed by the clinic, never implied by choosing an HMO.\nREJECTED or UNAVAILABLE on a PENDING_CONFIRMATION appointment: nothing is charged; the patient may consent to pay the `fee`\n(POST /hmos/coverage-checks/{id}/self-pay-consent) before `decide_by`. It stays after a change to self-pay.",
+                        "description": "HMO only. A visit is confirmed whatever coverage says. When the status is REJECTED or UNAVAILABLE the patient may consent to\npay (POST /hmos/coverage-checks/{id}/self-pay-consent) or cancel.",
                         "properties": {
                             "id": {
                                 "type": "string"
@@ -26510,11 +26570,8 @@
                                     "null"
                                 ]
                             },
-                            "decide_by": {
-                                "type": [
-                                    "string",
-                                    "null"
-                                ]
+                            "self_pay_consented": {
+                                "type": "boolean"
                             }
                         },
                         "required": [
@@ -26522,7 +26579,7 @@
                             "status",
                             "loa_required",
                             "checked_at",
-                            "decide_by"
+                            "self_pay_consented"
                         ]
                     },
                     "doctor_service_mode_id": {
@@ -28482,11 +28539,9 @@
                             "null"
                         ]
                     },
-                    "decide_by": {
-                        "type": [
-                            "string",
-                            "null"
-                        ]
+                    "self_pay_consented": {
+                        "type": "boolean",
+                        "description": "The patient agreed to pay the fee themselves."
                     },
                     "created_at": {
                         "type": "string"
@@ -28503,7 +28558,7 @@
                     "membership_number_masked",
                     "loa_required",
                     "checked_at",
-                    "decide_by",
+                    "self_pay_consented",
                     "created_at"
                 ],
                 "title": "CoverageCheckResource"
@@ -30133,7 +30188,18 @@
                             "proposal_provider_only",
                             "not_awaiting_payment",
                             "hold_expired",
-                            "payment_in_progress"
+                            "payment_in_progress",
+                            "coverage_already_decided",
+                            "coverage_closed",
+                            "coverage_not_failed",
+                            "fee_changed",
+                            "membership_in_use",
+                            "membership_retired",
+                            "membership_not_valid_on_date",
+                            "membership_pending_organization",
+                            "hmo_not_accepted",
+                            "clinic_not_accredited",
+                            "loa_reference_required"
                         ]
                     },
                     "request_id": {
@@ -36033,6 +36099,28 @@
                                     "card_name_text"
                                 ]
                             },
+                            "coverage": {
+                                "type": [
+                                    "object",
+                                    "null"
+                                ],
+                                "description": "The clinic's answer for a saved HMO card, with the organization's name; null without one.",
+                                "properties": {
+                                    "status": {
+                                        "type": "string"
+                                    },
+                                    "hmo_name": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "required": [
+                                    "status",
+                                    "hmo_name"
+                                ]
+                            },
                             "estimate": {
                                 "type": [
                                     "object",
@@ -36133,6 +36221,7 @@
                             "called_at",
                             "recall_count",
                             "hmo_claim",
+                            "coverage",
                             "estimate",
                             "consultation_id",
                             "guest_phone",
@@ -36437,6 +36526,28 @@
                                     "may_not_be_served_today",
                                     "wait_status"
                                 ]
+                            },
+                            "coverage": {
+                                "type": [
+                                    "object",
+                                    "null"
+                                ],
+                                "description": "The clinic's answer for a saved HMO card (PENDING, VERIFIED, REJECTED, UNAVAILABLE, EXPIRED); null without one.",
+                                "properties": {
+                                    "status": {
+                                        "type": "string"
+                                    },
+                                    "hmo_name": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "required": [
+                                    "status",
+                                    "hmo_name"
+                                ]
                             }
                         },
                         "required": [
@@ -36457,7 +36568,8 @@
                             "payer_type",
                             "registered_at",
                             "arrived_at",
-                            "estimate"
+                            "estimate",
+                            "coverage"
                         ]
                     }
                 ],

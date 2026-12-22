@@ -8,12 +8,10 @@ use App\Modules\Scheduling\Services\SlotHolds;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
-use Illuminate\Testing\TestResponse;
 
 /*
- * Increment 7B-1: HMO booking waits for the clinic's coverage answer and never charges; paying yourself needs explicit consent; the doctor
- * search filter shows verified, in-date acceptance only (D-29). Synthetic organizations and numbers only.
+ * Increment 7B-1: an HMO booking is CONFIRMED at once with a PENDING coverage check and never charges (owner decision 2026-12-22); paying
+ * yourself needs explicit consent; the doctor search filter shows verified, in-date acceptance only (D-29). Synthetic organizations and numbers only.
  */
 
 beforeEach(function () {
@@ -42,47 +40,19 @@ beforeEach(function () {
     hmo_accredit($this->locationId, $this->hmo, $this->reviewer);
 });
 
-function hmo_accept(string $doctorId, string $hmoId, ?string $locationId, string $by, array $extra = []): string
-{
-    $id = (string) Str::uuid7();
-    $status = $extra['verification_status'] ?? 'VERIFIED';
-    DB::table('hmo_doctor_acceptance')->insert(['id' => $id, 'doctor_profile_id' => $doctorId, 'hmo_id' => $hmoId, 'clinic_location_id' => $locationId,
-        'consultation_type' => $locationId === null ? 'ONLINE' : 'IN_PERSON', 'effective_from' => '2027-01-01', 'created_by' => $by, 'created_at' => now(), 'updated_at' => now(),
-        ...$extra, 'verification_status' => $status, 'verified_by' => $status === 'VERIFIED' ? $by : null, 'verified_at' => $status === 'VERIFIED' ? now() : null]);
-
-    return $id;
-}
-
-function hmo_accredit(string $locationId, string $hmoId, string $by): void
-{
-    DB::table('hmo_clinic_accreditations')->insert(['id' => (string) Str::uuid7(), 'clinic_location_id' => $locationId, 'hmo_id' => $hmoId,
-        'effective_from' => '2027-01-01', 'verification_status' => 'VERIFIED', 'created_by' => $by, 'created_at' => now(), 'updated_at' => now()]);
-}
-
-function hmo_hold(array $headers, string $slotId): string
-{
-    return hmo_call('POST', 'availability/holds', $headers, ['slot_id' => $slotId])->assertCreated()->json('data.reservation_id');
-}
-
-function hmo_book(array $headers, string $slotId, string $card): TestResponse
-{
-    return hmo_call('POST', 'appointments', $headers, ['reservation_id' => hmo_hold($headers, $slotId), 'payer_type' => 'HMO', 'hmo_membership_id' => $card]);
-}
-
-function hmo_decide(array $headers, string $checkId, string $status): TestResponse
-{
-    return hmo_call('PATCH', "hmos/coverage-checks/{$checkId}", $headers, ['status' => $status]);
-}
-
-it('books an HMO visit as PENDING_CONFIRMATION with a 24 hour hold, a PENDING check and nothing to pay', function () {
+it('books an HMO visit as CONFIRMED with a PENDING check, no hold, no expiry and nothing to pay', function () {
     $data = hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated()->json('data');
 
-    expect($data['status'])->toBe('PENDING_CONFIRMATION')->and($data['payer_type'])->toBe('HMO')
-        ->and($data['hold_expires_at'])->toBe(CarbonImmutable::now()->addDay()->utc()->toIso8601ZuluString());
+    expect($data['status'])->toBe('CONFIRMED')->and($data['payer_type'])->toBe('HMO')->and($data['hold_expires_at'])->toBeNull();
     $detail = hmo_call('GET', "appointments/{$data['id']}", $this->headers)->assertOk()->json('data');
-    expect($detail['coverage']['status'])->toBe('PENDING')->and($detail['allowed_actions'])->not->toContain('pay');
+    expect($detail['coverage']['status'])->toBe('PENDING')->and($detail['coverage']['self_pay_consented'])->toBeFalse()
+        ->and($detail['allowed_actions'])->not->toContain('pay')->toContain('cancel');
     hmo_call('POST', 'payments', $this->headers, ['payable_type' => 'APPOINTMENT', 'payable_id' => $data['id'], 'method' => 'GCASH'])->assertStatus(409);
-    expect(DB::table('payments')->count())->toBe(0);
+    expect(DB::table('payments')->count())->toBe(0)->and(DB::table('appointment_slot_reservations')->value('status'))->toBe('CONVERTED');
+
+    $this->travel(25)->hours();
+    app(SlotHolds::class)->expireDue();
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('hmo_coverage_checks')->value('status'))->toBe('PENDING');
 });
 
 it('refuses a card that is retired, not accepted, not accredited, pending review or somebody else\'s', function () {
@@ -100,7 +70,7 @@ it('refuses a card that is retired, not accepted, not accredited, pending review
     expect(DB::table('appointments')->count())->toBe(0)->and(DB::table('hmo_coverage_checks')->count())->toBe(0);
 });
 
-it('confirms on the clinic\'s VERIFIED answer, once, with the card masked', function () {
+it('records the clinic\'s VERIFIED answer once, with the card masked', function () {
     $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
     $check = DB::table('hmo_coverage_checks')->value('id');
     $list = hmo_call('GET', "hmos/coverage-checks?clinic_location_id={$this->locationId}", $this->manager)->assertOk();
@@ -108,8 +78,7 @@ it('confirms on the clinic\'s VERIFIED answer, once, with the card masked', func
 
     hmo_decide($this->manager, $check, 'VERIFIED')->assertOk()->assertJsonPath('data.status', 'VERIFIED');
 
-    expect(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CONFIRMED')
-        ->and(DB::table('appointment_slot_reservations')->value('status'))->toBe('CONVERTED');
+    expect(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CONFIRMED');
     hmo_decide($this->manager, $check, 'REJECTED')->assertStatus(409)->assertJsonPath('reason_code', 'coverage_already_decided');
     // No money was taken, so a cancel records nothing to refund.
     hmo_call('POST', "appointments/{$id}/cancel", $this->headers, ['reason' => 'SCHEDULE_CONFLICT'])->assertOk()->assertJsonPath('data.refund_eligibility', null);
@@ -125,10 +94,10 @@ it('hides checks from anyone without authority at the location, and refuses conf
     hmo_decide($this->headers, $check, 'VERIFIED')->assertForbidden();
     DB::table('hmo_memberships')->where('id', $this->card)->update(['retired_at' => now()]);
     hmo_decide($this->manager, $check, 'VERIFIED')->assertStatus(409)->assertJsonPath('reason_code', 'membership_retired');
-    expect(DB::table('appointments')->value('status'))->toBe('PENDING_CONFIRMATION');
+    expect(DB::table('hmo_coverage_checks')->value('status'))->toBe('PENDING');
 });
 
-it('charges nothing when coverage is rejected, and becomes self-pay only with the patient\'s consent to the booked fee', function () {
+it('keeps the visit and charges nothing when coverage is rejected; paying yourself is only recorded, at the booked fee', function () {
     $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
     $check = DB::table('hmo_coverage_checks')->value('id');
     $consent = fn (array $headers, int $fee = 65000, bool $yes = true) => hmo_call('POST', "hmos/coverage-checks/{$check}/self-pay-consent", $headers, ['consent' => $yes, 'accepted_fee_amount' => $fee]);
@@ -136,7 +105,7 @@ it('charges nothing when coverage is rejected, and becomes self-pay only with th
 
     hmo_decide($this->manager, $check, 'REJECTED')->assertOk();
 
-    expect(DB::table('appointments')->value('status'))->toBe('PENDING_CONFIRMATION')->and(DB::table('payments')->count())->toBe(0)
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')
         ->and(DB::table('notifications')->where('type', 'appointments.needs_attention')->count())->toBe(1);
     [, $stranger] = hmo_patient();
     $consent($stranger)->assertNotFound();
@@ -148,24 +117,21 @@ it('charges nothing when coverage is rejected, and becomes self-pay only with th
     $consent($this->headers)->assertOk()->assertJsonPath('data.appointment_id', $id);
 
     $row = DB::table('appointments')->first();
-    expect([$row->status, $row->payer_type, $row->hmo_membership_id, $row->hmo_coverage_check_id])->toBe(['PENDING_PAYMENT', 'SELF_PAY', null, $check])
+    expect([$row->status, $row->payer_type])->toBe(['CONFIRMED', 'HMO'])
         ->and(DB::table('consent_records')->where('consent_type', 'SELF_PAY_FALLBACK')->count())->toBe(1)
-        ->and(CarbonImmutable::parse(DB::table('appointment_slot_reservations')->value('expires_at'))->equalTo(CarbonImmutable::now()->addMinutes(10)))->toBeTrue()
         ->and(DB::table('payments')->count())->toBe(0);
     $consent($this->headers)->assertStatus(409);
-    hmo_call('POST', 'payments', $this->headers, ['payable_type' => 'APPOINTMENT', 'payable_id' => $id, 'method' => 'GCASH'])->assertCreated();
+    hmo_call('GET', "appointments/{$id}", $this->headers)->assertOk()->assertJsonPath('data.coverage.self_pay_consented', true);
 });
 
-it('expires an unanswered booking with its check, frees the time, and takes no late answer', function () {
-    hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
+it('closes an unanswered check when the visit is cancelled, and takes no late answer', function () {
+    $id = hmo_book($this->headers, $this->slots[0], $this->card)->json('data.id');
     $check = DB::table('hmo_coverage_checks')->value('id');
-    $this->travel(25)->hours();
-    hmo_decide(session_for(account(Role::Admin)), $check, 'VERIFIED')->assertStatus(409)->assertJsonPath('reason_code', 'coverage_closed');
+    hmo_call('POST', "appointments/{$id}/cancel", $this->headers, ['reason' => 'SCHEDULE_CONFLICT'])->assertOk();
 
-    app(SlotHolds::class)->expireDue();
-
-    expect(DB::table('appointments')->value('status'))->toBe('EXPIRED')->and(DB::table('hmo_coverage_checks')->value('status'))->toBe('EXPIRED')
+    expect(DB::table('hmo_coverage_checks')->value('status'))->toBe('EXPIRED')
         ->and(DB::table('doctor_availability_slots')->where('id', $this->slots[0])->value('status'))->toBe('OPEN');
+    hmo_decide($this->manager, $check, 'VERIFIED')->assertStatus(409);
 });
 
 it('clears the clinic\'s notes on the checks of an erased patient', function () {
@@ -198,4 +164,5 @@ it('moves a confirmed HMO visit only while the card, acceptance and accreditatio
 
     DB::table('hmo_memberships')->where('id', $this->card)->update(['retired_at' => null]);
     hmo_call('POST', "appointments/{$id}/reschedule", $this->headers, ['reservation_id' => $hold])->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+    expect(DB::table('hmo_coverage_checks')->sole()->status)->toBe('PENDING');
 });

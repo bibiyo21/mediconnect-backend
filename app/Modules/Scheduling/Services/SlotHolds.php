@@ -11,6 +11,7 @@ use App\Modules\Scheduling\Slots\AvailabilityInputs;
 use App\Modules\Scheduling\Slots\GeneratedSlot;
 use App\Modules\Scheduling\Slots\SlotGenerator;
 use App\Modules\Users\Models\User;
+use App\Shared\Database\BookingLocks;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
@@ -35,6 +36,9 @@ use Illuminate\Validation\ValidationException;
 final class SlotHolds
 {
     public const MAX_LIVE_HOLDS_PER_PATIENT = 2;
+
+    /** Own and dependants' together, so added profiles do not multiply the free holds. */
+    public const MAX_LIVE_HOLDS_PER_ACCOUNT = 4;
 
     public function __construct(
         private readonly SchedulingPolicies $policies,
@@ -61,6 +65,10 @@ final class SlotHolds
         try {
             $result = DB::transaction(function () use ($slot, $slotId, $patientProfileId, $actor, $idempotencyKey, $appointmentId, $notAfter, $currentStartsAt) {
                 DB::statement("SET LOCAL lock_timeout = '".(int) config('scheduling.hold_lock_timeout_ms', 3000)."ms'");
+                // The caps below are plain counts, so one account's and one patient's holds are taken one at a time.
+                if ($appointmentId === null) {
+                    BookingLocks::take($actor->id, $patientProfileId);
+                }
                 $now = CarbonImmutable::now();
 
                 // A hold past its expiry no longer counts, even if the expiry job has not run yet: on this
@@ -81,10 +89,15 @@ final class SlotHolds
                 }
 
                 // Times a clinic or doctor proposed are not the patient's own holds.
-                $live = DB::table('appointment_slot_reservations')->where('patient_profile_id', $patientProfileId)->where('status', 'ACTIVE')->where('expires_at', '>', $now)
-                    ->whereNotIn('id', DB::table('appointment_reschedule_proposals')->select('reservation_id'))->count();
-                if ($appointmentId === null && $live >= self::MAX_LIVE_HOLDS_PER_PATIENT) {
-                    throw ValidationException::withMessages(['slot_id' => ['You already have '.self::MAX_LIVE_HOLDS_PER_PATIENT.' times on hold. Release one or let it expire first.']]);
+                if ($appointmentId === null) {
+                    $live = DB::table('appointment_slot_reservations as r')->where('r.status', 'ACTIVE')->where('r.expires_at', '>', $now)
+                        ->whereNotIn('r.id', DB::table('appointment_reschedule_proposals')->select('reservation_id'));
+                    if ((clone $live)->where('r.patient_profile_id', $patientProfileId)->count() >= self::MAX_LIVE_HOLDS_PER_PATIENT) {
+                        throw ValidationException::withMessages(['slot_id' => ['You already have '.self::MAX_LIVE_HOLDS_PER_PATIENT.' times on hold. Release one or let it expire first.']]);
+                    }
+                    if ((clone $live)->where('r.booked_by_user_id', $actor->id)->count() >= self::MAX_LIVE_HOLDS_PER_ACCOUNT) {
+                        throw ValidationException::withMessages(['slot_id' => ['Your account already has '.self::MAX_LIVE_HOLDS_PER_ACCOUNT.' times on hold. Release one or let it expire first.']]);
+                    }
                 }
 
                 $policy = $this->policies->resolve((string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id);

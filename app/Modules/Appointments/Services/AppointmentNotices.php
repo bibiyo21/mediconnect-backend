@@ -19,7 +19,6 @@ final class AppointmentNotices
     {
         $body = match ($appointment->status) {
             'CONFIRMED' => 'Your appointment is confirmed.',
-            'PENDING_CONFIRMATION' => 'Your appointment request was saved. The clinic still has to confirm it.',
             default => 'Your appointment request was saved. Payment is needed to confirm it.',
         };
         $this->send($appointment, 'appointments.booking_created', 'Appointment booked', $body, 'A new appointment was added to your calendar.');
@@ -74,6 +73,13 @@ final class AppointmentNotices
     public function needsAttention(Appointment $appointment): void
     {
         $this->patients($appointment, 'appointments.needs_attention', 'Appointment needs your attention', 'Open the app to see an update on your appointment.');
+    }
+
+    public function walkInNeedsAttention(string $patientProfileId, string $entryId): void
+    {
+        foreach ($this->access->patientUserIds($patientProfileId) as $userId) {
+            $this->notifications->notify($userId, 'appointments.needs_attention', 'Your visit needs your attention', 'Open the app to see an update on your visit.', ['walkin_entry_id' => $entryId], false);
+        }
     }
 
     private function patients(Appointment $appointment, string $type, string $title, string $body): void

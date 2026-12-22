@@ -9,6 +9,7 @@ use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Audit\Contracts\RecordsConsents;
 use App\Modules\Audit\Enums\ConsentType;
 use App\Modules\Clinics\Contracts\ClinicAccess;
+use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
@@ -21,15 +22,16 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The clinic's manual coverage answer and the patient's consent to pay instead (§12.10, §15). No money moves here: a rejected check charges
- * nothing, and only the patient's consent makes the booking payable. Lock order: hold, appointment, check, membership.
+ * The clinic's manual coverage answer and the patient's consent to pay instead (§12.10, §15). No money moves here and no answer changes the
+ * visit (owner decision 2026-12-22): a rejection only tells the patient, who may consent to pay or cancel. Lock order: appointment, check,
+ * membership.
  */
 final class CoverageDecisions
 {
     private const PERMISSION = 'hmos.verify_coverage';
 
     /** A walk-in that can still be seen (a skipped one can be called back). */
-    private const OPEN_ENTRIES = ['REGISTERED', 'WAITING', 'CALLED', 'IN_CONSULTATION', 'SKIPPED'];
+    public const OPEN_ENTRIES = ['REGISTERED', 'WAITING', 'CALLED', 'IN_CONSULTATION', 'SKIPPED'];
 
     private const FAILED = ['REJECTED', 'UNAVAILABLE'];
 
@@ -38,6 +40,7 @@ final class CoverageDecisions
         private readonly ClinicAccess $clinics,
         private readonly RecordsAudit $audit,
         private readonly RecordsConsents $consents,
+        private readonly CoverageChecks $checks,
     ) {}
 
     /**
@@ -53,9 +56,12 @@ final class CoverageDecisions
         $perPage = (int) config('hmo.limits.coverage_list_per_page');
         $base = $this->query()->where('c.clinic_location_id', $locationId)->where('c.status', $status ?? 'PENDING')
             ->where(fn ($q) => $q->whereIn('a.status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live()))
-                ->orWhereIn('e.status', ['REGISTERED', 'WAITING', 'CALLED', 'IN_CONSULTATION']));
+                ->orWhereIn('e.status', self::OPEN_ENTRIES));
         $total = (clone $base)->count();
         $rows = $base->orderBy('c.created_at')->orderBy('c.id')->forPage($page, $perPage)->get($this->columns())->all();
+
+        // Patient names and visit times are read here (§26.2): who, where and how many, never whose.
+        $this->audit->record('hmo.coverage_checks_viewed', 'clinic_location', $locationId, ['count' => count($rows)]);
 
         return new LengthAwarePaginator($rows, $total, $perPage, $page);
     }
@@ -73,7 +79,7 @@ final class CoverageDecisions
         $this->locked(function () use ($user, $id, $data, $status, $seen) {
             $appointment = $seen->appointment_id === null ? null : $this->appointments->lock($seen->appointment_id);
             $entry = $seen->walkin_queue_entry_id === null ? null
-                : DB::table('walkin_queue_entries')->where('id', $seen->walkin_queue_entry_id)->sharedLock()->first(['status', 'patient_profile_id']);
+                : DB::table('walkin_queue_entries')->where('id', $seen->walkin_queue_entry_id)->sharedLock()->first(['status', 'patient_profile_id', 'walkin_queue_id']);
             $check = DB::table('hmo_coverage_checks')->where('id', $id)->lockForUpdate()->first() ?? throw HmoRefused::notFound('The coverage check');
 
             $patient = $appointment->patientProfileId ?? $entry?->patient_profile_id;
@@ -83,12 +89,17 @@ final class CoverageDecisions
             if (! in_array($check->status, ['PENDING', 'UNAVAILABLE'], true) || $check->self_pay_fallback_consent_id !== null) {
                 throw new HmoRefused('coverage_already_decided', 'This coverage check was already answered.');
             }
-            $waiting = $appointment === null ? in_array($entry?->status, self::OPEN_ENTRIES, true) : $appointment->awaitsCoverage();
+            $waiting = $appointment === null ? in_array($entry?->status, self::OPEN_ENTRIES, true) : $appointment->isOpen();
             if (! $waiting) {
                 throw new HmoRefused('coverage_closed', 'This visit is no longer waiting for a coverage answer.');
             }
-            if ($status === 'VERIFIED' && DB::table('hmo_memberships')->where('id', $check->hmo_membership_id)->sharedLock()->value('retired_at') !== null) {
-                throw new HmoRefused('membership_retired', 'The patient removed this HMO card. It cannot be confirmed.');
+            if ($status === 'VERIFIED') {
+                $this->assertStillEligible($check, (string) $patient, $appointment === null
+                    ? (string) DB::table('walkin_queues')->where('id', $entry?->walkin_queue_id)->value('local_date')
+                    : $appointment->startsAt->setTimezone($appointment->timezone)->toDateString());
+                if ($check->loa_required === true && trim((string) ($data['loa_reference'] ?? '')) === '') {
+                    throw HmoRefused::field('loa_reference', 'loa_reference_required', 'This HMO needs an approval (LOA) reference before coverage can be confirmed.');
+                }
             }
 
             DB::table('hmo_coverage_checks')->where('id', $id)->update([
@@ -97,13 +108,16 @@ final class CoverageDecisions
                 'notes_encrypted' => isset($data['notes']) ? Crypt::encryptString($data['notes']) : null,
             ]);
             $this->audit->record('hmo.coverage_decided', 'hmo_coverage_check', $id, ['from' => $check->status, 'to' => $status]);
-            if ($appointment === null) {
+            if ($status === 'VERIFIED') {
                 return;
             }
-            if ($status === 'VERIFIED') {
-                $this->appointments->confirmCovered($appointment->id, $user, $this->actorType($user));
-            } else {
-                $this->appointments->coverageNeedsAttention($appointment->id);
+            // Repeating the same answer tells the patient nothing new.
+            if ($check->status !== $status) {
+                if ($appointment === null) {
+                    $this->appointments->walkInNeedsAttention((string) $patient, (string) $seen->walkin_queue_entry_id);
+                } else {
+                    $this->appointments->coverageNeedsAttention($appointment->id);
+                }
             }
         });
 
@@ -111,7 +125,8 @@ final class CoverageDecisions
     }
 
     /**
-     * The patient agrees to pay the fee shown because coverage failed (§15). The booking becomes an ordinary unpaid self-pay one.
+     * The patient agrees to pay the fee shown because coverage failed (§15). Only the consent is recorded: the visit stays as it is and
+     * the fee is settled at the clinic.
      *
      * @return string the appointment id
      */
@@ -130,7 +145,7 @@ final class CoverageDecisions
             if (! in_array($check->status, self::FAILED, true)) {
                 throw new HmoRefused('coverage_not_failed', 'Paying yourself is offered only when the clinic could not confirm coverage.');
             }
-            if ($check->self_pay_fallback_consent_id !== null || ! $appointment->awaitsCoverage()) {
+            if ($check->self_pay_fallback_consent_id !== null || ! $appointment->isOpen()) {
                 throw new HmoRefused('coverage_closed', 'This booking can no longer be changed. Please book again.');
             }
             // The client's number never sets a price: it only proves which fee the patient was shown.
@@ -140,10 +155,19 @@ final class CoverageDecisions
             $consent = $this->consents->record($user->id, ConsentType::SelfPayFallback, (string) config('hmo.self_pay_consent_version'), true, $appointment->patientProfileId);
             DB::table('hmo_coverage_checks')->where('id', $id)->update(['self_pay_fallback_consent_id' => $consent, 'updated_at' => now()]);
             $this->audit->record('hmo.self_pay_consented', 'hmo_coverage_check', $id, ['appointment_id' => $appointment->id, 'fee_amount' => $appointment->feeAmount]);
-            $this->appointments->switchToSelfPay($appointment->id, $user);
         });
 
         return $seen->appointment_id;
+    }
+
+    /** The card, the doctor's acceptance and the accreditation must still hold when the clinic confirms, not only when the visit was booked. */
+    private function assertStillEligible(\stdClass $check, string $patientProfileId, string $date): void
+    {
+        try {
+            $this->checks->prepare($check->hmo_membership_id, $patientProfileId, $check->doctor_profile_id, $check->clinic_location_id, 'IN_PERSON', $date);
+        } catch (HmoRefused $e) {
+            throw new HmoRefused($e->reasonCode(), $e->getMessage());
+        }
     }
 
     /** @param  \Closure(): void  $work */
@@ -157,11 +181,6 @@ final class CoverageDecisions
             }
             throw $e;
         }
-    }
-
-    private function actorType(User $user): string
-    {
-        return $user->hasRole('ADMIN') ? 'ADMIN' : 'STAFF';
     }
 
     private function find(string $id): \stdClass
@@ -180,7 +199,7 @@ final class CoverageDecisions
     /** @return list<string> the card number never leaves the database except masked */
     private function columns(): array
     {
-        return ['c.id', 'c.appointment_id', 'c.walkin_queue_entry_id', 'c.clinic_location_id', 'c.status', 'c.loa_required', 'c.checked_at', 'c.expires_at', 'c.created_at',
+        return ['c.id', 'c.appointment_id', 'c.walkin_queue_entry_id', 'c.clinic_location_id', 'c.status', 'c.loa_required', 'c.checked_at', 'c.created_at', 'c.self_pay_fallback_consent_id',
             'h.canonical_name as hmo_name', 'p.plan_name', 'm.membership_number_last4', 'pp.first_name', 'pp.last_name',
             'a.reference_code', 'a.starts_at', 'e.queue_number'];
     }

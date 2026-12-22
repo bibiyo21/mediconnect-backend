@@ -8,9 +8,9 @@ use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Scheduling\Contracts\BookableSlots;
-use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Users\Models\User;
+use App\Shared\Database\BookingLocks;
 use App\Shared\Database\LockTimeoutTransaction;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
@@ -20,12 +20,13 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Turns the caller's ACTIVE hold into an in-person appointment, self-pay or HMO (architecture.md §8.3). Lock order: hold, then slot.
- * PostgreSQL decides: appointments_doctor_no_overlap refuses a double booking even if every check above it is wrong.
+ * Turns the caller's ACTIVE hold into an in-person appointment, self-pay or HMO (architecture.md §8.3). Lock order: account and patient
+ * (HMO only), hold, then slot. PostgreSQL decides: appointments_doctor_no_overlap refuses a double booking even if every check above it
+ * is wrong.
  *
- * A priced booking is PENDING_PAYMENT and keeps its hold ACTIVE until it is paid (Payments) or the hold expires; a free one is
- * CONFIRMED at once and its hold is CONVERTED. An HMO booking is PENDING_CONFIRMATION until the clinic answers the coverage check;
- * its hold lasts confirmation_hold_hours, never past the booking notice before the start. No payment can be started for it.
+ * A priced self-pay booking is PENDING_PAYMENT and keeps its hold ACTIVE until it is paid (Payments) or the hold expires; a free one is
+ * CONFIRMED at once. An HMO booking is CONFIRMED at once too, with a PENDING coverage check the clinic answers before or at the visit
+ * (owner decision 2026-12-22). No payment can be started for it.
  */
 final class AppointmentBooking
 {
@@ -61,6 +62,11 @@ final class AppointmentBooking
 
     private function create(string $reservationId, User $actor, ?string $membershipId): Appointment
     {
+        // HMO visits hold a doctor's time unpaid, so their count is capped. Locks first, as SlotHolds does, so parallel bookings are counted one by one.
+        $patient = $membershipId === null ? null : AppointmentSlotReservation::query()->whereKey($reservationId)->where('booked_by_user_id', $actor->id)->value('patient_profile_id');
+        if ($patient !== null) {
+            BookingLocks::take($actor->id, (string) $patient);
+        }
         $hold = AppointmentSlotReservation::query()->whereKey($reservationId)->where('booked_by_user_id', $actor->id)->lockForUpdate()->first();
         // A guardian whose link was revoked after taking the hold can no longer use it.
         abort_if($hold === null || ! $this->access->mayActForPatient($actor, $hold->patient_profile_id), 404, 'Hold not found.');
@@ -78,10 +84,13 @@ final class AppointmentBooking
         if ($slot->consultationType !== 'IN_PERSON') {
             throw ValidationException::withMessages(['reservation_id' => ['Online consultations cannot be booked yet.']]);
         }
+        if ($membershipId !== null) {
+            $this->assertMayBookOnHmo($actor, $hold->patient_profile_id);
+        }
         $covered = $membershipId === null ? null : $this->coverage->prepare($membershipId, $hold->patient_profile_id, $slot->doctorProfileId,
             (string) $slot->clinicLocationId, $slot->consultationType, $slot->startsAt->setTimezone($slot->timezone)->toDateString());
-        $decideBy = $covered === null ? null : $this->confirmationDeadline($slot, $now);
-        $free = $covered === null && $slot->feeAmount === 0;
+        // Nothing to wait for: an HMO visit, or a free one.
+        $confirmed = $covered !== null || $slot->feeAmount === 0;
 
         $appointment = new Appointment;
         $appointment->forceFill([
@@ -97,7 +106,7 @@ final class AppointmentBooking
             'starts_at' => $slot->startsAt,
             'ends_at' => $slot->endsAt,
             'timezone' => $slot->timezone,
-            'status' => ($covered !== null ? AppointmentStatus::PendingConfirmation : ($free ? AppointmentStatus::Confirmed : AppointmentStatus::PendingPayment))->value,
+            'status' => ($confirmed ? AppointmentStatus::Confirmed : AppointmentStatus::PendingPayment)->value,
             'payer_type' => $covered === null ? 'SELF_PAY' : 'HMO',
             'hmo_membership_id' => $covered?->membershipId,
             'fee_amount' => $slot->feeAmount,
@@ -107,11 +116,10 @@ final class AppointmentBooking
         ])->save();
 
         if ($covered !== null) {
-            $checkId = $this->coverage->open($covered, $appointment->id, null, $slot->doctorProfileId, (string) $slot->clinicLocationId, $decideBy);
+            $checkId = $this->coverage->open($covered, $appointment->id, null, $slot->doctorProfileId, (string) $slot->clinicLocationId);
             $appointment->forceFill(['hmo_coverage_check_id' => $checkId])->save();
-            $hold->forceFill(['expires_at' => $decideBy]);
         }
-        $hold->forceFill(['appointment_id' => $appointment->id, 'status' => $free ? 'CONVERTED' : 'ACTIVE'])->save();
+        $hold->forceFill(['appointment_id' => $appointment->id, 'status' => $confirmed ? 'CONVERTED' : 'ACTIVE'])->save();
         $this->slots->markBooked($slot->id);
         $this->participants($appointment, $actor);
         $this->states->opened($appointment, $actor, 'PATIENT');
@@ -120,15 +128,18 @@ final class AppointmentBooking
         return $appointment;
     }
 
-    /** D-10: confirmation_hold_hours from now, capped at the appointment start less the booking notice. */
-    private function confirmationDeadline(BookableSlot $slot, CarbonImmutable $now): CarbonImmutable
+    /** Upcoming HMO visits, per patient and per booking account (own and dependants'). */
+    private function assertMayBookOnHmo(User $actor, string $patientProfileId): void
     {
-        $deadline = $now->addHours($slot->confirmationHoldHours)->min($slot->startsAt->subMinutes($slot->minBookingNoticeMinutes));
-        if ($deadline->lte($now)) {
-            throw new SlotUnavailable('This time is too close for the clinic to confirm HMO coverage. Choose a later time, or pay for this one yourself.');
+        $upcoming = Appointment::query()->where('payer_type', 'HMO')->where('starts_at', '>', CarbonImmutable::now())
+            ->whereIn('status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live()));
+        foreach (['patient_profile_id' => [$patientProfileId, 'upcoming_per_patient'], 'booked_by_user_id' => [$actor->id, 'upcoming_per_account']] as $column => [$id, $limit]) {
+            $max = (int) config("hmo.limits.{$limit}");
+            if ((clone $upcoming)->where($column, $id)->count() >= $max) {
+                $who = $column === 'patient_profile_id' ? 'This patient already has' : 'Your account already has';
+                throw ValidationException::withMessages(['reservation_id' => ["{$who} {$max} upcoming HMO appointments. Cancel one or pay for this one yourself."]]);
+            }
         }
-
-        return $deadline;
     }
 
     /**

@@ -41,9 +41,6 @@ interface BookableSlots
      */
     public function reclaim(string $doctorProfileId, string $serviceModeId, CarbonImmutable $startsAt, CarbonImmutable $endsAt): ?string;
 
-    /** How long a new hold lasts while the patient pays (D-10). */
-    public function holdMinutes(string $doctorProfileId, ?string $clinicLocationId, string $serviceModeId): int;
-
     /** How long a hold may be extended, once, while its payment is at the gateway (D-10). */
     public function holdExtensionMinutes(string $doctorProfileId, ?string $clinicLocationId, string $serviceModeId): int;
 

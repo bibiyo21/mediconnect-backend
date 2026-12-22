@@ -6,6 +6,7 @@ use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Consultations\Models\Consultation;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
+use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Presence\Contracts\PresenceAdmission;
 use App\Modules\Scheduling\Contracts\WalkInDay;
@@ -30,6 +31,7 @@ final class EntryPresenter
         private readonly WalkInDay $day,
         private readonly PresenceAdmission $presence,
         private readonly Clock $clock,
+        private readonly CoverageChecks $coverage,
     ) {}
 
     /**
@@ -80,6 +82,8 @@ final class EntryPresenter
         $names = $level->seesNames() ? $this->patientNames($list) : collect();
         $consultations = in_array($level, [ViewLevel::Staff, ViewLevel::Doctor], true) ? $this->consultationIds($list) : [];
 
+        $coverage = $level === ViewLevel::Restricted ? [] : $this->coverage->walkInSummaries(array_values($list->pluck('id')->all()));
+
         $views = [];
         $minuteSlots = [];
         /** @var array<string, array<string, WaitEstimate>> $estimatesByQueue computed once per queue for this call */
@@ -107,6 +111,7 @@ final class EntryPresenter
                 $level->seesNames() ? ($entry->isGuest() ? $this->guestName($entry) : ($names[$entry->patient_profile_id] ?? null)) : null,
                 $includePhone && $level === ViewLevel::Staff,
                 $consultations[$entry->id] ?? null,
+                $coverage[$entry->id] ?? null,
             );
         }
 
@@ -121,7 +126,7 @@ final class EntryPresenter
             return $view;
         }
 
-        return new EntryView($view->entry, $view->queue, $view->level, $view->timezone, $view->doctorName, $view->locationName, $view->serviceName, $view->fee, $estimate, true, $view->displayName, $view->includePhone, $view->consultationId);
+        return new EntryView($view->entry, $view->queue, $view->level, $view->timezone, $view->doctorName, $view->locationName, $view->serviceName, $view->fee, $estimate, true, $view->displayName, $view->includePhone, $view->consultationId, $view->coverage);
     }
 
     /**

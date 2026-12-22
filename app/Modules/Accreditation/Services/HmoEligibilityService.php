@@ -30,14 +30,21 @@ final class HmoEligibilityService implements HmoEligibility
 
     public function acceptedBy(string $doctorId, string $from, string $until): array
     {
-        return array_values($this->verified($from, $until)->where('a.doctor_profile_id', $doctorId)
-            ->get(['a.hmo_id', 'a.clinic_location_id', 'a.consultation_type', 'a.effective_from', 'a.effective_until'])
-            ->map(fn (\stdClass $r) => new AcceptedHmo($r->hmo_id, $r->clinic_location_id, $r->consultation_type, $r->effective_from, $r->effective_until))->all());
+        // Overlapping the whole window; each row's dates are then narrowed to its plan's, so a plan ending soon ends its keys too.
+        $rows = $this->live($this->inDate(DB::table('hmo_doctor_acceptance as a')->join('hmos as h', 'h.id', '=', 'a.hmo_id')->leftJoin('hmo_plans as p', 'p.id', '=', 'a.hmo_plan_id'), $from, $until))
+            ->where('a.doctor_profile_id', $doctorId)
+            ->where(fn ($q) => $q->whereNull('a.hmo_plan_id')->orWhere(fn ($plan) => $plan->where('p.verification_status', 'VERIFIED')
+                ->where(fn ($w) => $w->whereNull('p.effective_from')->orWhere('p.effective_from', '<=', $until))
+                ->where(fn ($w) => $w->whereNull('p.effective_until')->orWhere('p.effective_until', '>=', $from))))
+            ->get(['a.hmo_id', 'a.clinic_location_id', 'a.consultation_type', 'a.effective_from', 'a.effective_until', 'p.effective_from as plan_from', 'p.effective_until as plan_until']);
+
+        return array_values($rows->map(fn (\stdClass $r) => new AcceptedHmo($r->hmo_id, $r->clinic_location_id, $r->consultation_type,
+            max((string) $r->effective_from, (string) $r->plan_from), array_filter([$r->effective_until, $r->plan_until]) === [] ? null : min(array_filter([$r->effective_until, $r->plan_until]))))->all());
     }
 
     public function doctorsAccepting(string $hmoId, string $date, ?string $consultationType = null, ?string $city = null, ?string $clinicId = null): array
     {
-        $query = $this->verified($date, $date)->where('a.hmo_id', $hmoId)
+        $query = $this->live($this->verified($date, $date))->where('a.hmo_id', $hmoId)
             ->when($consultationType !== null, fn ($q) => $q->where('a.consultation_type', $consultationType));
         if ($city !== null || $clinicId !== null) {
             $query->whereExists(fn ($s) => $s->from('clinic_locations as l')->whereColumn('l.id', 'a.clinic_location_id')
@@ -51,6 +58,15 @@ final class HmoEligibilityService implements HmoEligibility
     public function doctorsWithAcceptance(string $hmoId): array
     {
         return array_values(array_map('strval', DB::table('hmo_doctor_acceptance')->where('hmo_id', $hmoId)->distinct()->pluck('doctor_profile_id')->all()));
+    }
+
+    /** As the public list: an in-person acceptance counts only while the doctor is assigned there and the location and clinic are active. */
+    private function live(Builder $query): Builder
+    {
+        return $query->where(fn ($q) => $q->whereNull('a.clinic_location_id')->orWhereExists(fn ($s) => $s->from('doctor_clinic_assignments as s')
+            ->join('clinic_locations as cl', 'cl.id', '=', 's.clinic_location_id')->join('clinics as c', 'c.id', '=', 'cl.clinic_id')
+            ->whereColumn('s.clinic_location_id', 'a.clinic_location_id')->whereColumn('s.doctor_profile_id', 'a.doctor_profile_id')
+            ->where('s.status', 'ACTIVE')->where('cl.status', 'ACTIVE')->where('c.status', 'ACTIVE')));
     }
 
     /** Verified, in date, listed organization; a plan-only row also needs its plan verified and in date. */

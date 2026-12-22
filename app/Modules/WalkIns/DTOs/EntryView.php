@@ -30,5 +30,7 @@ final class EntryView
         public readonly bool $includePhone = false,
         /** The consultation of a CALLED or IN_CONSULTATION entry, for the staff and doctor views only. */
         public readonly ?string $consultationId = null,
+        /** @var array{status: string, hmo_name: string|null}|null the coverage check of a saved HMO card, never for restricted readers */
+        public readonly ?array $coverage = null,
     ) {}
 }

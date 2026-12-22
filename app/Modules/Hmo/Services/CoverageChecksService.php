@@ -38,20 +38,44 @@ final class CoverageChecksService implements CoverageChecks
             throw $this->refused('clinic_not_accredited', 'This clinic location is not confirmed as accredited by this HMO on that date.');
         }
 
-        return new CoverageRequest($membershipId, $acceptance['loa_required']);
+        return new CoverageRequest($membershipId, $patientProfileId, $acceptance['loa_required']);
     }
 
-    public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId, ?CarbonImmutable $expiresAt): string
+    public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId): string
     {
         $id = (string) Str::uuid7();
         DB::table('hmo_coverage_checks')->insert([
-            'id' => $id, 'hmo_membership_id' => $request->membershipId, 'appointment_id' => $appointmentId, 'walkin_queue_entry_id' => $walkinEntryId,
+            'id' => $id, 'hmo_membership_id' => $request->membershipId, 'patient_profile_id' => $request->patientProfileId, 'appointment_id' => $appointmentId, 'walkin_queue_entry_id' => $walkinEntryId,
             'doctor_profile_id' => $doctorId, 'clinic_location_id' => $locationId, 'status' => 'PENDING', 'method' => 'MANUAL_CLINIC',
-            'loa_required' => $request->loaRequired, 'expires_at' => $expiresAt, 'created_at' => now(), 'updated_at' => now(),
+            'loa_required' => $request->loaRequired, 'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->audit->record('hmo.coverage_check_opened', 'hmo_coverage_check', $id, ['appointment_id' => $appointmentId, 'walkin_queue_entry_id' => $walkinEntryId]);
 
         return $id;
+    }
+
+    public function reopen(CoverageRequest $request, string $appointmentId): void
+    {
+        $check = DB::table('hmo_coverage_checks')->where('appointment_id', $appointmentId)->lockForUpdate()->first(['id', 'status']);
+        if ($check === null) {
+            return;
+        }
+        DB::table('hmo_coverage_checks')->where('id', $check->id)->update([
+            'status' => 'PENDING', 'loa_required' => $request->loaRequired, 'loa_reference_encrypted' => null, 'notes_encrypted' => null,
+            'checked_by' => null, 'checked_at' => null, 'self_pay_fallback_consent_id' => null, 'updated_at' => now(),
+        ]);
+        $this->audit->record('hmo.coverage_check_reopened', 'hmo_coverage_check', $check->id, ['from' => $check->status, 'appointment_id' => $appointmentId]);
+    }
+
+    public function walkInSummaries(array $entryIds): array
+    {
+        $out = [];
+        foreach (DB::table('hmo_coverage_checks as c')->join('hmo_memberships as m', 'm.id', '=', 'c.hmo_membership_id')->leftJoin('hmos as h', 'h.id', '=', 'm.hmo_id')
+            ->whereIn('c.walkin_queue_entry_id', $entryIds)->get(['c.walkin_queue_entry_id as entry_id', 'c.status', 'h.canonical_name']) as $row) {
+            $out[(string) $row->entry_id] = ['status' => (string) $row->status, 'hmo_name' => $row->canonical_name];
+        }
+
+        return $out;
     }
 
     public function close(string $appointmentId): void
@@ -62,13 +86,13 @@ final class CoverageChecksService implements CoverageChecks
 
     public function summary(string $appointmentId): ?array
     {
-        $row = DB::table('hmo_coverage_checks')->where('appointment_id', $appointmentId)->first(['id', 'status', 'loa_required', 'checked_at', 'expires_at']);
+        $row = DB::table('hmo_coverage_checks')->where('appointment_id', $appointmentId)->first(['id', 'status', 'loa_required', 'checked_at', 'self_pay_fallback_consent_id']);
         if ($row === null) {
             return null;
         }
         $at = fn (?string $time) => $time === null ? null : CarbonImmutable::parse($time)->utc()->toIso8601ZuluString();
 
-        return ['id' => $row->id, 'status' => $row->status, 'loa_required' => $row->loa_required, 'checked_at' => $at($row->checked_at), 'decide_by' => $at($row->expires_at)];
+        return ['id' => $row->id, 'status' => $row->status, 'loa_required' => $row->loa_required, 'checked_at' => $at($row->checked_at), 'self_pay_consented' => $row->self_pay_fallback_consent_id !== null];
     }
 
     private function refused(string $reason, string $message): HmoRefused

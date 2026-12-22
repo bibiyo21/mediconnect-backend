@@ -5,23 +5,17 @@ namespace App\Modules\Appointments\Contracts;
 use App\Modules\Appointments\DTOs\CoverageAppointment;
 use App\Modules\Users\Models\User;
 
-/** What a coverage answer does to an HMO appointment. Every method runs inside the caller's transaction, after lock(). */
+/** What coverage needs from an HMO appointment; an answer never changes it (owner decision 2026-12-22). Every method runs inside the caller's transaction, after lock(). */
 interface CoverageAppointments
 {
-    /** Locks the hold and then the appointment (the lock order of cancel and hold expiry). */
+    /** Locks the appointment row. */
     public function lock(string $appointmentId): ?CoverageAppointment;
-
-    /** Coverage confirmed: PENDING_CONFIRMATION becomes CONFIRMED and the time is booked. */
-    public function confirmCovered(string $appointmentId, User $actor, string $actorType): void;
 
     /** Tells the patient that the appointment needs their attention. Generic text only. */
     public function coverageNeedsAttention(string $appointmentId): void;
 
-    /**
-     * The patient consented to pay: PENDING_CONFIRMATION becomes a self-pay PENDING_PAYMENT with an ordinary payment hold (CONFIRMED at
-     * once when the fee is zero). Nothing is charged here.
-     */
-    public function switchToSelfPay(string $appointmentId, User $actor): void;
+    /** Coverage of a walk-in could not be confirmed. Generic text only. */
+    public function walkInNeedsAttention(string $patientProfileId, string $entryId): void;
 
     /** Whether the user is the patient or an authorized guardian. */
     public function mayActForPatient(User $user, string $patientProfileId): bool;

@@ -29,6 +29,9 @@ return [
         // Live (not removed) cards one patient profile may hold.
         'memberships_per_patient' => 20,
         'coverage_list_per_page' => 50,
+        // Upcoming HMO appointments at once: each holds a doctor's time without payment.
+        'upcoming_per_patient' => 3,
+        'upcoming_per_account' => 5,
     ],
 
     // The wording a patient agrees to before paying for a visit the HMO did not cover (§15). Stored with each consent.

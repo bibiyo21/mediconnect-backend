@@ -4,7 +4,6 @@ namespace App\Modules\Hmo\Contracts;
 
 use App\Modules\Hmo\DTOs\CoverageRequest;
 use App\Modules\Hmo\Exceptions\HmoRefused;
-use Carbon\CarbonImmutable;
 
 /** What booking and walk-in registration need from HMO coverage. Every method runs inside the caller's transaction. */
 interface CoverageChecks
@@ -18,7 +17,18 @@ interface CoverageChecks
     public function prepare(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest;
 
     /** A PENDING check for exactly one appointment or walk-in entry. Returns its id. */
-    public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId, ?CarbonImmutable $expiresAt): string;
+    public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId): string;
+
+    /**
+     * The visit moved: the same check asks again, without the earlier answer, LOA reference, notes or consent.
+     */
+    public function reopen(CoverageRequest $request, string $appointmentId): void;
+
+    /**
+     * @param  list<string>  $entryIds
+     * @return array<string, array{status: string, hmo_name: string|null}> keyed by walk-in entry id. No membership data.
+     */
+    public function walkInSummaries(array $entryIds): array;
 
     /** The appointment ended without an answer: an unanswered check becomes EXPIRED. An answered one keeps its answer. */
     public function close(string $appointmentId): void;
@@ -26,7 +36,7 @@ interface CoverageChecks
     /**
      * What anyone who may read the appointment is told. No membership data.
      *
-     * @return array{id: string, status: string, loa_required: bool|null, checked_at: string|null, decide_by: string|null}|null
+     * @return array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool}|null
      */
     public function summary(string $appointmentId): ?array;
 }

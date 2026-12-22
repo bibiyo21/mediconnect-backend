@@ -52,6 +52,8 @@ final class WalkInEntryResource extends JsonResource
                 ...$detail,
                 /** The estimate, or null once the entry is no longer in the queue. Minutes are withheld when they would be a guess about a guess. */
                 'estimate' => $v->estimate === null ? null : EstimateView::forPatient($v->estimate),
+                /** The clinic's answer for a saved HMO card (PENDING, VERIFIED, REJECTED, UNAVAILABLE, EXPIRED); null without one. */
+                'coverage' => $v->coverage,
             ];
         }
         if ($v->level === ViewLevel::Restricted) {
@@ -79,6 +81,8 @@ final class WalkInEntryResource extends JsonResource
             'recall_count' => $e->recall_count,
             /** What the patient says their HMO is called: as typed, not verified. Never a coverage statement. */
             'hmo_claim' => $e->payer_type->value === 'HMO' ? ['label' => 'Patient says HMO: not verified', 'card_name_text' => $e->hmo_card_name_encrypted] : null,
+            /** The clinic's answer for a saved HMO card, with the organization's name; null without one. */
+            'coverage' => $v->coverage,
             /** Staff estimate with the basis codes. Minutes appear for the next waiting entries only. */
             'estimate' => $v->estimate === null ? null : EstimateView::forStaff($v->estimate, $v->showMinutes),
             /** The consultation of this entry while it is CALLED or IN_CONSULTATION; null otherwise. Staff and doctor views only. */

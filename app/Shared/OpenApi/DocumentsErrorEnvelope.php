@@ -53,6 +53,8 @@ final class DocumentsErrorEnvelope
         'proposal_open', 'proposal_closed', 'proposal_provider_only',
         // Starting a payment (6.2).
         'not_awaiting_payment', 'hold_expired', 'payment_in_progress',
+        // HMO coverage and cards (7B-1).
+        'coverage_already_decided', 'coverage_closed', 'coverage_not_failed', 'fee_changed', 'membership_in_use', 'membership_retired', 'membership_not_valid_on_date', 'membership_pending_organization', 'hmo_not_accepted', 'clinic_not_accredited', 'loa_reference_required',
     ];
 
     /** Business refusals of the walk-in routes, by operation (path suffix and method). */
@@ -111,6 +113,13 @@ final class DocumentsErrorEnvelope
         'POST appointments/{id}/no-show' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED or CHECKED_IN; reason_code within_grace before the late grace ends), or CONCURRENT_MODIFICATION (retry).',
     ];
 
+    /** HMO coverage and card refusals (7B-1): 404 and 409 text by operation. */
+    private const HMO_REFUSALS = [
+        'PATCH hmos/coverage-checks/{id}' => ['NOT_FOUND: no such check, or no authority at its location.', 'INVALID_STATE_TRANSITION (reason_code coverage_already_decided, coverage_closed, membership_retired, membership_not_valid_on_date, membership_pending_organization, hmo_not_accepted or clinic_not_accredited), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'POST hmos/coverage-checks/{id}/self-pay-consent' => ['NOT_FOUND: no such check, or it is not yours or your dependant\'s.', 'INVALID_STATE_TRANSITION (reason_code coverage_not_failed, coverage_closed or fee_changed), or CONCURRENT_MODIFICATION (retry with the same key).'],
+        'PATCH patients/me/hmo-memberships/{id}' => ['NOT_FOUND: not your or your dependant\'s live card.', 'INVALID_STATE_TRANSITION (reason_code membership_in_use: number, name, plan and dates are fixed while a visit\'s coverage is being checked or was confirmed; membership_exists), or CONCURRENT_MODIFICATION (retry).'],
+    ];
+
     /** Operations with no request body or query to validate: Scramble would add a 422 that can never happen. */
     private const WALK_IN_NO_422 = ['POST walk-ins/{id}/arrive', 'POST walk-ins/queues/{id}/pause', 'POST walk-ins/queues/{id}/open', 'GET walk-ins/{id}',
         'POST walk-ins/{id}/recall', 'POST walk-ins/{id}/skip', 'POST walk-ins/{id}/no-show', 'POST walk-ins/{id}/return'];
@@ -134,6 +143,9 @@ final class DocumentsErrorEnvelope
                 $this->documentAppointmentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPaymentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPayoutOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
+                foreach (self::HMO_REFUSALS[strtoupper((string) $method).' '.ltrim($path->path, '/')] ?? [] as $i => $text) {
+                    $operation->addResponse(Response::make([404, 409][$i])->setContent('application/json', $ref)->setDescription($text));
+                }
             }
             if (! str_contains($path->path, 'presence/')) {
                 continue;

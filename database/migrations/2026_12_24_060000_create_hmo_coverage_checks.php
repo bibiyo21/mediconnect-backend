@@ -44,6 +44,10 @@ return new class extends Migration
 
     public function down(): void
     {
+        // Answers and consent links are history: they are not dropped with rows in them (as the 7A-1 migration).
+        if (Schema::hasTable('hmo_coverage_checks') && DB::table('hmo_coverage_checks')->exists()) {
+            throw new RuntimeException('hmo_coverage_checks has rows; rolling back would destroy coverage history.');
+        }
         DB::statement('ALTER TABLE appointments DROP CONSTRAINT IF EXISTS appointments_hmo_coverage_check_fk');
         Schema::dropIfExists('hmo_coverage_checks');
     }

@@ -13,16 +13,13 @@ final class CoverageAppointment
         public readonly string $patientProfileId,
         public readonly AppointmentStatus $status,
         public readonly int $feeAmount,
-        public readonly string $currency,
         public readonly CarbonImmutable $startsAt,
-        /** The end of the confirmation hold; null when it already ended. */
-        public readonly ?CarbonImmutable $holdExpiresAt,
+        public readonly string $timezone,
     ) {}
 
-    /** Still waiting for coverage, with its time still held. */
-    public function awaitsCoverage(): bool
+    /** Coverage can be answered, and paying yourself agreed to, until the visit ends. */
+    public function isOpen(): bool
     {
-        return $this->status === AppointmentStatus::PendingConfirmation && $this->holdExpiresAt !== null
-            && $this->holdExpiresAt->gt(CarbonImmutable::now()) && $this->startsAt->gt(CarbonImmutable::now());
+        return in_array($this->status, [AppointmentStatus::Confirmed, AppointmentStatus::CheckedIn, AppointmentStatus::InProgress, AppointmentStatus::Interrupted], true);
     }
 }
