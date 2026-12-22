@@ -20077,6 +20077,221 @@
                 ]
             }
         },
+        "/doctors/me/earnings": {
+            "get": {
+                "operationId": "myEarnings.show",
+                "summary": "What can be paid to me now, and the account it would go to (last four digits only)",
+                "tags": [
+                    "MyEarnings"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/MyEarningsResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/doctors/me/payouts": {
+            "get": {
+                "operationId": "myEarnings.payouts",
+                "summary": "My payouts, newest first. Finance notes and staff ids are not included",
+                "tags": [
+                    "MyEarnings"
+                ],
+                "parameters": [
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "DRAFT",
+                                "APPROVED",
+                                "PROCESSING",
+                                "PAID",
+                                "FAILED",
+                                "CANCELLED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/PayoutResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/patients/me": {
             "get": {
                 "operationId": "myPatientProfile.show",
@@ -35615,6 +35830,104 @@
                     "verification_history"
                 ],
                 "title": "MyDoctorProfileResource"
+            },
+            "MyEarningsResource": {
+                "type": "object",
+                "properties": {
+                    "withdrawable": {
+                        "type": "object",
+                        "description": "What can be paid now, past the hold, less what is already reserved. `completed` is from completed visits, `kept` from cancelled or missed ones.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            },
+                            "completed": {
+                                "type": "integer"
+                            },
+                            "kept": {
+                                "type": "integer"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency",
+                            "completed",
+                            "kept"
+                        ]
+                    },
+                    "minimum_amount": {
+                        "type": "object",
+                        "description": "The smallest payout.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "hold_days_after_completion": {
+                        "type": "integer",
+                        "description": "Days after a visit ends before its money can be paid out."
+                    },
+                    "account": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "method": {
+                                "type": "string",
+                                "enum": [
+                                    "BANK",
+                                    "EWALLET"
+                                ]
+                            },
+                            "bank_code": {
+                                "type": "string"
+                            },
+                            "account_name": {
+                                "type": "string"
+                            },
+                            "last4": {
+                                "type": "string"
+                            },
+                            "masked_number": {
+                                "type": "string"
+                            },
+                            "verification_status": {
+                                "type": "string",
+                                "enum": [
+                                    "PENDING",
+                                    "VERIFIED"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "method",
+                            "bank_code",
+                            "account_name",
+                            "last4",
+                            "masked_number",
+                            "verification_status"
+                        ]
+                    }
+                },
+                "required": [
+                    "withdrawable",
+                    "minimum_amount",
+                    "hold_days_after_completion",
+                    "account"
+                ],
+                "title": "MyEarningsResource"
             },
             "MyPatientProfileResource": {
                 "type": "object",

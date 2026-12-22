@@ -57,7 +57,10 @@ class PublicClinicResource extends JsonResource
     /** @return array<int, array<string, mixed>> */
     protected function closures(Clinic $c): array
     {
-        return $c->holidays->filter(fn (ClinicHoliday $h) => $h->date->greaterThanOrEqualTo(today()))->sortBy('date')->take(10)->map(fn (ClinicHoliday $h) => [
+        // Clinic-wide days and those of the branches listed here: a branch that is not listed stays unknown to the public.
+        $listed = $c->locations->modelKeys();
+
+        return $c->holidays->filter(fn (ClinicHoliday $h) => $h->date->greaterThanOrEqualTo(today()) && ($h->clinic_location_id === null || in_array($h->clinic_location_id, $listed, true)))->sortBy('date')->take(10)->map(fn (ClinicHoliday $h) => [
             'clinic_location_id' => $h->clinic_location_id, 'date' => $h->date->toDateString(), 'name' => $h->name, 'is_closed' => $h->is_closed,
             'special_opens_at' => $h->special_opens_at !== null ? substr($h->special_opens_at, 0, 5) : null,
             'special_closes_at' => $h->special_closes_at !== null ? substr($h->special_closes_at, 0, 5) : null,

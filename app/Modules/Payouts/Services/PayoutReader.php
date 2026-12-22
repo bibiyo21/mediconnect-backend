@@ -32,6 +32,14 @@ final class PayoutReader
         return $query->orderByDesc('created_at')->orderByDesc('id')->paginate($perPage);
     }
 
+    /** @return LengthAwarePaginator<int, DoctorPayout> one doctor's payouts, newest first */
+    public function forDoctor(string $doctorProfileId, ?string $status, int $perPage): LengthAwarePaginator
+    {
+        return DoctorPayout::query()->where('doctor_profile_id', $doctorProfileId)
+            ->when($status !== null, fn ($q) => $q->where('status', $status))
+            ->orderByDesc('created_at')->orderByDesc('id')->paginate($perPage);
+    }
+
     public function find(User $user, string $id): DoctorPayout
     {
         $payout = DoctorPayout::query()->find($id);

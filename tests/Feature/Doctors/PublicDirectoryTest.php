@@ -5,6 +5,8 @@ use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Clinics\Models\DoctorClinicAssignment;
 use App\Modules\Specialties\Models\Specialty;
 use Database\Seeders\SpecialtySeeder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /*
  * Increment 2.11 exit tests: unverified doctors are never listed, responses
@@ -105,4 +107,17 @@ it('lists only ACTIVE doctors on a clinic page', function () {
 
     $doctors = $this->getJson("/api/v1/clinics/{$location->clinic_id}/doctors")->assertOk()->json('data');
     expect(collect($doctors)->pluck('display_name')->all())->toBe(['Dr. Ana Santos']);
+});
+
+it('does not show closures of a branch the clinic page does not list', function () {
+    $location = directory_clinic();
+    $hidden = new ClinicLocation;
+    $hidden->forceFill(['clinic_id' => $location->clinic_id, 'name' => 'Old branch', 'address_line1' => '1 Rizal St', 'city' => 'Makati', 'status' => 'INACTIVE'])->save();
+    foreach ([[null, 'Clinic-wide day'], [$location->id, 'Listed branch day'], [$hidden->id, 'Hidden branch day']] as [$branch, $name]) {
+        DB::table('clinic_holidays')->insert(['id' => (string) Str::uuid7(), 'clinic_id' => $location->clinic_id, 'clinic_location_id' => $branch, 'date' => now()->addWeek()->toDateString(), 'name' => $name]);
+    }
+
+    $closures = $this->getJson("/api/v1/clinics/{$location->clinic_id}")->assertOk()->json('data.upcoming_closures');
+
+    expect(collect($closures)->pluck('name')->sort()->values()->all())->toBe(['Clinic-wide day', 'Listed branch day']);
 });
