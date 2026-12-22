@@ -224,8 +224,9 @@ final class HmoSubmissions
         // A patient who already has this very card under the organization keeps that one; the pending copy stays visible under the submission.
         $moved = DB::affectingStatement(
             'UPDATE hmo_memberships m SET hmo_id = ?, hmo_submission_id = NULL, updated_at = now() WHERE m.hmo_submission_id = ?
-             AND NOT EXISTS (SELECT 1 FROM hmo_memberships x WHERE x.patient_profile_id = m.patient_profile_id AND x.hmo_id = ? AND x.membership_number_hash = m.membership_number_hash)
-             AND NOT EXISTS (SELECT 1 FROM hmo_memberships y WHERE y.hmo_submission_id = m.hmo_submission_id AND y.patient_profile_id = m.patient_profile_id AND y.membership_number_hash = m.membership_number_hash AND y.id < m.id)',
+             AND (m.retired_at IS NOT NULL OR (
+                 NOT EXISTS (SELECT 1 FROM hmo_memberships x WHERE x.patient_profile_id = m.patient_profile_id AND x.hmo_id = ? AND x.membership_number_hash = m.membership_number_hash AND x.retired_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM hmo_memberships y WHERE y.hmo_submission_id = m.hmo_submission_id AND y.patient_profile_id = m.patient_profile_id AND y.membership_number_hash = m.membership_number_hash AND y.retired_at IS NULL AND y.id < m.id)))',
             [$hmoId, $submission->id, $hmoId],
         );
         $skipped = DB::table('hmo_memberships')->where('hmo_submission_id', $submission->id)->count();

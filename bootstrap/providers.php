@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Accreditation\Providers\AccreditationServiceProvider;
 use App\Modules\Administration\Providers\AdministrationServiceProvider;
 use App\Modules\Appointments\Providers\AppointmentsServiceProvider;
 use App\Modules\Audit\Providers\AuditServiceProvider;
@@ -45,5 +46,6 @@ return [
     PaymentsServiceProvider::class,
     PayoutsServiceProvider::class,
     HmoServiceProvider::class,
+    AccreditationServiceProvider::class,
     ReportingServiceProvider::class,
 ];

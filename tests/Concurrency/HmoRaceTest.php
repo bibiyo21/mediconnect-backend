@@ -1,8 +1,10 @@
 <?php
 
 use App\Modules\Hmo\Exceptions\HmoRefused;
+use App\Modules\Hmo\Services\HmoMemberships;
 use App\Modules\Hmo\Services\HmoMerger;
 use App\Modules\Hmo\Services\HmoSubmissions;
+use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Rbac\Enums\Role;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Support\Facades\DB;
@@ -61,3 +63,19 @@ it('lets exactly one of two simultaneous merges win', function (bool $opposite) 
         ->and(DB::table('hmos')->where('status', 'MERGED')->count())->toBe(1)
         ->and(DB::table('hmo_redirects')->count())->toBe(1);
 })->with(['opposite directions' => true, 'same source, two destinations' => false]);
+
+it('never leaves a card on an organization that a merge emptied, and saves one card once', function () {
+    $a = hmo_org('Kalinaw Sample Care');
+    $b = hmo_org('Malaya Sample Health');
+    $admin = account(Role::Admin);
+    $user = patient_account();
+    $profile = (string) PatientProfile::where('user_id', $user->id)->value('id');
+    $save = fn () => app(HmoMemberships::class)->create($user, ['patient_profile_id' => $profile, 'hmo_id' => $a, 'membership_number' => 'ZX00003333', 'member_name' => 'Ana Santos'])->membership->id;
+
+    $results = wi_race([$save, $save, fn () => app(HmoMerger::class)->merge($admin, $a, $b, 'Simultaneous merge test')['merge_id']]);
+
+    $saved = DB::table('hmo_memberships')->get();
+    expect(array_key_exists('ok', $results[2]))->toBeTrue()
+        ->and($saved->count())->toBeLessThanOrEqual(1)
+        ->and($saved->where('hmo_id', $a)->count())->toBe(0);
+});

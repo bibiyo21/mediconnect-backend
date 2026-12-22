@@ -2,11 +2,13 @@
 
 use App\Modules\Hmo\Http\Controllers\AdminHmoDuplicatesController;
 use App\Modules\Hmo\Http\Controllers\AdminHmoMergeController;
+use App\Modules\Hmo\Http\Controllers\AdminHmoPlansController;
 use App\Modules\Hmo\Http\Controllers\AdminHmosController;
 use App\Modules\Hmo\Http\Controllers\AdminHmoSubmissionsController;
 use App\Modules\Hmo\Http\Controllers\HmoController;
 use App\Modules\Hmo\Http\Controllers\HmoMatchController;
 use App\Modules\Hmo\Http\Controllers\HmoSubmissionsController;
+use App\Modules\Hmo\Http\Controllers\MembershipsController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -15,6 +17,13 @@ use Illuminate\Support\Facades\Route;
  * an administrator, and a merge needs `hmos.merge`, a fresh step-up and an Idempotency-Key (`step-up` before `idempotent`, so a replay is judged again).
  */
 Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(function () {
+    Route::get('patients/me/hmo-memberships', [MembershipsController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.submit']);
+    Route::post('patients/me/hmo-memberships', [MembershipsController::class, 'store'])->middleware(['throttle:hmo-submit', 'hmo.permission:hmos.submit', 'idempotent']);
+    Route::patch('patients/me/hmo-memberships/{id}', [MembershipsController::class, 'update'])->whereUuid('id')->middleware(['throttle:hmo-submit', 'hmo.permission:hmos.submit']);
+    Route::delete('patients/me/hmo-memberships/{id}', [MembershipsController::class, 'destroy'])->whereUuid('id')->middleware(['throttle:hmo-submit', 'hmo.permission:hmos.submit']);
+
+    Route::get('hmos', [HmoController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.view']);
+    Route::get('hmos/{id}/plans', [HmoController::class, 'plans'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.view']);
     Route::post('hmos/match', HmoMatchController::class)->middleware(['throttle:hmo-match', 'hmo.permission:hmos.submit']);
     Route::get('hmos/submissions', [HmoSubmissionsController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.submit']);
     Route::post('hmos/submissions', [HmoSubmissionsController::class, 'store'])->middleware(['throttle:hmo-submit', 'hmo.permission:hmos.submit', 'idempotent']);
@@ -32,6 +41,11 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
         Route::get('duplicates', [AdminHmoDuplicatesController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.review_duplicates']);
         Route::post('duplicates/{id}/classify', [AdminHmoDuplicatesController::class, 'classify'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.review_duplicates', 'idempotent']);
 
+        Route::get('{id}/plans', [AdminHmoPlansController::class, 'index'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.verify']);
+        Route::post('{id}/plans', [AdminHmoPlansController::class, 'store'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);
+        Route::patch('{id}/plans/{planId}', [AdminHmoPlansController::class, 'update'])->whereUuid(['id', 'planId'])->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);
+        Route::post('{id}/plans/{planId}/benefits', [AdminHmoPlansController::class, 'addBenefit'])->whereUuid(['id', 'planId'])->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);
+        Route::delete('{id}/plans/{planId}/benefits/{benefitId}', [AdminHmoPlansController::class, 'removeBenefit'])->whereUuid(['id', 'planId', 'benefitId'])->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify']);
         Route::get('{id}', [AdminHmosController::class, 'show'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.verify']);
         Route::patch('{id}', [AdminHmosController::class, 'update'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify', 'idempotent']);
         Route::post('{id}/aliases', [AdminHmosController::class, 'addAlias'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.manage_aliases', 'idempotent']);

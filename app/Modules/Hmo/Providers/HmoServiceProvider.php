@@ -3,9 +3,13 @@
 namespace App\Modules\Hmo\Providers;
 
 use App\Modules\Hmo\Console\ScanHmoDuplicates;
+use App\Modules\Hmo\Contracts\ErasesPatientMemberships;
 use App\Modules\Hmo\Contracts\HmoNameNormalizer;
+use App\Modules\Hmo\Contracts\OrganizationLocks;
 use App\Modules\Hmo\Http\Middleware\RequireHmoPermission;
+use App\Modules\Hmo\Services\HmoMemberships;
 use App\Modules\Hmo\Services\HmoNormalizationService;
+use App\Modules\Hmo\Services\HmoOrganizationLocks;
 use App\Shared\Services\Fingerprint;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -14,12 +18,14 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 
-/** HMO directory (Phase 7A): name normalization, matching, patient submissions, duplicate review and merge. Memberships, import and search follow in 7A-2, 7A-4 and 7A-5. */
+/** HMO directory (Phase 7A): name normalization, matching, patient submissions, duplicate review, merge, plans and memberships. Import and search follow in 7A-2 and 7A-5. */
 final class HmoServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
         $this->app->singleton(HmoNameNormalizer::class, HmoNormalizationService::class);
+        $this->app->bind(OrganizationLocks::class, HmoOrganizationLocks::class);
+        $this->app->bind(ErasesPatientMemberships::class, HmoMemberships::class);
     }
 
     public function boot(Router $router): void

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Patients\Services;
 
+use App\Modules\Hmo\Contracts\ErasesPatientMemberships;
 use App\Modules\Patients\Contracts\PatientProfiles;
 use App\Modules\Patients\Enums\GuardianAuthorization;
 use App\Modules\Patients\Enums\PatientStatus;
@@ -12,6 +13,8 @@ use Illuminate\Support\Facades\DB;
 
 final class PatientProfileService implements PatientProfiles
 {
+    public function __construct(private readonly ErasesPatientMemberships $memberships) {}
+
     public function createForAccount(User $user, array $identity): PatientProfile
     {
         $patient = new PatientProfile([
@@ -51,6 +54,7 @@ final class PatientProfileService implements PatientProfiles
 
     private function anonymizeProfile(PatientProfile $profile): void
     {
+        $this->memberships->erasePatientMemberships($profile->id);
         $profile->forceFill([
             'first_name' => 'Deleted', 'middle_name' => null, 'last_name' => 'Patient',
             'date_of_birth' => null, 'sex' => null,

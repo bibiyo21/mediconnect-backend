@@ -23,6 +23,8 @@ return [
         // Per account, so one person cannot flood the review queue: open submissions held at once, and new ones in 24 hours.
         'open_submissions' => 5,
         'submissions_per_day' => 10,
+        // Live (not removed) cards one patient profile may hold.
+        'memberships_per_patient' => 20,
     ],
 
     // A merge waits this long for a competing merge or review before answering 409 (the same Idempotency-Key may be retried).

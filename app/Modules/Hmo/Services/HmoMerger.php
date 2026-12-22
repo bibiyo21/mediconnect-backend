@@ -104,20 +104,27 @@ final class HmoMerger
     {
         $now = now();
         $moved = [];
-        foreach (['hmo_aliases', 'hmo_plans', 'hmo_services', 'hmo_clinic_accreditations'] as $table) {
+        foreach (['hmo_aliases', 'hmo_plans', 'hmo_services'] as $table) {
             $moved[$table] = DB::table($table)->where('hmo_id', $source)->update(['hmo_id' => $destination, 'updated_at' => $now]);
         }
+        $moved['hmo_clinic_accreditations'] = DB::affectingStatement(
+            'UPDATE hmo_clinic_accreditations a SET hmo_id = ?, updated_at = now() WHERE a.hmo_id = ?
+             AND (a.verification_status IN (\'REJECTED\', \'EXPIRED\') OR NOT EXISTS (SELECT 1 FROM hmo_clinic_accreditations x WHERE x.hmo_id = ? AND x.clinic_location_id = a.clinic_location_id
+                 AND x.effective_from = a.effective_from AND x.verification_status IN (\'PENDING\', \'VERIFIED\')))',
+            [$destination, $source, $destination],
+        );
+        $moved['skipped_hmo_clinic_accreditations'] = DB::table('hmo_clinic_accreditations')->where('hmo_id', $source)->count();
         $moved['hmo_submissions'] = DB::table('hmo_submissions')->where('resolved_hmo_id', $source)->update(['resolved_hmo_id' => $destination, 'updated_at' => $now]);
 
         $moved['hmo_memberships'] = DB::affectingStatement(
             'UPDATE hmo_memberships m SET hmo_id = ?, updated_at = now() WHERE m.hmo_id = ?
-             AND NOT EXISTS (SELECT 1 FROM hmo_memberships x WHERE x.patient_profile_id = m.patient_profile_id AND x.hmo_id = ? AND x.membership_number_hash = m.membership_number_hash)',
+             AND (m.retired_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM hmo_memberships x WHERE x.patient_profile_id = m.patient_profile_id AND x.hmo_id = ? AND x.membership_number_hash = m.membership_number_hash AND x.retired_at IS NULL))',
             [$destination, $source, $destination],
         );
         $moved['hmo_doctor_acceptance'] = DB::affectingStatement(
             'UPDATE hmo_doctor_acceptance a SET hmo_id = ?, updated_at = now() WHERE a.hmo_id = ?
-             AND NOT EXISTS (SELECT 1 FROM hmo_doctor_acceptance x WHERE x.hmo_id = ? AND x.doctor_profile_id = a.doctor_profile_id AND x.hmo_plan_id IS NOT DISTINCT FROM a.hmo_plan_id
-                 AND x.clinic_location_id IS NOT DISTINCT FROM a.clinic_location_id AND x.consultation_type = a.consultation_type AND x.effective_from = a.effective_from)',
+             AND (a.verification_status IN (\'REJECTED\', \'EXPIRED\') OR NOT EXISTS (SELECT 1 FROM hmo_doctor_acceptance x WHERE x.hmo_id = ? AND x.doctor_profile_id = a.doctor_profile_id AND x.hmo_plan_id IS NOT DISTINCT FROM a.hmo_plan_id
+                 AND x.clinic_location_id IS NOT DISTINCT FROM a.clinic_location_id AND x.consultation_type = a.consultation_type AND x.effective_from = a.effective_from AND x.verification_status NOT IN (\'REJECTED\', \'EXPIRED\')))',
             [$destination, $source, $destination],
         );
         $moved['skipped_hmo_memberships'] = DB::table('hmo_memberships')->where('hmo_id', $source)->count();
