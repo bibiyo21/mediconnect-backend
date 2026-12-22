@@ -107,3 +107,17 @@ it('finds by prefix, typo and alias on the real engine', function () {
     }
     $this->getJson('/api/v1/search/hmos?q=mala')->assertJsonPath('meta.degraded', false);
 });
+
+it('gives a signed-in patient verified suggestions plus only their own pending names', function () {
+    [, $patient] = hmo_patient();
+    [, $other] = hmo_patient();
+    $id = hmo_org('Kalinaw Sample Care');
+    IndexHmoSearchDocument::dispatchSync($id);
+    hmo_call('POST', 'hmos/submissions', $patient, ['input' => 'Unlisted Sample Care'])->assertStatus(201);
+    hmo_call('POST', 'hmos/submissions', $other, ['input' => 'Secret Sample Plans'])->assertStatus(201);
+
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/hmos/search?q=sample')->assertStatus(401);
+    hmo_call('GET', 'hmos/search?q=sample', $patient)->assertOk()->assertJsonPath('data.hmos.0.id', $id)
+        ->assertJsonCount(1, 'data.pending_submissions')->assertJsonPath('data.pending_submissions.0.submitted_name', 'Unlisted Sample Care');
+});

@@ -1,5 +1,7 @@
 <?php
 
+use App\Modules\Audit\Enums\SecurityEventType;
+use App\Modules\Clinics\Models\ClinicMember;
 use App\Modules\Rbac\Enums\Role;
 use App\Shared\Contracts\MalwareScanner;
 use Database\Seeders\RbacSeeder;
@@ -139,4 +141,110 @@ it('quarantines an infected document and refuses to read or approve it', functio
     hmo_call('GET', "admin/hmo-reviews/accreditations/{$id}/documents/{$document}/file", $admin)->assertStatus(409);
     hmo_call('POST', "admin/hmo-reviews/accreditations/{$id}/verify", $admin)->assertStatus(409);
     hmo_call('POST', "admin/hmo-reviews/accreditations/{$id}/verify", $admin, ['note' => Str::random(5)])->assertStatus(409);
+});
+
+function acceptance(string $hmo, array $extra = []): array
+{
+    return ['hmo_id' => $hmo, 'consultation_type' => 'ONLINE', 'effective_from' => now('Asia/Manila')->toDateString(), ...$extra];
+}
+
+it('takes acceptance only from a verified doctor, with one open row per organization, an open cap and a daily limit', function () {
+    [$doctor, $headers] = verified_doctor(status: 'ACTIVE');
+    $path = "doctors/{$doctor->id}/accepted-hmos";
+    config(['hmo.limits.open_acceptances' => 2, 'hmo.limits.acceptances_per_day' => 3]);
+    [$a, $b, $c, $d] = [hmo_org('Alon Sample Care'), hmo_org('Bituin Health Plans'), hmo_org('Kalinaw Sample Care'), hmo_org('Malaya Sample Health')];
+
+    DB::table('doctor_profiles')->where('id', $doctor->id)->update(['onboarding_status' => 'REGISTERED']);
+    hmo_call('POST', $path, $headers, acceptance($a))->assertStatus(409)->assertJsonPath('reason_code', 'doctor_not_verified');
+    DB::table('doctor_profiles')->where('id', $doctor->id)->update(['onboarding_status' => 'ACTIVE']);
+
+    $first = hmo_call('POST', $path, $headers, acceptance($a))->assertStatus(201)->json('data.id');
+    hmo_call('POST', $path, $headers, acceptance($a, ['effective_from' => '2026-01-01']))->assertStatus(409)->assertJsonPath('reason_code', 'acceptance_exists');
+    hmo_call('POST', $path, $headers, acceptance($b))->assertStatus(201);
+    hmo_call('POST', $path, $headers, acceptance($c))->assertStatus(409)->assertJsonPath('reason_code', 'open_acceptance_limit');
+    // Ending a row frees an open place but not the day's allowance.
+    hmo_call('DELETE', "{$path}/{$first}", $headers)->assertOk();
+    hmo_call('POST', $path, $headers, acceptance($c))->assertStatus(201);
+    DB::table('hmo_doctor_acceptance')->where('hmo_id', $b)->update(['verification_status' => 'EXPIRED']);
+    hmo_call('POST', $path, $headers, acceptance($d))->assertStatus(409)->assertJsonPath('code', 'DAILY_LIMIT_REACHED')->assertJsonPath('reason_code', 'daily_acceptance_limit');
+});
+
+it('lists the acceptance queue oldest first', function () {
+    [$doctor, $headers] = verified_doctor(status: 'ACTIVE');
+    [, $admin] = admin_session();
+    $late = hmo_org('Alon Sample Care');
+    $early = hmo_org('Malaya Sample Health');
+    hmo_call('POST', "doctors/{$doctor->id}/accepted-hmos", $headers, acceptance($early))->assertStatus(201);
+    $this->travel(1)->minutes();
+    hmo_call('POST', "doctors/{$doctor->id}/accepted-hmos", $headers, acceptance($late))->assertStatus(201);
+
+    hmo_call('GET', 'admin/hmo-reviews/acceptances', $admin)->assertOk()->assertJsonPath('data.0.hmo.id', $early)->assertJsonPath('data.1.hmo.id', $late);
+});
+
+it('refuses a reviewer who is a member of a clinic where the doctor practises, for online and in-person rows', function () {
+    [$clinic, $location, $manager] = clinic_with_manager();
+    [$doctor, $doctorHeaders] = verified_doctor(status: 'ACTIVE');
+    assign($clinic, $location, $manager, $doctorHeaders);
+    [$adminUser, $admin] = admin_session();
+    [, $other] = admin_session();
+    (new ClinicMember)->forceFill(['clinic_id' => $clinic, 'user_id' => $adminUser->id, 'member_role' => 'CLINIC_STAFF', 'status' => 'ACTIVE', 'joined_at' => now()])->save();
+    $hmo = hmo_org();
+    $path = "doctors/{$doctor->id}/accepted-hmos";
+
+    foreach ([acceptance($hmo), acceptance($hmo, ['consultation_type' => 'IN_PERSON', 'clinic_location_id' => $location])] as $body) {
+        $id = hmo_call('POST', $path, $doctorHeaders, $body)->assertStatus(201)->json('data.id');
+        hmo_call('POST', "admin/hmo-reviews/acceptances/{$id}/verify", $admin)->assertStatus(403)->assertJsonPath('reason_code', 'conflict_of_interest');
+        hmo_call('POST', "admin/hmo-reviews/acceptances/{$id}/verify", $other)->assertOk();
+    }
+});
+
+it('hides public acceptance at a deactivated clinic, an inactive location or for a plan that is not in date', function () {
+    [$clinic, $location, $manager] = clinic_with_manager();
+    [$doctor, $doctorHeaders] = verified_doctor(status: 'ACTIVE');
+    assign($clinic, $location, $manager, $doctorHeaders);
+    [, $admin] = admin_session();
+    [, $patient] = hmo_patient();
+    $hmo = hmo_org();
+    $plan = (string) Str::uuid7();
+    DB::table('hmo_plans')->insert(['id' => $plan, 'hmo_id' => $hmo, 'plan_name' => 'Gold', 'verification_status' => 'VERIFIED', 'source_reference' => 'Synthetic']);
+    $path = "doctors/{$doctor->id}/accepted-hmos";
+    $id = hmo_call('POST', $path, $doctorHeaders, acceptance($hmo, ['consultation_type' => 'IN_PERSON', 'clinic_location_id' => $location, 'hmo_plan_id' => $plan]))->json('data.id');
+    hmo_call('POST', "admin/hmo-reviews/acceptances/{$id}/verify", $admin)->assertOk();
+    $shown = fn (int $count) => hmo_call('GET', $path, [])->assertOk()->assertJsonCount($count, 'data');
+    $shown(1);
+
+    DB::table('clinics')->where('id', $clinic)->update(['status' => 'INACTIVE']);
+    $shown(0);
+    DB::table('clinics')->where('id', $clinic)->update(['status' => 'ACTIVE']);
+    DB::table('clinic_locations')->where('id', $location)->update(['status' => 'INACTIVE']);
+    $shown(0);
+    DB::table('clinic_locations')->where('id', $location)->update(['status' => 'ACTIVE']);
+
+    foreach ([['effective_until' => '2020-01-01', 'effective_from' => null], ['effective_from' => '2099-01-01', 'effective_until' => null]] as $dates) {
+        DB::table('hmo_plans')->where('id', $plan)->update($dates);
+        $shown(0);
+        hmo_call('GET', "hmos/{$hmo}/plans", $patient)->assertOk()->assertJsonCount(0, 'data');
+    }
+    DB::table('hmo_plans')->where('id', $plan)->update(['effective_from' => null]);
+    $shown(1);
+});
+
+it('records the malware event even when the infected file cannot be deleted', function () {
+    [$clinic, $location, $manager] = clinic_with_manager();
+    $base = "clinics/{$clinic}/locations/{$location}/hmo-accreditations";
+    $id = hmo_call('POST', $base, $manager, ['hmo_id' => hmo_org(), 'effective_from' => '2026-01-01'])->json('data.id');
+    $disk = Mockery::mock(Storage::disk((string) config('mediconnect.credentials.disk')))->makePartial();
+    $disk->shouldReceive('delete')->once()->andThrow(new RuntimeException('storage down'));
+    Storage::set((string) config('mediconnect.credentials.disk'), $disk);
+    app('auth')->forgetGuards();
+
+    $this->withHeaders($manager)->post("/api/v1/{$base}/{$id}/documents", ['document_type' => 'OTHER', 'file' => UploadedFile::fake()->createWithContent('x.pdf', '%PDF-1.4 '.FakeMalwareScanner::EICAR)], ['Accept' => 'application/json'])
+        ->assertStatus(201)->assertJsonPath('data.documents.0.scan_status', 'QUARANTINED');
+    expect(DB::table('security_events')->where('event_type', SecurityEventType::MalwareDetected->value)->count())->toBe(1);
+});
+
+it('rejects dates the database cannot hold', function () {
+    [$doctor, $headers] = verified_doctor(status: 'ACTIVE');
+
+    hmo_call('POST', "doctors/{$doctor->id}/accepted-hmos", $headers, acceptance(hmo_org(), ['effective_from' => '0000-01-01']))->assertStatus(422);
 });

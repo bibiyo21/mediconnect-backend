@@ -23,6 +23,9 @@ return [
         // Per account, so one person cannot flood the review queue: open submissions held at once, and new ones in 24 hours.
         'open_submissions' => 5,
         'submissions_per_day' => 10,
+        // Per doctor (HMO acceptance, whoever submits it): rows awaiting review at once, and new rows in 24 hours.
+        'open_acceptances' => 30,
+        'acceptances_per_day' => 50,
         // Live (not removed) cards one patient profile may hold.
         'memberships_per_patient' => 20,
     ],

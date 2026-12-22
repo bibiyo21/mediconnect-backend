@@ -135,3 +135,38 @@ it('refuses a role without hmos.submit and audits it', function () {
     hmo_call('GET', 'patients/me/hmo-memberships', $finance)->assertStatus(403);
     expect(DB::table('audit_logs')->where('action', 'hmo.permission_denied')->count())->toBe(1);
 });
+
+it('erases the card of a dependent who was removed before the guardian deleted the account, but not one another guardian holds', function () {
+    [$user, $guardian, $profile] = hmo_patient();
+    [, , $otherProfile] = hmo_patient();
+    $hmo = hmo_org();
+    $attest = ['guardian_attestation' => true, 'guardian_attestation_version' => (string) config('mediconnect.dependents.guardian_attestation_version')];
+    $children = [];
+    foreach (['Ben', 'Cara'] as $name) {
+        $child = hmo_call('POST', 'patients/me/dependents', $guardian, ['first_name' => $name, 'last_name' => 'Santos', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD', ...$attest])->assertStatus(201)->json('data.id');
+        hmo_call('POST', 'patients/me/hmo-memberships', $guardian, card_body($child, ['hmo_id' => $hmo]))->assertStatus(201);
+        $children[$name] = $child;
+    }
+    DB::table('dependents')->insert([...(array) DB::table('dependents')->where('dependent_patient_profile_id', $children['Cara'])->first(), 'id' => (string) Str::uuid7(), 'guardian_patient_profile_id' => $otherProfile]);
+    foreach ($children as $child) {
+        DB::table('dependents')->where('guardian_patient_profile_id', $profile)->where('dependent_patient_profile_id', $child)->update(['authorization_status' => 'REVOKED', 'revoked_at' => now()]);
+    }
+
+    app(PatientProfiles::class)->anonymizeForAccount($user);
+
+    $card = fn (string $child) => DB::table('hmo_memberships')->where('patient_profile_id', $child)->first();
+    expect(Crypt::decryptString($card($children['Ben'])->membership_number_encrypted))->toBe('ERASED')
+        ->and(Crypt::decryptString($card($children['Ben'])->member_name_encrypted))->toBe('Deleted Patient')
+        ->and($card($children['Ben'])->membership_number_last4)->toBeNull()
+        ->and(Crypt::decryptString($card($children['Cara'])->membership_number_encrypted))->toBe('ZX00009911');
+});
+
+it('shows the real status of the submission a card sits under', function () {
+    [, $patient, $profile] = hmo_patient();
+    [, $admin] = admin_session();
+    $submission = hmo_call('POST', 'hmos/submissions', $patient, ['input' => 'Unlisted Sample Care'])->json('data.submission.id');
+    hmo_call('POST', 'patients/me/hmo-memberships', $patient, card_body($profile, ['hmo_submission_id' => $submission]))->assertStatus(201);
+    hmo_call('POST', "admin/hmos/submissions/{$submission}/reject", $admin, ['note' => 'Not an organization'])->assertOk();
+
+    hmo_call('GET', 'patients/me/hmo-memberships', $patient)->assertOk()->assertJsonPath('data.0.submission.status', 'REJECTED')->assertJsonPath('data.0.submission.pending_review', false);
+});

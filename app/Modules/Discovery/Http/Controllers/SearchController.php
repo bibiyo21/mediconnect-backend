@@ -13,6 +13,8 @@ use App\Modules\Discovery\Http\Resources\SpecialtySuggestionResource;
 use App\Modules\Discovery\Services\DirectorySearch;
 use App\Modules\Discovery\Services\DoctorSearch;
 use App\Modules\Discovery\Services\SearchAnalytics;
+use App\Modules\Hmo\Contracts\OwnPendingSubmissions;
+use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Validation\ValidationException;
@@ -63,6 +65,24 @@ final class SearchController
         $result = $search->hmos($request->validated('q'), (int) $request->validated('limit', 10));
 
         return ApiResponse::success(HmoSuggestionResource::collection($result['results']), meta: self::meta($result, $started));
+    }
+
+    /**
+     * The signed-in variant: the same suggestions, plus the caller's own HMO names still waiting for review (never anybody else's).
+     * A pending name is not an organization and promises no accreditation.
+     */
+    public function hmosSignedIn(SuggestHmosRequest $request, DirectorySearch $search, OwnPendingSubmissions $submissions): JsonResponse
+    {
+        $started = hrtime(true);
+        $limit = (int) $request->validated('limit', 10);
+        $result = $search->hmos($request->validated('q'), $limit);
+        /** @var User $user */
+        $user = $request->user();
+
+        return ApiResponse::success([
+            'hmos' => HmoSuggestionResource::collection($result['results']),
+            'pending_submissions' => $submissions->pendingFor((string) $user->id, trim((string) $request->validated('q')), $limit),
+        ], meta: self::meta($result, $started));
     }
 
     /**

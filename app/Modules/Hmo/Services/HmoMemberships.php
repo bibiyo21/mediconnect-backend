@@ -243,6 +243,8 @@ final class HmoMemberships implements ErasesPatientMemberships
         // Only what this caller typed: another person's text for the same submission is not theirs to see.
         $typed = DB::table('hmo_submission_submitters')->where('user_id', $user->id)->whereIn('hmo_submission_id', $models->pluck('hmo_submission_id')->filter())->pluck('original_input', 'hmo_submission_id');
 
+        $statuses = DB::table('hmo_submissions')->whereIn('id', $models->pluck('hmo_submission_id')->filter())->pluck('status', 'id');
+
         $out = [];
         foreach ($ids as $id) {
             /** @var HmoMembership $m */
@@ -254,6 +256,7 @@ final class HmoMemberships implements ErasesPatientMemberships
                 'hmo_listed' => $hmo !== null && $hmo->status === 'ACTIVE' && $hmo->is_active && $hmo->verification_status === 'VERIFIED',
                 'plan_name' => $m->getAttribute('hmo_plan_id') === null ? null : $plans->get($m->getAttribute('hmo_plan_id')),
                 'submitted_name' => $m->hmo_submission_id === null ? null : $typed->get($m->hmo_submission_id),
+                'submission_status' => $m->hmo_submission_id === null ? null : $statuses->get($m->hmo_submission_id),
             ];
         }
 

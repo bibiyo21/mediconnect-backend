@@ -25,7 +25,7 @@ final class MembershipResource extends JsonResource
             'id' => $m->id,
             'patient_profile_id' => $m->patient_profile_id,
             'hmo' => $m->hmo_id === null ? null : ['id' => $m->hmo_id, 'name' => (string) $this->resource->hmo_name, 'listed' => (bool) $this->resource->hmo_listed],
-            'submission' => $m->hmo_submission_id === null ? null : ['id' => $m->hmo_submission_id, 'submitted_name' => $this->resource->submitted_name, 'pending_review' => true],
+            'submission' => $m->hmo_submission_id === null ? null : ['id' => $m->hmo_submission_id, 'submitted_name' => $this->resource->submitted_name, 'status' => (string) $this->resource->submission_status, 'pending_review' => in_array($this->resource->submission_status, ['PENDING_REVIEW', 'NEEDS_INFO'], true)],
             'plan' => $m->getAttribute('hmo_plan_id') === null ? null : ['id' => (string) $m->getAttribute('hmo_plan_id'), 'name' => $this->resource->plan_name],
             'membership_number_masked' => '••••'.($m->membership_number_last4 ?? ''),
             'member_name' => $m->member_name_encrypted,

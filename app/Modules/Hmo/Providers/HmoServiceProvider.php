@@ -6,10 +6,12 @@ use App\Modules\Hmo\Console\ScanHmoDuplicates;
 use App\Modules\Hmo\Contracts\ErasesPatientMemberships;
 use App\Modules\Hmo\Contracts\HmoNameNormalizer;
 use App\Modules\Hmo\Contracts\OrganizationLocks;
+use App\Modules\Hmo\Contracts\OwnPendingSubmissions;
 use App\Modules\Hmo\Http\Middleware\RequireHmoPermission;
 use App\Modules\Hmo\Services\HmoMemberships;
 use App\Modules\Hmo\Services\HmoNormalizationService;
 use App\Modules\Hmo\Services\HmoOrganizationLocks;
+use App\Modules\Hmo\Services\HmoSubmissions;
 use App\Shared\Services\Fingerprint;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -26,6 +28,7 @@ final class HmoServiceProvider extends ServiceProvider
         $this->app->singleton(HmoNameNormalizer::class, HmoNormalizationService::class);
         $this->app->bind(OrganizationLocks::class, HmoOrganizationLocks::class);
         $this->app->bind(ErasesPatientMemberships::class, HmoMemberships::class);
+        $this->app->bind(OwnPendingSubmissions::class, HmoSubmissions::class);
     }
 
     public function boot(Router $router): void

@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 /**
  * Evidence for an accreditation, handled like doctor credentials (D-36): content-checked, encrypted before the private disk, malware
@@ -75,7 +76,11 @@ final class AccreditationDocuments
 
     public function deleteObject(string $path): void
     {
-        $this->disk()->delete($path);
+        try {
+            $this->disk()->delete($path);
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     private function disk(): Filesystem

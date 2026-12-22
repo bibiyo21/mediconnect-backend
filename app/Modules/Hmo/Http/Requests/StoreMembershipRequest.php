@@ -29,8 +29,8 @@ final class StoreMembershipRequest extends FormRequest
             'member_name' => ['required', 'string', 'min:2', 'max:200'],
             'principal_member_id' => ['sometimes', 'nullable', 'uuid'],
             'relationship_to_principal' => ['sometimes', 'nullable', 'string', Rule::in(['SELF', 'SPOUSE', 'CHILD', 'PARENT', 'OTHER'])],
-            'valid_from' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
-            'valid_until' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
+            'valid_from' => ['sometimes', 'nullable', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:2100-12-31'],
+            'valid_until' => ['sometimes', 'nullable', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:2100-12-31'],
         ];
     }
 }

@@ -12,6 +12,9 @@ Route::prefix('search')->middleware('throttle:60,1')->group(function () {
     Route::get('hmos', [SearchController::class, 'hmos']);
 });
 
+/* Signed-in HMO autocomplete (api-specification.md §2.15): includes the caller's own pending submissions. */
+Route::get('hmos/search', [SearchController::class, 'hmosSignedIn'])->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'throttle:hmo-read', 'hmo.permission:hmos.view']);
+
 /* Search curation (D-42): synonyms, zero-result queue, metrics. */
 Route::prefix('admin/search')->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:search.manage'])->group(function () {
     Route::get('overview', [AdminSearchController::class, 'overview']);

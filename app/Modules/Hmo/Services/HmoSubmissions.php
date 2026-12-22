@@ -3,6 +3,7 @@
 namespace App\Modules\Hmo\Services;
 
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Hmo\Contracts\OwnPendingSubmissions;
 use App\Modules\Hmo\DTOs\HmoMatchResult;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Hmo\Models\Hmo;
@@ -18,7 +19,7 @@ use Illuminate\Support\Str;
  * keeps their own text. A submission is never approved or resolved automatically: only `hmos.verify` administrators decide, and a decision
  * is made under a row lock on the submission so two administrators (or an administrator and a new submitter) cannot both win.
  */
-final class HmoSubmissions
+final class HmoSubmissions implements OwnPendingSubmissions
 {
     private const OPEN = ['PENDING_REVIEW', 'NEEDS_INFO'];
 
@@ -120,6 +121,16 @@ final class HmoSubmissions
             ->get(['s.id', 't.original_input', 's.status as status', 's.resolved_hmo_id', 'h.canonical_name as resolved_name', 's.created_at'])->all();
 
         return new LengthAwarePaginator($items, $total, $perPage, $page);
+    }
+
+    public function pendingFor(string $userId, string $text, int $limit): array
+    {
+        $rows = DB::table('hmo_submission_submitters as t')->join('hmo_submissions as s', 's.id', '=', 't.hmo_submission_id')
+            ->where('t.user_id', $userId)->whereIn('s.status', self::OPEN)
+            ->when($text !== '', fn ($q) => $q->whereRaw('f_unaccent(lower(t.original_input)) LIKE f_unaccent(?)', ['%'.addcslashes(mb_strtolower($text), '%_\\').'%']))
+            ->orderByDesc('t.created_at')->orderBy('s.id')->limit($limit)->get(['s.id', 't.original_input']);
+
+        return array_values($rows->map(fn (\stdClass $r): array => ['id' => (string) $r->id, 'submitted_name' => (string) $r->original_input])->all());
     }
 
     /**

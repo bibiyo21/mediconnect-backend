@@ -48,6 +48,14 @@ final class PatientProfileService implements PatientProfiles
                 }
             }
 
+            // A dependent removed earlier keeps their record, but nobody can reach their HMO cards any more: erase them (RA 10173).
+            $managed = Dependent::where('guardian_patient_profile_id', $own->id)->pluck('dependent_patient_profile_id');
+            $unreachable = PatientProfile::withTrashed()->whereKey($managed)->whereNull('user_id')
+                ->whereNotIn('id', Dependent::authorized()->select('dependent_patient_profile_id'))->pluck('id');
+            foreach ($unreachable as $profileId) {
+                $this->memberships->erasePatientMemberships((string) $profileId);
+            }
+
             $this->anonymizeProfile($own);
         });
     }

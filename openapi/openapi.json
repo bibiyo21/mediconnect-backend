@@ -22805,6 +22805,167 @@
                 }
             }
         },
+        "/hmos/search": {
+            "get": {
+                "operationId": "search.hmosSignedIn",
+                "summary": "The signed-in variant: the same suggestions, plus the caller's own HMO names still waiting for review (never anybody else's).\nA pending name is not an organization and promises no accreditation",
+                "tags": [
+                    "Search"
+                ],
+                "parameters": [
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "description": "Part of a name, legal name or alias.",
+                        "schema": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "maxLength": 100
+                        }
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 20
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "hmos": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "$ref": "#/components/schemas/HmoSuggestionResource"
+                                                    }
+                                                },
+                                                "pending_submissions": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "id": {
+                                                                "type": "string"
+                                                            },
+                                                            "submitted_name": {
+                                                                "type": "string"
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "id",
+                                                            "submitted_name"
+                                                        ]
+                                                    }
+                                                }
+                                            },
+                                            "required": [
+                                                "hmos",
+                                                "pending_submissions"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "found": {
+                                                            "type": "integer"
+                                                        },
+                                                        "next_cursor": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "took_ms": {
+                                                            "type": "integer"
+                                                        },
+                                                        "cache_hit": {
+                                                            "type": "boolean"
+                                                        },
+                                                        "degraded": {
+                                                            "type": "boolean"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "found",
+                                                        "next_cursor",
+                                                        "took_ms",
+                                                        "cache_hit",
+                                                        "degraded"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/auth/login": {
             "post": {
                 "operationId": "session.login",
@@ -30065,6 +30226,9 @@
                             "submitted_name": {
                                 "type": "string"
                             },
+                            "status": {
+                                "type": "string"
+                            },
                             "pending_review": {
                                 "type": "boolean"
                             }
@@ -30072,6 +30236,7 @@
                         "required": [
                             "id",
                             "submitted_name",
+                            "status",
                             "pending_review"
                         ]
                     },

@@ -96,7 +96,7 @@ final class ClinicAccreditations
     /** @return LengthAwarePaginator<int, \stdClass> */
     public function queue(?string $status, int $perPage, int $page): LengthAwarePaginator
     {
-        $base = $this->query()->where('a.verification_status', $status ?? 'PENDING');
+        $base = $this->query()->where('a.verification_status', $status ?? 'PENDING')->reorder('a.created_at')->orderBy('a.id');
         $total = (clone $base)->count();
 
         return new LengthAwarePaginator($this->withDocuments(array_values($base->forPage($page, $perPage)->get(self::COLUMNS)->all())), $total, $perPage, $page);

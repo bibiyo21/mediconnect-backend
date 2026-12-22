@@ -29,7 +29,9 @@ final class HmoPlans
         $query = DB::table('hmo_plans')->whereIn('hmo_id', $hmoIds)->orderBy('plan_name')->orderBy('id');
         if ($publicOnly) {
             $today = now('Asia/Manila')->toDateString();
-            $query->where('verification_status', 'VERIFIED')->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $today));
+            $query->where('verification_status', 'VERIFIED')
+                ->where(fn ($q) => $q->whereNull('effective_from')->orWhere('effective_from', '<=', $today))
+                ->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $today));
         }
         $plans = $query->get();
         $benefits = DB::table('hmo_plan_benefits')->whereIn('hmo_plan_id', $plans->pluck('id'))->orderBy('benefit_type')->orderBy('id')->get()->groupBy('hmo_plan_id');
