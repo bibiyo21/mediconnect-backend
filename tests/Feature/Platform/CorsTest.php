@@ -27,7 +27,7 @@ it('gives no CORS permission to other origins', function () {
 
 it('exposes the correlation id to browser code', function () {
     $this->getJson('/api/v1/health', ['Origin' => 'http://localhost:3001'])
-        ->assertHeader('Access-Control-Expose-Headers', 'X-Request-Id, Idempotency-Replayed, Retry-After');
+        ->assertHeader('Access-Control-Expose-Headers', 'X-Request-Id, Idempotency-Replayed, Retry-After, Date');
 });
 
 it('serves the CSRF cookie endpoint for cookie clients', function () {
