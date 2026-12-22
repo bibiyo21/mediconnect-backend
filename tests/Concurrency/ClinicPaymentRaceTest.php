@@ -4,6 +4,7 @@ use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Hmo\Services\CoverageDecisions;
+use App\Modules\Payments\Exceptions\ClinicPaymentRefused;
 use App\Modules\Payments\Services\ClinicPaymentRecords;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Services\SlotHolds;
@@ -48,6 +49,15 @@ function clinic_payment_race_world(): array
     return [$staff, (string) $visit->id];
 }
 
+/** Asserts exactly one racer succeeded; returns the other's exception class and message. */
+function cp_race_loser(array $results): array
+{
+    $lost = array_values(array_filter($results, fn (array $r) => isset($r['error'])));
+    expect($lost)->toHaveCount(1);
+
+    return [$lost[0]['error'], $lost[0]['message']];
+}
+
 it('records one payment and one posting when two people record the same visit at once', function () {
     [$staff, $visit] = clinic_payment_race_world();
     app(AppointmentActions::class)->complete($visit, $staff);
@@ -55,7 +65,8 @@ it('records one payment and one posting when two people record the same visit at
 
     $results = wi_race([$job, $job]);
 
-    expect(array_count_values(wi_outcomes($results))['ok'] ?? 0)->toBe(1)->and(DB::table('clinic_payments')->count())->toBe(1)
+    expect(cp_race_loser($results))->toBe([ClinicPaymentRefused::class, 'A payment is already recorded for this visit.'])
+        ->and(DB::table('clinic_payments')->count())->toBe(1)
         ->and(DB::table('payment_transactions')->count())->toBe(1);
 });
 
@@ -65,12 +76,12 @@ it('reverses once when two officers void the same record at once', function () {
     $id = app(ClinicPaymentRecords::class)->record($staff, $visit, 65000, null)->id;
     [$one, $two] = [account(Role::FinanceOfficer), account(Role::FinanceOfficer)];
 
-    $outcomes = wi_outcomes(wi_race([
+    $results = wi_race([
         fn () => app(ClinicPaymentRecords::class)->void($one, $id, 'WRONG_AMOUNT')->id,
         fn () => app(ClinicPaymentRecords::class)->void($two, $id, 'OTHER')->id,
-    ]));
+    ]);
 
-    expect(array_count_values($outcomes)['ok'] ?? 0)->toBe(1)->and(DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->count())->toBe(1);
+    expect(cp_race_loser($results))->toBe([ClinicPaymentRefused::class, 'This record was already voided.'])->and(DB::table('payment_transactions')->where('transaction_type', 'REVERSAL')->count())->toBe(1);
 });
 
 it('keeps at most one live record, with matching postings, when a void and a new record arrive at once', function () {

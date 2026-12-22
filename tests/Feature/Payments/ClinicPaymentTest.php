@@ -1,12 +1,17 @@
 <?php
 
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Payments\Contracts\DoctorPayable;
 use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Rbac\Services\RoleAssignment;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Database\QueryException;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 
@@ -95,6 +100,31 @@ function cp_rate(int $basisPoints, string $from = '2000-01-01 00:00:00+00'): voi
 function cp_balance(string $account): int
 {
     return (int) DB::table('financial_ledger')->where('account_type', $account)->sum(DB::raw("CASE direction WHEN 'D' THEN amount ELSE -amount END"));
+}
+
+/** A Finance session with a fresh step-up for an account that already exists. @return array<string, string> */
+function cp_finance(User $user): array
+{
+    app(RoleAssignment::class)->assignApproved($user, Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+    [$secret, , $access] = enroll_mfa($user->refresh());
+    test()->travel(31)->seconds();
+    test()->postJson('/api/v1/auth/mfa/step-up', ['code' => current_totp($secret)], bearer($access))->assertOk();
+    app('auth')->forgetGuards();
+
+    return bearer($access);
+}
+
+/** An account that is an authorized guardian of the visit's patient. */
+function cp_guardian(): User
+{
+    $guardian = patient_account();
+    $consent = DB::table('consent_records')->insertGetId(['user_id' => $guardian->id, 'consent_type' => 'GUARDIAN_AUTHORIZATION', 'document_version' => '1', 'granted' => true]);
+    DB::table('dependents')->insert(['id' => (string) Str::uuid7(), 'guardian_patient_profile_id' => PatientProfile::where('user_id', $guardian->id)->value('id'),
+        'dependent_patient_profile_id' => PatientProfile::where('user_id', test()->patient->id)->value('id'), 'relationship' => 'SIBLING',
+        'authorization_status' => 'AUTHORIZED', 'authorized_at' => now(), 'consent_record_id' => $consent, 'created_at' => now(), 'updated_at' => now()]);
+
+    return $guardian;
 }
 
 function cp_refused(Closure $write): bool
@@ -266,6 +296,68 @@ it('lets only Finance or a super admin void, never someone who is part of it', f
     expect(DB::table('clinic_payments')->value('voided_at'))->toBeNull();
 
     cp_void(admin_session(Role::SuperAdmin)[1], $id)->assertOk();
+});
+
+it('does not let Finance void a record they made, or one about their own visit or their own dependant', function (string $who) {
+    cp_ready();
+    $id = cp_record($this->staff)->assertCreated()->json('data.id');
+    $user = match ($who) {
+        'recorder' => $this->staffUser,
+        'doctor' => $this->doctor->user()->firstOrFail(),
+        'patient' => $this->patient,
+        'guardian' => cp_guardian(),
+    };
+    DB::table('clinic_members')->where('user_id', $this->staffUser->id)->update(['status' => 'REMOVED', 'removed_at' => now()]);
+
+    cp_void(cp_finance($user), $id)->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+
+    expect(DB::table('clinic_payments')->value('voided_at'))->toBeNull();
+})->with(['recorder', 'doctor', 'patient', 'guardian']);
+
+it('does not let a guardian who works at the clinic record the dependant\'s payment', function () {
+    cp_ready();
+    $guardian = cp_guardian();
+    app(AssignsRoles::class)->assign($guardian, Role::ClinicStaff);
+    DB::table('clinic_members')->insert(['id' => (string) Str::uuid7(), 'clinic_id' => $this->clinicId, 'user_id' => $guardian->id, 'member_role' => 'CLINIC_STAFF', 'status' => 'ACTIVE', 'joined_at' => now()]);
+
+    cp_record(session_for($guardian->refresh()))->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+});
+
+it('records a visit whose coverage could not be checked', function () {
+    cp_ready();
+    DB::table('hmo_coverage_checks')->update(['status' => 'UNAVAILABLE']);
+
+    cp_record($this->staff)->assertCreated();
+});
+
+it('leaves the doctor\'s withdrawable amount as it was through a record and a void, and audits the void without logging it', function () {
+    cp_rate(1000);
+    earn($this->doctor, 90000, commission: 9000);
+    $money = fn () => [app(DoctorPayable::class)->withdrawable($this->doctor->id, 'PHP', CarbonImmutable::now()), cp_balance('DOCTOR_PAYABLE')];
+    $before = $money();
+    expect($before[0])->toBe(81000);
+    cp_ready();
+    Event::fake([MessageLogged::class]);
+
+    $id = cp_record($this->staff)->assertCreated()->json('data.id');
+    expect($money())->toBe($before);
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    cp_void($finance, $id)->assertOk();
+
+    expect($money())->toBe($before);
+    $log = DB::table('audit_logs')->where('action', 'clinic_payments.voided')->sole();
+    expect(array_keys(json_decode($log->changes, true)))->toEqualCanonicalizing(['appointment_id', 'amount_collected', 'commission_amount', 'void_reason'])
+        ->and($log->clinic_id)->toBe($this->clinicId);
+    Event::assertNotDispatched(MessageLogged::class);
+});
+
+it('refuses a clinic reversal that names no original posting', function () {
+    cp_rate(1000);
+    cp_ready();
+    $id = cp_record($this->staff)->assertCreated()->json('data.id');
+
+    expect(cp_refused(fn () => DB::table('payment_transactions')->insert(['id' => (string) Str::uuid7(), 'transaction_type' => 'REVERSAL', 'clinic_payment_id' => $id,
+        'amount' => 6500, 'currency' => 'PHP', 'occurred_at' => now()])))->toBeTrue();
 });
 
 it('shows each reader what they may see, and keeps patient and HMO data out of notices and audit', function () {

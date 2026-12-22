@@ -54,9 +54,9 @@ final class DocumentsErrorEnvelope
         'proposal_open', 'proposal_closed', 'proposal_provider_only',
         // Starting a payment (6.2).
         'not_awaiting_payment', 'hold_expired', 'payment_in_progress',
-        // HMO coverage and cards (7B-1).
         // Paid at the clinic (7C).
         'not_self_pay_at_clinic', 'consent_missing', 'visit_not_completed', 'nothing_to_pay', 'already_recorded', 'already_voided',
+        // HMO coverage and cards (7B-1).
         'coverage_already_decided', 'coverage_closed', 'coverage_not_failed', 'fee_changed', 'membership_in_use', 'membership_retired', 'membership_not_valid_on_date', 'membership_pending_organization', 'hmo_not_accepted', 'clinic_not_accredited', 'loa_reference_required',
         // Register import (7A-2).
         'import_closed', 'nothing_to_decide', 'record_invalid', 'organization_changed', 'review_incomplete', 'import_stale', 'import_outdated', 'import_date_differs',

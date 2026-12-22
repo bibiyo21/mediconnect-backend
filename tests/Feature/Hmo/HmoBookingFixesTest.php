@@ -451,6 +451,33 @@ it('does not let a lapsed verified row end a waiting renewal, and counts a longe
         ->and(DB::table('hmo_clinic_accreditations')->where('id', $pending)->value('verification_status'))->toBe('EXPIRED');
 });
 
+it('does not let a lapsed verified row at the destination end a waiting renewal at the source (final review m-1)', function () {
+    DB::table('hmo_doctor_acceptance')->update(['verification_status' => 'SELF_REPORTED', 'verified_by' => null, 'verified_at' => null, 'effective_until' => '2027-12-31']);
+    DB::table('hmo_clinic_accreditations')->update(['verification_status' => 'PENDING', 'effective_until' => '2027-12-31']);
+    $renewals = [DB::table('hmo_doctor_acceptance')->value('id'), DB::table('hmo_clinic_accreditations')->value('id')];
+    $destination = hmo_org('Sinag Care');
+    $lapsedAcceptance = hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['effective_until' => '2027-03-02']);
+    $lapsedAccreditation = hmo_waiting_accreditation($this->locationId, $destination, $this->reviewer, ['verification_status' => 'VERIFIED', 'effective_until' => '2027-03-02']);
+
+    expect(hmo_merge_into($this->hmo, $destination))->toMatchArray(['replaced_hmo_doctor_acceptance' => 1, 'replaced_hmo_clinic_accreditations' => 1,
+        'ended_hmo_doctor_acceptance' => 0, 'ended_hmo_clinic_accreditations' => 0, 'hmo_doctor_acceptance' => 1, 'hmo_clinic_accreditations' => 1]);
+
+    expect(DB::table('hmo_doctor_acceptance')->where('id', $renewals[0])->first(['hmo_id', 'verification_status']))->toEqual((object) ['hmo_id' => $destination, 'verification_status' => 'SELF_REPORTED'])
+        ->and(DB::table('hmo_clinic_accreditations')->where('id', $renewals[1])->first(['hmo_id', 'verification_status']))->toEqual((object) ['hmo_id' => $destination, 'verification_status' => 'PENDING'])
+        ->and(DB::table('hmo_doctor_acceptance')->where('id', $lapsedAcceptance)->value('verification_status'))->toBe('EXPIRED')
+        ->and(DB::table('hmo_clinic_accreditations')->where('id', $lapsedAccreditation)->value('verification_status'))->toBe('EXPIRED');
+});
+
+it('counts a longer waiting source request that a merge ended (final review m-1)', function () {
+    DB::table('hmo_clinic_accreditations')->update(['verification_status' => 'PENDING', 'effective_until' => '2027-12-31']);
+    DB::table('hmo_doctor_acceptance')->update(['verification_status' => 'SELF_REPORTED', 'verified_by' => null, 'verified_at' => null, 'effective_until' => '2027-12-31']);
+    $destination = hmo_org('Sinag Care');
+    hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['effective_until' => '2027-06-30']);
+    hmo_waiting_accreditation($this->locationId, $destination, $this->reviewer, ['verification_status' => 'VERIFIED', 'effective_until' => '2027-06-30']);
+
+    expect(hmo_merge_into($this->hmo, $destination))->toMatchArray(['ended_hmo_doctor_acceptance' => 1, 'ended_hmo_clinic_accreditations' => 1, 'replaced_longer_waiting_requests' => 2]);
+});
+
 it('records which acceptance a merge ended and who had verified it (m-3)', function () {
     $destination = hmo_org('Sinag Care');
     $short = hmo_accept($this->doctor->id, $destination, $this->locationId, $this->reviewer, ['effective_until' => '2027-03-09']);

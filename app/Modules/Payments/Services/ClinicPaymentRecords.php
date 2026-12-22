@@ -6,6 +6,7 @@ use App\Modules\Appointments\Contracts\ClinicPayments;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\DTOs\ClinicVisit;
 use App\Modules\Appointments\DTOs\PayableAppointment;
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Payments\Exceptions\ClinicPaymentRefused;
@@ -48,9 +49,16 @@ final class ClinicPaymentRecords implements ClinicPayments
 
     public function mayRecord(User $user, string $appointmentId): bool
     {
-        $visit = $this->appointments->clinicVisit($appointmentId);
+        // Runs on every appointment detail read: stop before loading visit, coverage and location facts when the answer is already no.
+        if (! $user->can(self::PERMISSION)) {
+            return false;
+        }
         $appointment = $this->appointments->find($appointmentId);
-        if ($visit === null || $appointment === null || $visit->locationId === null || ! $this->clinics->memberAllowsAtLocation($user, self::PERMISSION, $visit->locationId)) {
+        if ($appointment?->status !== AppointmentStatus::Completed) {
+            return false;
+        }
+        $visit = $this->appointments->clinicVisit($appointmentId);
+        if ($visit === null || $visit->locationId === null || ! $this->clinics->memberAllowsAtLocation($user, self::PERMISSION, $visit->locationId)) {
             return false;
         }
 
@@ -93,8 +101,8 @@ final class ClinicPaymentRecords implements ClinicPayments
 
                 return $id;
             });
-        } catch (UniqueConstraintViolationException) {
-            throw $this->alreadyRecorded();
+        } catch (UniqueConstraintViolationException $e) {
+            throw str_contains($e->getMessage(), 'uq_clinic_payments_one_live') ? $this->alreadyRecorded() : $e;
         }
 
         return $this->view($user, $id);
@@ -179,8 +187,7 @@ final class ClinicPaymentRecords implements ClinicPayments
     {
         $row = DB::table('clinic_payments')->where('id', $id)->first() ?? abort(404, 'Clinic payment not found.');
         // Clinic staff record money but do not see what the platform charges (payments.view, at this location or global).
-        $row->shows_commission = $user->can('payments.view') && $this->clinics->allowsAtLocation($user, 'payments.view', $row->clinic_location_id)
-            || $this->clinics->memberAllowsAtLocation($user, 'payments.view', $row->clinic_location_id);
+        $row->shows_commission = $this->clinics->allowsAtLocation($user, 'payments.view', $row->clinic_location_id);
 
         return $row;
     }

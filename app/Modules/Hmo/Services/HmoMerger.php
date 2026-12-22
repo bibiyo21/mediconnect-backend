@@ -20,7 +20,8 @@ use Throwable;
  * A child row that would collide with a unique key at the destination stays on the source (still reachable through the redirect) and is
  * counted as skipped, except that a verified acceptance or accreditation is never lost to a weaker one: a destination row that is still
  * waiting, or verified for a shorter period, is ended (`replaced_*`) and the verified source row moves; a waiting row is only replaced by a
- * source row that is still in date. A clashing source row that waits for review, or has lapsed, is ended (`ended_*`) and moves with the
+ * source row that is still in date. The same holds the other way round: a lapsed verified destination row is ended and a source request still
+ * in date moves. A clashing source row that waits for review, or has lapsed, is ended (`ended_*`) and moves with the
  * history, so nothing undecided stays on the merged organization. A verified row that loses passes on its `loa_required`. Every ended row is
  * recorded (accreditation event, or an audit entry for an acceptance). A skipped card still books: its organization is resolved through the
  * redirect. Two plans with the same code are different: the merge is refused until an administrator renames one, because moving
@@ -36,6 +37,10 @@ final class HmoMerger
     /** `a` is a source row that would clash at the destination and has nothing to lose: still waiting, or verified but lapsed (today bound). */
     private const STALE = "a.hmo_id = ? AND x.hmo_id = ? AND (a.verification_status IN ('SELF_REPORTED', 'PENDING')
         OR (a.verification_status = 'VERIFIED' AND a.effective_until < ?::date))";
+
+    /** `x` is a lapsed verified row at the destination and `a` a source request still in date: the request must not be lost to it. */
+    private const LAPSED = "a.hmo_id = ? AND x.hmo_id = ? AND x.verification_status = 'VERIFIED' AND x.effective_until < ?::date
+        AND a.verification_status IN ('SELF_REPORTED', 'PENDING') AND (a.effective_until IS NULL OR a.effective_until >= ?::date)";
 
     private const ACCREDITATION_KEY = 'a.clinic_location_id = x.clinic_location_id AND a.effective_from = x.effective_from';
 
@@ -153,6 +158,10 @@ final class HmoMerger
         $moved['replaced_hmo_clinic_accreditations'] = $this->endAccreditations($admin, 'x', "x.verification_status IN ('SELF_REPORTED', 'PENDING', 'VERIFIED')", self::ACCREDITATION_KEY, self::WEAKER, $accredited, $today,
             'Replaced in a merge by the verified accreditation of the merged organization.');
         $moved['replaced_hmo_doctor_acceptance'] = $this->endAcceptances('x', "x.verification_status NOT IN ('REJECTED', 'EXPIRED')", self::WEAKER, $accredited, $today, $because);
+        $lapsed = [$source, $destination, $today, $today];
+        $moved['replaced_hmo_clinic_accreditations'] += $this->endAccreditations($admin, 'x', "x.verification_status = 'VERIFIED'", self::ACCREDITATION_KEY, self::LAPSED, $lapsed, $today,
+            'Lapsed, and replaced in a merge by the waiting request of the merged organization.');
+        $moved['replaced_hmo_doctor_acceptance'] += $this->endAcceptances('x', "x.verification_status = 'VERIFIED'", self::LAPSED, $lapsed, $today, $because);
         // Read after the replacements: a destination row just ended no longer clashes.
         $moved['ended_hmo_clinic_accreditations'] = $this->endAccreditations($admin, 'a', "x.verification_status IN ('PENDING', 'VERIFIED')", self::ACCREDITATION_KEY, self::STALE, [$source, $destination, $today], $today,
             'Ended in a merge: the organization it became already has a request or accreditation from the same date.');
@@ -243,13 +252,21 @@ final class HmoMerger
         return count($rows);
     }
 
-    /** Waiting rows about to be replaced that asked for a longer period than the verified row has: the administrator is told how many. */
+    /**
+     * Waiting rows, on either side, about to be ended although they asked for a longer period than the verified row that wins: the
+     * administrator is told how many.
+     */
     private function countLongerWaiting(string $table, string $key, string $source, string $destination, string $today): int
     {
-        $row = DB::selectOne("SELECT count(DISTINCT x.id) AS n FROM {$table} x JOIN {$table} a ON {$key} WHERE a.hmo_id = ? AND x.hmo_id = ? AND a.verification_status = 'VERIFIED'
-            AND x.verification_status IN ('SELF_REPORTED', 'PENDING') AND a.effective_until >= ?::date AND COALESCE(x.effective_until, 'infinity'::date) > a.effective_until", [$source, $destination, $today]);
+        $count = 0;
+        // [the verified winner, the waiting loser]: a source winner over a destination request, then the reverse.
+        foreach ([['a', 'x'], ['x', 'a']] as [$winner, $loser]) {
+            $row = DB::selectOne("SELECT count(DISTINCT {$loser}.id) AS n FROM {$table} x JOIN {$table} a ON {$key} WHERE a.hmo_id = ? AND x.hmo_id = ? AND {$winner}.verification_status = 'VERIFIED'
+                AND {$loser}.verification_status IN ('SELF_REPORTED', 'PENDING') AND {$winner}.effective_until >= ?::date AND COALESCE({$loser}.effective_until, 'infinity'::date) > {$winner}.effective_until", [$source, $destination, $today]);
+            $count += (int) $row?->n;
+        }
 
-        return (int) $row?->n;
+        return $count;
     }
 
     /**
