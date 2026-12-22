@@ -248,3 +248,29 @@ it('rejects dates the database cannot hold', function () {
 
     hmo_call('POST', "doctors/{$doctor->id}/accepted-hmos", $headers, acceptance(hmo_org(), ['effective_from' => '0000-01-01']))->assertStatus(422);
 });
+
+it('names the doctor, clinic and location to reviewers and tells the clinic why its accreditation was rejected', function () {
+    [$clinic, $location, $manager] = clinic_with_manager();
+    [$doctor, $doctorHeaders] = verified_doctor(status: 'ACTIVE');
+    assign($clinic, $location, $manager, $doctorHeaders);
+    [, $admin] = admin_session();
+    $hmo = hmo_org();
+    $clinicName = DB::table('clinics')->where('id', $clinic)->value('name');
+    $locationName = DB::table('clinic_locations')->where('id', $location)->value('name');
+    $base = "clinics/{$clinic}/locations/{$location}/hmo-accreditations";
+
+    $path = "doctors/{$doctor->id}/accepted-hmos";
+    hmo_call('POST', $path, $doctorHeaders, acceptance($hmo, ['consultation_type' => 'IN_PERSON', 'clinic_location_id' => $location]))->assertStatus(201);
+    hmo_call('POST', $path, $doctorHeaders, acceptance($hmo))->assertStatus(201);
+    $rows = collect(hmo_call('GET', 'admin/hmo-reviews/acceptances', $admin)->assertOk()->json('data'))->keyBy('consultation_type');
+    expect($rows['IN_PERSON'])->toMatchArray(['doctor_name' => $doctor->display_name, 'clinic_name' => $clinicName, 'location_name' => $locationName])
+        ->and($rows['ONLINE'])->toMatchArray(['doctor_name' => $doctor->display_name, 'clinic_name' => null, 'location_name' => null]);
+
+    $id = hmo_call('POST', $base, $manager, ['hmo_id' => $hmo, 'effective_from' => '2026-01-01'])->assertStatus(201)->assertJsonPath('data.rejection_reason', null)->json('data.id');
+    hmo_call('GET', 'admin/hmo-reviews/accreditations', $admin)->assertJsonPath('data.0.clinic_name', $clinicName)->assertJsonPath('data.0.location_name', $locationName);
+    hmo_call('POST', "admin/hmo-reviews/accreditations/{$id}/reject", $admin, ['note' => 'The letter has expired.'])->assertOk();
+    hmo_call('GET', $base, $manager)->assertOk()->assertJsonPath('data.0.rejection_reason', 'The letter has expired.')->assertJsonMissingPath('data.0.history');
+
+    [, , $otherManager] = clinic_with_manager('Cruz Medical Clinic');
+    hmo_call('GET', $base, $otherManager)->assertStatus(403);
+});

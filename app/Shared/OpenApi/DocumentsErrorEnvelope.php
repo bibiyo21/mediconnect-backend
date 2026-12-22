@@ -13,6 +13,7 @@ use Dedoc\Scramble\Support\Generator\Types\ArrayType;
 use Dedoc\Scramble\Support\Generator\Types\BooleanType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType;
 use Dedoc\Scramble\Support\Generator\Types\StringType;
+use Illuminate\Support\Facades\Route;
 
 /**
  * Publishes the §23 error envelope as the `ErrorEnvelope` schema (with the optional `reason_code`) and attaches
@@ -143,6 +144,7 @@ final class DocumentsErrorEnvelope
                 $this->documentAppointmentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPaymentOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentPayoutOperation($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
+                $this->documentHmoIdempotency($operation, strtoupper((string) $method), ltrim($path->path, '/'), $ref);
                 foreach (self::HMO_REFUSALS[strtoupper((string) $method).' '.ltrim($path->path, '/')] ?? [] as $i => $text) {
                     $operation->addResponse(Response::make([404, 409][$i])->setContent('application/json', $ref)->setDescription($text));
                 }
@@ -179,6 +181,20 @@ final class DocumentsErrorEnvelope
                 }
             }
         }
+    }
+
+    /** HMO operations take the header from the route's own `idempotent` middleware, so the document cannot drift from the routes. */
+    private function documentHmoIdempotency(Operation $operation, string $method, string $path, Reference $ref): void
+    {
+        $idempotent = str_contains($path, 'hmo') && collect(Route::getRoutes()->getRoutes())->contains(
+            fn ($route) => $route->uri() === "api/v1/{$path}" && in_array($method, $route->methods(), true) && in_array('idempotent', $route->gatherMiddleware(), true));
+        if (! $idempotent) {
+            return;
+        }
+        $operation->addResponse(Response::make(400)->setContent('application/json', $ref)->setDescription('BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.'));
+        $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+        $parameter->required = true;
+        $operation->addParameters([$parameter]);
     }
 
     /** The PUSH switch routes: mfa.satisfied can refuse a privileged user with 403 (HAG-38). */

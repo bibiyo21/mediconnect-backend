@@ -157,7 +157,7 @@ final class CoverageDecisions
                 throw new HmoRefused('coverage_not_failed', 'Paying yourself is offered only when the clinic could not confirm coverage.');
             }
             if ($check->self_pay_fallback_consent_id !== null || ! $appointment->isOpen()) {
-                throw new HmoRefused('coverage_closed', 'This booking can no longer be changed. Please book again.');
+                throw new HmoRefused('coverage_closed', 'This booking can no longer be changed.');
             }
             // The client's number never sets a price: it only proves which fee the patient was shown.
             if ($acceptedFee !== $appointment->feeAmount) {

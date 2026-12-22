@@ -21,6 +21,10 @@ final class AcceptanceResource extends JsonResource
         return [
             'id' => (string) $r->id,
             'doctor_id' => (string) $r->doctor_profile_id,
+            'doctor_name' => (string) $r->doctor_name,
+            /** Null, with `location_name`, when the row has no location. */
+            'clinic_name' => $r->clinic_name === null ? null : (string) $r->clinic_name,
+            'location_name' => $r->location_name === null ? null : (string) $r->location_name,
             ...(new PublicAcceptedHmoResource($r))->toArray($request),
             'effective_from' => (string) $r->effective_from,
             'effective_until' => $r->effective_until === null ? null : (string) $r->effective_until,

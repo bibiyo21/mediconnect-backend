@@ -24,7 +24,7 @@ final class ClinicAccreditations
 {
     private const PERMISSION = 'hmos.manage_accreditation';
 
-    private const COLUMNS = ['a.id', 'a.clinic_location_id', 'l.clinic_id', 'a.hmo_id', 'h.canonical_name as hmo_name', 'a.accreditation_reference', 'a.effective_from', 'a.effective_until', 'a.verification_status'];
+    private const COLUMNS = ['a.id', 'a.clinic_location_id', 'l.clinic_id', 'c.name as clinic_name', 'l.name as location_name', 'a.hmo_id', 'h.canonical_name as hmo_name', 'a.accreditation_reference', 'a.effective_from', 'a.effective_until', 'a.verification_status'];
 
     public function __construct(private readonly OrganizationLocks $locks, private readonly ClinicAccess $clinics, private readonly RecordsAudit $audit) {}
 
@@ -171,6 +171,10 @@ final class ClinicAccreditations
             ->orderBy('created_at')->orderBy('id')->get(['id', 'hmo_clinic_accreditation_id', 'document_type', 'scan_status', 'approved_at', 'created_at'])->groupBy('hmo_clinic_accreditation_id');
         foreach ($rows as $row) {
             $row->documents = $documents->get($row->id)?->all() ?? [];
+            // The clinic is told why; who rejected it stays in the reviewer's history.
+            $row->rejection_reason = $row->verification_status === 'REJECTED'
+                ? DB::table('hmo_accreditation_events')->where('hmo_clinic_accreditation_id', $row->id)->where('to_status', 'REJECTED')->orderByDesc('id')->value('reason')
+                : null;
         }
 
         return $rows;
@@ -179,6 +183,7 @@ final class ClinicAccreditations
     private function query(): Builder
     {
         return DB::table('hmo_clinic_accreditations as a')->join('hmos as h', 'h.id', '=', 'a.hmo_id')->join('clinic_locations as l', 'l.id', '=', 'a.clinic_location_id')
+            ->join('clinics as c', 'c.id', '=', 'l.clinic_id')
             ->orderBy('h.canonical_name')->orderBy('a.effective_from')->orderBy('a.id');
     }
 }
