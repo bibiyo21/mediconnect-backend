@@ -28,7 +28,11 @@ return [
         'acceptances_per_day' => 50,
         // Live (not removed) cards one patient profile may hold.
         'memberships_per_patient' => 20,
+        'coverage_list_per_page' => 50,
     ],
+
+    // The wording a patient agrees to before paying for a visit the HMO did not cover (§15). Stored with each consent.
+    'self_pay_consent_version' => '2026-12',
 
     // A merge waits this long for a competing merge or review before answering 409 (the same Idempotency-Key may be retried).
     'lock_timeout_ms' => 3000,

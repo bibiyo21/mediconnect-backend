@@ -6,7 +6,7 @@ namespace App\Modules\Appointments\Contracts;
 interface UnpaidAppointments
 {
     /**
-     * PENDING_PAYMENT appointments among these become EXPIRED (history written, patient told); any other status is left alone. Must run
+     * PENDING_PAYMENT and PENDING_CONFIRMATION appointments among these become EXPIRED (history written, patient told); any other status is left alone. Must run
      * inside the caller's transaction, after the caller locked the holds (lock order: hold, appointment, slot).
      *
      * @param  list<string>  $appointmentIds

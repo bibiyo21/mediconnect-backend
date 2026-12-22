@@ -1,0 +1,78 @@
+<?php
+
+namespace App\Modules\Hmo\Services;
+
+use App\Modules\Accreditation\Contracts\HmoEligibility;
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Hmo\Contracts\CoverageChecks;
+use App\Modules\Hmo\DTOs\CoverageRequest;
+use App\Modules\Hmo\Exceptions\HmoRefused;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+final class CoverageChecksService implements CoverageChecks
+{
+    public function __construct(private readonly HmoEligibility $eligibility, private readonly RecordsAudit $audit) {}
+
+    public function prepare(string $membershipId, string $patientProfileId, string $doctorId, string $locationId, string $consultationType, string $date): CoverageRequest
+    {
+        $card = DB::table('hmo_memberships')->where('id', $membershipId)->where('patient_profile_id', $patientProfileId)->sharedLock()->first();
+        if ($card === null) {
+            throw $this->refused('membership_not_found', 'Choose a saved HMO card of this patient.');
+        }
+        if ($card->retired_at !== null) {
+            throw $this->refused('membership_retired', 'This HMO card was removed. Choose another one.');
+        }
+        if ($card->hmo_id === null) {
+            throw $this->refused('membership_pending_organization', 'This HMO is still waiting for review, so it cannot be used to book yet.');
+        }
+        if (($card->valid_from !== null && $card->valid_from > $date) || ($card->valid_until !== null && $card->valid_until < $date)) {
+            throw $this->refused('membership_not_valid_on_date', 'This HMO card is not valid on the date of the visit.');
+        }
+        $acceptance = $this->eligibility->acceptance($doctorId, $locationId, $consultationType, $card->hmo_id, $card->hmo_plan_id, $date);
+        if (! $acceptance['accepted']) {
+            throw $this->refused('hmo_not_accepted', 'This doctor is not confirmed to accept this HMO here on that date.');
+        }
+        if (! $this->eligibility->accredited($locationId, $card->hmo_id, $date)) {
+            throw $this->refused('clinic_not_accredited', 'This clinic location is not confirmed as accredited by this HMO on that date.');
+        }
+
+        return new CoverageRequest($membershipId, $acceptance['loa_required']);
+    }
+
+    public function open(CoverageRequest $request, ?string $appointmentId, ?string $walkinEntryId, string $doctorId, string $locationId, ?CarbonImmutable $expiresAt): string
+    {
+        $id = (string) Str::uuid7();
+        DB::table('hmo_coverage_checks')->insert([
+            'id' => $id, 'hmo_membership_id' => $request->membershipId, 'appointment_id' => $appointmentId, 'walkin_queue_entry_id' => $walkinEntryId,
+            'doctor_profile_id' => $doctorId, 'clinic_location_id' => $locationId, 'status' => 'PENDING', 'method' => 'MANUAL_CLINIC',
+            'loa_required' => $request->loaRequired, 'expires_at' => $expiresAt, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->audit->record('hmo.coverage_check_opened', 'hmo_coverage_check', $id, ['appointment_id' => $appointmentId, 'walkin_queue_entry_id' => $walkinEntryId]);
+
+        return $id;
+    }
+
+    public function close(string $appointmentId): void
+    {
+        DB::table('hmo_coverage_checks')->where('appointment_id', $appointmentId)->whereIn('status', ['NOT_CHECKED', 'PENDING'])
+            ->update(['status' => 'EXPIRED', 'updated_at' => now()]);
+    }
+
+    public function summary(string $appointmentId): ?array
+    {
+        $row = DB::table('hmo_coverage_checks')->where('appointment_id', $appointmentId)->first(['id', 'status', 'loa_required', 'checked_at', 'expires_at']);
+        if ($row === null) {
+            return null;
+        }
+        $at = fn (?string $time) => $time === null ? null : CarbonImmutable::parse($time)->utc()->toIso8601ZuluString();
+
+        return ['id' => $row->id, 'status' => $row->status, 'loa_required' => $row->loa_required, 'checked_at' => $at($row->checked_at), 'decide_by' => $at($row->expires_at)];
+    }
+
+    private function refused(string $reason, string $message): HmoRefused
+    {
+        return HmoRefused::field('hmo_membership_id', $reason, $message);
+    }
+}

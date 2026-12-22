@@ -12,14 +12,14 @@ use Illuminate\Validation\Rule;
 
 /**
  * POST /walk-ins. The path is chosen by the body: `guest` is the staff or doctor path (a guest the clinic registers at the desk);
- * `patient_profile_id` is the patient path (yourself or a dependant you are authorized for). Prices, channels, queue numbers, the HMO
- * membership id and the clinic service are never accepted: the server derives them (422 when sent).
+ * `patient_profile_id` is the patient path (yourself or a dependant you are authorized for). Prices, channels, queue numbers
+ * and the clinic service are never accepted: the server derives them (422 when sent).
  */
 final class RegisterWalkInRequest extends FormRequest
 {
     /** Fields a client must not send (decision 3 of the 5.5a contract): sending one is a 422, never silently ignored. */
     private const PROHIBITED = [
-        'hmo_membership_id', 'clinic_service_id', 'clinic_location_id', 'doctor_id', 'doctor_profile_id',
+        'clinic_service_id', 'clinic_location_id', 'doctor_id', 'doctor_profile_id',
         'fee', 'fee_amount', 'price', 'amount', 'currency', 'payment', 'payment_method',
         'registration_channel', 'channel', 'status', 'queue_number', 'queue_id', 'local_date', 'triage_priority', 'arrived_at',
         'estimate', 'estimated_call_at_min', 'estimated_call_at_max',
@@ -45,8 +45,10 @@ final class RegisterWalkInRequest extends FormRequest
             /** The guest's contact number, optional (a Philippine mobile number). */
             'guest.phone' => ['sometimes', 'nullable', 'string', 'max:32'],
             'payer_type' => ['required', Rule::enum(PayerType::class)],
-            /** What the patient says their HMO is called, as printed on the card. Required for HMO, refused for SELF_PAY. Never verified. */
-            'hmo_card_name_text' => ['required_if:payer_type,HMO', 'nullable', 'string', 'min:2', 'max:120'],
+            /** What the patient says their HMO is called, as printed on the card. Refused for SELF_PAY. Never verified. Required for HMO without `hmo_membership_id`. */
+            'hmo_card_name_text' => ['nullable', 'string', 'min:2', 'max:120'],
+            /** Patient path only: the patient's saved HMO card. Opens a coverage check the clinic answers. HMO only. */
+            'hmo_membership_id' => ['sometimes', 'uuid'],
             /** Staff and doctor only. NORMAL (default), PRIORITY or URGENT. */
             'priority_level' => ['sometimes', Rule::in(['NORMAL', 'PRIORITY', 'URGENT'])],
             /** Required for PRIORITY and URGENT. Staff and doctor only. */
@@ -79,8 +81,15 @@ final class RegisterWalkInRequest extends FormRequest
                     }
                 }
             }
-            if ($this->input('payer_type') !== PayerType::Hmo->value && $this->filled('hmo_card_name_text')) {
+            $hmo = $this->input('payer_type') === PayerType::Hmo->value;
+            if (! $hmo && $this->filled('hmo_card_name_text')) {
                 $v->errors()->add('hmo_card_name_text', 'The HMO name applies only when the payer is HMO.');
+            }
+            if ($hmo && ! $this->filled('hmo_card_name_text') && ! $this->filled('hmo_membership_id')) {
+                $v->errors()->add('hmo_card_name_text', 'Say which HMO, or choose a saved HMO card.');
+            }
+            if ($this->has('hmo_membership_id') && (! $hmo || ! $patientPath)) {
+                $v->errors()->add('hmo_membership_id', 'A saved HMO card applies only to an HMO payer who registers as a patient.');
             }
             if (in_array($this->input('priority_level', 'NORMAL'), ['NORMAL', null], true)) {
                 foreach (['priority_reason_code', 'priority_note'] as $field) {

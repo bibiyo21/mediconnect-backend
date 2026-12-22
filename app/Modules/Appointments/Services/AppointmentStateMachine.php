@@ -8,6 +8,7 @@ use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Models\RescheduleProposal;
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Users\Models\User;
@@ -20,7 +21,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class AppointmentStateMachine
 {
-    public function __construct(private readonly RecordsAudit $audit) {}
+    public function __construct(private readonly RecordsAudit $audit, private readonly CoverageChecks $coverage) {}
 
     /** @return list<S> */
     public static function targets(S $from): array
@@ -71,6 +72,9 @@ final class AppointmentStateMachine
             $columns['needs_rescheduling'] = false;
             DB::table('rescheduling_tasks')->where('appointment_id', $appointment->id)->where('status', '<>', 'RESOLVED')
                 ->update(['status' => 'RESOLVED', 'resolution' => 'APPOINTMENT_'.$to->value, 'resolved_at' => $now, 'updated_at' => $now]);
+            if ($appointment->payer_type === 'HMO') {
+                $this->coverage->close($appointment->id);
+            }
         }
         $appointment->forceFill([...$columns, 'status' => $to->value, 'version' => $appointment->version + 1, 'updated_at' => $now])->save();
         $this->history($appointment->id, $from->value, $to->value, $actor, $actorType, $reason, $now);
@@ -79,6 +83,22 @@ final class AppointmentStateMachine
             $changes['refund_eligibility'] = $columns['refund_eligibility'];
         }
         $this->audit->record('appointments.status_changed', 'appointment', $appointment->id, $changes, system: $actorType === 'SYSTEM');
+    }
+
+    /**
+     * HMO coverage failed and the patient consented to pay (§15). Not part of targets(): only that consent turns a booking that waits for
+     * coverage into a self-pay one.
+     */
+    public function switchedToSelfPay(Appointment $appointment, User $actor, S $to): void
+    {
+        if ($appointment->status !== S::PendingConfirmation->value || ! in_array($to, [S::PendingPayment, S::Confirmed], true)) {
+            throw new InvalidAppointmentTransition('Only a booking waiting for coverage can be changed to self-pay.');
+        }
+        $now = CarbonImmutable::now();
+        $appointment->forceFill(['status' => $to->value, 'payer_type' => 'SELF_PAY', 'hmo_membership_id' => null, 'version' => $appointment->version + 1, 'updated_at' => $now])->save();
+        $this->history($appointment->id, S::PendingConfirmation->value, $to->value, $actor, 'PATIENT', 'SELF_PAY_CONSENT', $now);
+        $this->audit->record('appointments.status_changed', 'appointment', $appointment->id,
+            ['from' => S::PendingConfirmation->value, 'to' => $to->value, 'reason' => 'SELF_PAY_CONSENT']);
     }
 
     /** A reschedule keeps the status: the new time, the closed rescheduling task, and a history row with both starts (§8.5). */

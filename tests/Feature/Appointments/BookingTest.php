@@ -1401,7 +1401,7 @@ it('gives a clinic staff caller exactly these appointment fields (whitelist)', f
     $nested($row);
 
     $detail = read($staff, "/{$id}")->assertOk()->json('data');
-    expect($keys($detail))->toBe($sorted(...$fields, ...['history', 'allowed_actions', 'reschedule_proposal', 'doctor_service_mode_id', 'cancellation_preview']))
+    expect($keys($detail))->toBe($sorted(...$fields, ...['history', 'allowed_actions', 'reschedule_proposal', 'doctor_service_mode_id', 'cancellation_preview', 'coverage']))
         ->and($detail['cancellation_preview'])->toBeNull()
         ->and($keys($detail['reschedule_proposal']))->toBe($sorted('id', 'proposed_by', 'starts_at', 'ends_at', 'expires_at', 'free_cancel_until_if_accepted'));
     $nested($detail);

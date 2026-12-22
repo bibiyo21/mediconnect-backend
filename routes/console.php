@@ -19,6 +19,8 @@ Schedule::command('hmo:scan-duplicates')->dailyAt('03:00')->withoutOverlapping()
 Schedule::command('accounts:anonymize-deleted')->dailyAt('02:30')->withoutOverlapping(); // D-38
 // Search counts (doctors per clinic and specialty) drift slowly; a nightly rebuild corrects them (§12.3).
 Schedule::command('search:partitions')->dailyAt('01:20')->withoutOverlapping(); // 13-month retention
+// hmo_keys carry dates (7B-1): rebuild after midnight so acceptance that starts or ends shows the same day.
+Schedule::command('search:rebuild doctors')->dailyAt('00:05')->timezone('Asia/Manila')->withoutOverlapping();
 Schedule::command('search:rebuild specialties')->dailyAt('03:00')->withoutOverlapping();
 Schedule::command('search:rebuild clinics')->dailyAt('03:10')->withoutOverlapping();
 // Availability horizon (Phase 4, §24 GenerateAvailabilitySlots): every scheduled doctor, nightly.

@@ -169,7 +169,7 @@ it('refuses a revoked guardian', function () {
 it('refuses fields only the clinic may set on the patient path (422)', function () {
     doctor_in($this->w);
 
-    foreach (['priority_level' => 'URGENT', 'priority_reason_code' => 'OTHER', 'priority_note' => 'x', 'capacity_override' => true, 'privacy_notice_version' => 'v1', 'hmo_membership_id' => (string) Str::uuid7(), 'registration_channel' => 'STAFF_CONSOLE'] as $field => $value) {
+    foreach (['priority_level' => 'URGENT', 'priority_reason_code' => 'OTHER', 'priority_note' => 'x', 'capacity_override' => true, 'privacy_notice_version' => 'v1', 'registration_channel' => 'STAFF_CONSOLE'] as $field => $value) {
         register_walkin($this->headers, patient_body($this->svc, $this->profile, [$field => $value]))->assertStatus(422)->assertJsonValidationErrorFor($field, 'errors');
     }
     expect(DB::table('walkin_queue_entries')->count())->toBe(0);
@@ -243,4 +243,24 @@ it('refuses roles without patient rights on the patient path', function () {
     }
     app('auth')->forgetGuards();
     $this->postJson('/api/v1/walk-ins', patient_body($this->svc, $this->profile), ['Idempotency-Key' => (string) Str::uuid7()])->assertUnauthorized();
+});
+
+it('takes a saved HMO card of the patient who registers, checks it, and opens a coverage check that charges nothing (7B-1)', function () {
+    doctor_in($this->w);
+    $hmo = hmo_org();
+    $card = hmo_membership($this->profile, $hmo);
+    $body = patient_body($this->svc, $this->profile, ['payer_type' => 'HMO', 'hmo_membership_id' => $card]);
+
+    register_walkin($this->headers, $body)->assertStatus(422)->assertJsonPath('reason_code', 'hmo_not_accepted');
+    $by = account(Role::Admin)->id;
+    DB::table('hmo_doctor_acceptance')->insert(['id' => (string) Str::uuid7(), 'doctor_profile_id' => $this->w['doctor']->id, 'hmo_id' => $hmo, 'clinic_location_id' => $this->w['location'],
+        'consultation_type' => 'IN_PERSON', 'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'verified_by' => $by, 'verified_at' => now(), 'created_by' => $by]);
+    DB::table('hmo_clinic_accreditations')->insert(['id' => (string) Str::uuid7(), 'clinic_location_id' => $this->w['location'], 'hmo_id' => $hmo,
+        'effective_from' => '2020-01-01', 'verification_status' => 'VERIFIED', 'created_by' => $by]);
+
+    register_walkin($this->headers, $body)->assertCreated();
+
+    expect(DB::table('walkin_queue_entries')->sole()->hmo_membership_id)->toBe($card)
+        ->and(DB::table('hmo_coverage_checks')->sole()->status)->toBe('PENDING')
+        ->and(DB::table('payments')->count())->toBe(0);
 });

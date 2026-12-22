@@ -24,5 +24,8 @@ final readonly class BookableSlot
         public int $feeAmount,
         public string $currency,
         public array $policy,
+        /** D-10: how long a booking may wait for a clinic's answer, and the booking notice that caps it. */
+        public int $confirmationHoldHours,
+        public int $minBookingNoticeMinutes,
     ) {}
 }

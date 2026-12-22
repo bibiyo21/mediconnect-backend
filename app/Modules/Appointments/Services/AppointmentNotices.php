@@ -17,13 +17,17 @@ final class AppointmentNotices
 
     public function booked(Appointment $appointment): void
     {
-        $body = $appointment->status === 'CONFIRMED' ? 'Your appointment is confirmed.' : 'Your appointment request was saved. Payment is needed to confirm it.';
+        $body = match ($appointment->status) {
+            'CONFIRMED' => 'Your appointment is confirmed.',
+            'PENDING_CONFIRMATION' => 'Your appointment request was saved. The clinic still has to confirm it.',
+            default => 'Your appointment request was saved. Payment is needed to confirm it.',
+        };
         $this->send($appointment, 'appointments.booking_created', 'Appointment booked', $body, 'A new appointment was added to your calendar.');
     }
 
-    public function confirmed(Appointment $appointment): void
+    public function confirmed(Appointment $appointment, string $patientBody = 'Your payment was received and your appointment is confirmed.'): void
     {
-        $this->send($appointment, 'appointments.confirmed', 'Appointment confirmed', 'Your payment was received and your appointment is confirmed.', 'An appointment in your calendar was confirmed.');
+        $this->send($appointment, 'appointments.confirmed', 'Appointment confirmed', $patientBody, 'An appointment in your calendar was confirmed.');
     }
 
     public function rescheduled(Appointment $appointment): void
@@ -64,6 +68,12 @@ final class AppointmentNotices
     {
         $this->patients($appointment, 'appointments.original_time_stands', 'Appointment time unchanged',
             'Your appointment keeps its original time. It no longer needs a new one.');
+    }
+
+    /** Coverage could not be confirmed. Nothing about the HMO or money on a lock screen (§18.3). */
+    public function needsAttention(Appointment $appointment): void
+    {
+        $this->patients($appointment, 'appointments.needs_attention', 'Appointment needs your attention', 'Open the app to see an update on your appointment.');
     }
 
     private function patients(Appointment $appointment, string $type, string $title, string $body): void

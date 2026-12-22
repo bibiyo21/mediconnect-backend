@@ -7521,7 +7521,7 @@
             },
             "post": {
                 "operationId": "appointments.store",
-                "description": "Needs an `Idempotency-Key`. A priced appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free one is\nCONFIRMED. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
+                "description": "Needs an `Idempotency-Key`. A priced appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free one is\nCONFIRMED. An HMO appointment is PENDING_CONFIRMATION: the clinic has to confirm coverage (`coverage` on the single read), nothing\nis charged, and the time is released at `hold_expires_at` if there is no confirmation. 422 when the card, the doctor or the clinic\ncannot be used for this visit. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
                 "summary": "Book an appointment from your hold",
                 "tags": [
                     "Appointments"
@@ -12835,6 +12835,347 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/hmos/coverage-checks": {
+            "get": {
+                "operationId": "coverageChecks.index",
+                "summary": "List the coverage checks of a clinic location. Needs `hmos.verify_coverage` at that location. Oldest first",
+                "tags": [
+                    "CoverageChecks"
+                ],
+                "parameters": [
+                    {
+                        "name": "clinic_location_id",
+                        "in": "query",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "description": "PENDING when left out.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "PENDING",
+                                "VERIFIED",
+                                "REJECTED",
+                                "UNAVAILABLE"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/CoverageCheckResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "total",
+                                                        "page",
+                                                        "per_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/hmos/coverage-checks/{id}": {
+            "patch": {
+                "operationId": "coverageChecks.update",
+                "description": "Needs an `Idempotency-Key`. VERIFIED confirms a PENDING_CONFIRMATION appointment. REJECTED and UNAVAILABLE charge nothing: the patient\nis told and may consent to pay. `409` with a reason_code when it was already answered, the visit no longer waits, or the card was\nremoved; `403 conflict_of_interest` for your own or your dependant's coverage.",
+                "summary": "Record the answer of a coverage check",
+                "tags": [
+                    "CoverageChecks"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DecideCoverageCheckRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/CoverageCheckResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/hmos/coverage-checks/{id}/self-pay-consent": {
+            "post": {
+                "operationId": "coverageChecks.selfPayConsent",
+                "description": "Needs an `Idempotency-Key`. Only for your own or your dependant's appointment whose check is REJECTED or UNAVAILABLE and still held.\nThe appointment becomes a self-pay PENDING_PAYMENT one (CONFIRMED if the fee is zero) with a new payment hold; nothing is charged\nuntil you pay it with POST /payments. `409 fee_changed` when the accepted fee is not the booked one.",
+                "summary": "Consent to pay yourself after coverage failed",
+                "tags": [
+                    "CoverageChecks"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SelfPayConsentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "appointment_id": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": [
+                                                "appointment_id"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
                     }
                 },
                 "security": [
@@ -22137,6 +22478,15 @@
                         }
                     },
                     {
+                        "name": "hmo_id",
+                        "in": "query",
+                        "description": "Doctors confirmed to accept this HMO today (verified acceptance only). Not a promise of coverage.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
                         "name": "consultation_type",
                         "in": "query",
                         "schema": {
@@ -26127,6 +26477,54 @@
                             "free_cancel_until"
                         ]
                     },
+                    "coverage": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "The HMO coverage check of this booking, else null. Coverage is confirmed by the clinic, never implied by choosing an HMO.\nREJECTED or UNAVAILABLE on a PENDING_CONFIRMATION appointment: nothing is charged; the patient may consent to pay the `fee`\n(POST /hmos/coverage-checks/{id}/self-pay-consent) before `decide_by`. It stays after a change to self-pay.",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "status": {
+                                "type": "string",
+                                "enum": [
+                                    "NOT_CHECKED",
+                                    "PENDING",
+                                    "VERIFIED",
+                                    "REJECTED",
+                                    "EXPIRED",
+                                    "UNAVAILABLE"
+                                ]
+                            },
+                            "loa_required": {
+                                "type": [
+                                    "boolean",
+                                    "null"
+                                ]
+                            },
+                            "checked_at": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            },
+                            "decide_by": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "status",
+                            "loa_required",
+                            "checked_at",
+                            "decide_by"
+                        ]
+                    },
                     "doctor_service_mode_id": {
                         "type": "string",
                         "description": "The service mode this booking is for; a move must offer a time of the same mode."
@@ -26156,6 +26554,7 @@
                     "history",
                     "allowed_actions",
                     "reschedule_proposal",
+                    "coverage",
                     "doctor_service_mode_id"
                 ],
                 "title": "AppointmentDetailResource"
@@ -26567,10 +26966,16 @@
                     },
                     "payer_type": {
                         "type": "string",
-                        "description": "Only self-pay can be booked for now.",
+                        "description": "SELF_PAY, or HMO with `hmo_membership_id`.",
                         "enum": [
-                            "SELF_PAY"
+                            "SELF_PAY",
+                            "HMO"
                         ]
+                    },
+                    "hmo_membership_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The patient's saved HMO card. Required for HMO, refused for SELF_PAY."
                     }
                 },
                 "required": [
@@ -27978,6 +28383,131 @@
                 ],
                 "title": "ConsultationType"
             },
+            "CoverageCheckResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "NOT_CHECKED",
+                            "PENDING",
+                            "VERIFIED",
+                            "REJECTED",
+                            "EXPIRED",
+                            "UNAVAILABLE"
+                        ]
+                    },
+                    "appointment": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "reference_code": {
+                                "type": "string"
+                            },
+                            "starts_at": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "reference_code",
+                            "starts_at"
+                        ]
+                    },
+                    "walk_in": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "entry_id": {
+                                "type": "string"
+                            },
+                            "queue_number": {
+                                "type": "integer"
+                            }
+                        },
+                        "required": [
+                            "entry_id",
+                            "queue_number"
+                        ]
+                    },
+                    "patient": {
+                        "type": "object",
+                        "properties": {
+                            "first_name": {
+                                "type": "string"
+                            },
+                            "last_name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "first_name",
+                            "last_name"
+                        ]
+                    },
+                    "hmo_name": {
+                        "type": "string"
+                    },
+                    "plan_name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "membership_number_masked": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "loa_required": {
+                        "type": [
+                            "boolean",
+                            "null"
+                        ]
+                    },
+                    "checked_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "decide_by": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "created_at": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "status",
+                    "appointment",
+                    "walk_in",
+                    "patient",
+                    "hmo_name",
+                    "plan_name",
+                    "membership_number_masked",
+                    "loa_required",
+                    "checked_at",
+                    "decide_by",
+                    "created_at"
+                ],
+                "title": "CoverageCheckResource"
+            },
             "CreateClinicRequest": {
                 "type": "object",
                 "description": "POST /admin/clinics: a clinic in an existing or new organization, optionally with its first location.",
@@ -28795,6 +29325,40 @@
                     "OTHER"
                 ],
                 "title": "CredentialType"
+            },
+            "DecideCoverageCheckRequest": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "description": "UNAVAILABLE: the HMO could not be reached; it can still be answered later.",
+                        "enum": [
+                            "VERIFIED",
+                            "REJECTED",
+                            "UNAVAILABLE"
+                        ]
+                    },
+                    "loa_reference": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The HMO's approval (LOA) reference. Stored encrypted, never returned.",
+                        "maxLength": 100
+                    },
+                    "notes": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Administrative note, no health information. Stored encrypted, never returned.",
+                        "maxLength": 500
+                    }
+                },
+                "required": [
+                    "status"
+                ],
+                "title": "DecideCoverageCheckRequest"
             },
             "DecidePayoutRequest": {
                 "type": "object",
@@ -32868,7 +33432,7 @@
             },
             "RegisterWalkInRequest": {
                 "type": "object",
-                "description": "POST /walk-ins. The path is chosen by the body: `guest` is the staff or doctor path (a guest the clinic registers at the desk);\n`patient_profile_id` is the patient path (yourself or a dependant you are authorized for). Prices, channels, queue numbers, the HMO\nmembership id and the clinic service are never accepted: the server derives them (422 when sent).",
+                "description": "POST /walk-ins. The path is chosen by the body: `guest` is the staff or doctor path (a guest the clinic registers at the desk);\n`patient_profile_id` is the patient path (yourself or a dependant you are authorized for). Prices, channels, queue numbers\nand the clinic service are never accepted: the server derives them (422 when sent).",
                 "properties": {
                     "doctor_service_id": {
                         "type": "string",
@@ -32907,9 +33471,14 @@
                             "string",
                             "null"
                         ],
-                        "description": "What the patient says their HMO is called, as printed on the card. Required for HMO, refused for SELF_PAY. Never verified.",
+                        "description": "What the patient says their HMO is called, as printed on the card. Refused for SELF_PAY. Never verified. Required for HMO without `hmo_membership_id`.",
                         "minLength": 2,
                         "maxLength": 120
+                    },
+                    "hmo_membership_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Patient path only: the patient's saved HMO card. Opens a coverage check the clinic answers. HMO only."
                     },
                     "priority_level": {
                         "type": "string",
@@ -33777,6 +34346,32 @@
                     "term"
                 ],
                 "title": "SearchWalkInsRequest"
+            },
+            "SelfPayConsentRequest": {
+                "type": "object",
+                "properties": {
+                    "consent": {
+                        "description": "True: you agree to pay this visit yourself.",
+                        "enum": [
+                            "yes",
+                            "on",
+                            "1",
+                            1,
+                            "true",
+                            true
+                        ]
+                    },
+                    "accepted_fee_amount": {
+                        "type": "integer",
+                        "description": "The fee you were shown (the appointment's `fee.amount`, minor units). It never sets the price.",
+                        "minimum": 0
+                    }
+                },
+                "required": [
+                    "consent",
+                    "accepted_fee_amount"
+                ],
+                "title": "SelfPayConsentRequest"
             },
             "ServiceMode": {
                 "type": "string",

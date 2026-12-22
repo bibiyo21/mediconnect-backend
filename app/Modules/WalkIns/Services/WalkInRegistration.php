@@ -7,6 +7,7 @@ use App\Modules\Clinics\DTOs\WalkInPolicy;
 use App\Modules\Clinics\Enums\CapacityMode;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Clinics\Models\DoctorClinicAssignment;
+use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Notifications\Contracts\SendsNotifications;
 use App\Modules\Presence\Contracts\PresenceAdmission;
 use App\Modules\Scheduling\Contracts\WalkInDay;
@@ -58,6 +59,7 @@ final class WalkInRegistration
         private readonly AdmissionRules $rules,
         private readonly Clock $clock,
         private readonly QueueRealtime $realtime,
+        private readonly CoverageChecks $coverage,
     ) {}
 
     public function register(RegistrationCommand $c): RegistrationResult
@@ -132,6 +134,9 @@ final class WalkInRegistration
     private function sameRequest(WalkInQueueEntry $entry, RegistrationCommand $c): bool
     {
         if ($entry->doctor_service_id !== $c->service->id || $entry->payer_type !== $c->payerType || $entry->triage_priority !== $c->priority || $entry->triage_reason_code !== $c->priorityReason) {
+            return false;
+        }
+        if ($entry->hmo_membership_id !== ($c->hmoMembershipId === null ? null : strtolower($c->hmoMembershipId))) {
             return false;
         }
         $purged = $entry->guest_pii_purged_at !== null;
@@ -219,6 +224,9 @@ final class WalkInRegistration
             throw new LateRiskAcknowledgementRequired;
         }
 
+        $covered = $c->hmoMembershipId === null || $c->profile === null ? null
+            : $this->coverage->prepare($c->hmoMembershipId, $c->profile->id, $doctorId, $locationId, 'IN_PERSON', $localDate);
+
         $number = $queue->last_number + 1;
         $queue->forceFill(['last_number' => $number])->save();
 
@@ -238,6 +246,7 @@ final class WalkInRegistration
             'triage_note_encrypted' => $c->priorityNote,
             'doctor_service_id' => $service->id,
             'payer_type' => $c->payerType,
+            'hmo_membership_id' => $covered?->membershipId,
             'hmo_card_name_encrypted' => $c->hmoCardName,
             'privacy_notice_version' => $c->guestName === null ? null : $c->privacyNoticeVersion,
             'privacy_notice_shown_by_user_id' => $c->guestName === null ? null : $c->user->id,
@@ -249,6 +258,10 @@ final class WalkInRegistration
             'queue_sort_at' => $status === EntryStatus::Waiting ? $now : null,
             'idempotency_key' => $c->idempotencyKey,
         ])->save();
+
+        if ($covered !== null) {
+            $this->coverage->open($covered, null, $entry->id, $doctorId, $locationId, null);
+        }
 
         $this->record($c, $queue, $entry, $status, $created, $overridden, $held, $capacity);
         $this->realtime->registered($queue, $entry);

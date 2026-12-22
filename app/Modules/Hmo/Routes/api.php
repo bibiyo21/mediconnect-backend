@@ -5,6 +5,7 @@ use App\Modules\Hmo\Http\Controllers\AdminHmoMergeController;
 use App\Modules\Hmo\Http\Controllers\AdminHmoPlansController;
 use App\Modules\Hmo\Http\Controllers\AdminHmosController;
 use App\Modules\Hmo\Http\Controllers\AdminHmoSubmissionsController;
+use App\Modules\Hmo\Http\Controllers\CoverageChecksController;
 use App\Modules\Hmo\Http\Controllers\HmoController;
 use App\Modules\Hmo\Http\Controllers\HmoMatchController;
 use App\Modules\Hmo\Http\Controllers\HmoSubmissionsController;
@@ -27,6 +28,10 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
     Route::post('hmos/match', HmoMatchController::class)->middleware(['throttle:hmo-match', 'hmo.permission:hmos.submit']);
     Route::get('hmos/submissions', [HmoSubmissionsController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.submit']);
     Route::post('hmos/submissions', [HmoSubmissionsController::class, 'store'])->middleware(['throttle:hmo-submit', 'hmo.permission:hmos.submit', 'idempotent']);
+    // Coverage (7B-1): the clinic answers, the patient consents to pay when it could not be confirmed.
+    Route::get('hmos/coverage-checks', [CoverageChecksController::class, 'index'])->middleware(['throttle:hmo-read', 'hmo.permission:hmos.verify_coverage']);
+    Route::patch('hmos/coverage-checks/{id}', [CoverageChecksController::class, 'update'])->whereUuid('id')->middleware(['throttle:hmo-admin-write', 'hmo.permission:hmos.verify_coverage', 'idempotent']);
+    Route::post('hmos/coverage-checks/{id}/self-pay-consent', [CoverageChecksController::class, 'selfPayConsent'])->whereUuid('id')->middleware(['throttle:hmo-submit', 'idempotent']);
     Route::get('hmos/{id}', [HmoController::class, 'show'])->whereUuid('id')->middleware(['throttle:hmo-read', 'hmo.permission:hmos.view']);
 
     Route::prefix('admin/hmos')->group(function () {

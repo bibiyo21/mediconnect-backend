@@ -2,6 +2,7 @@
 
 namespace App\Modules\Discovery\Services;
 
+use App\Modules\Accreditation\Contracts\HmoEligibility;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Shared\Contracts\SearchEngine;
 use App\Shared\Search\SearchUnavailable;
@@ -22,6 +23,7 @@ final class DoctorSearch
         private readonly SearchCache $cache,
         private readonly CircuitBreaker $breaker,
         private readonly DoctorDocuments $documents,
+        private readonly HmoEligibility $hmos,
     ) {}
 
     /**
@@ -119,6 +121,10 @@ final class DoctorSearch
                 ->whereColumn('doctor_clinic_assignments.doctor_profile_id', 'doctor_profiles.id')->where('doctor_clinic_assignments.status', 'ACTIVE')->whereRaw('lower(clinic_locations.city) = lower(?)', [$criteria['city']])))
             ->when(isset($criteria['consultation_type']), fn (Builder $b) => $b->whereExists(fn ($s) => $s->from('doctor_services')->whereColumn('doctor_services.doctor_profile_id', 'doctor_profiles.id')->where('doctor_services.status', 'ACTIVE')->where('consultation_type', $criteria['consultation_type'])));
 
+        if (isset($criteria['hmo_id'])) {
+            $query->whereIn('id', $this->hmos->doctorsAccepting((string) $criteria['hmo_id'], CarbonImmutable::now((string) config('mediconnect.timezone'))->toDateString(),
+                $criteria['consultation_type'] ?? null, $criteria['city'] ?? null, $criteria['clinic_id'] ?? null));
+        }
         $this->availabilityFromDatabase($query, $criteria);
         $found = (clone $query)->count();
         if (($criteria['sort'] ?? null) === 'next_available') {
@@ -189,6 +195,9 @@ final class DoctorSearch
         }
         if (isset($c['consultation_type'])) {
             $parts[] = 'consultation_modes:='.$v($c['consultation_type']);
+        }
+        if (isset($c['hmo_id'])) {
+            $parts[] = 'hmo_keys:='.$v(strtolower((string) $c['hmo_id']).':'.CarbonImmutable::now((string) config('mediconnect.timezone'))->toDateString());
         }
         if (isset($c['gender'])) {
             $parts[] = 'gender:='.$v($c['gender']);

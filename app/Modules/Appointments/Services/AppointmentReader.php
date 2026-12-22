@@ -13,6 +13,7 @@ use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
+use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
@@ -32,6 +33,7 @@ final class AppointmentReader
         private readonly RescheduleProposals $proposals,
         private readonly ClinicAccess $clinics,
         private readonly AppointmentActions $cancellations,
+        private readonly CoverageChecks $coverage,
     ) {}
 
     /**
@@ -144,6 +146,7 @@ final class AppointmentReader
             'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal),
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
             'allowed_actions' => $actions,
+            'coverage' => $this->coverage->summary($appointment->id),
         ];
     }
 
@@ -164,7 +167,7 @@ final class AppointmentReader
             'starts_at' => $starts->utc()->toIso8601ZuluString(),
             'ends_at' => $ends->utc()->toIso8601ZuluString(),
             'expires_at' => $proposal->expires_at->utc()->toIso8601ZuluString(),
-            'free_cancel_until_if_accepted' => $appointment->fee_amount === 0 ? null : $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
+            'free_cancel_until_if_accepted' => $appointment->fee_amount === 0 || $appointment->payer_type === 'HMO' ? null : $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
         ];
     }
 

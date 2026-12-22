@@ -2,6 +2,8 @@
 
 namespace App\Modules\Discovery\Services;
 
+use App\Modules\Accreditation\Contracts\HmoEligibility;
+use App\Modules\Accreditation\DTOs\AcceptedHmo;
 use App\Modules\Clinics\Models\DoctorClinicAssignment;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
@@ -18,7 +20,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class DoctorDocuments
 {
-    public function __construct(private readonly AvailabilitySummaries $availability) {}
+    public function __construct(private readonly AvailabilitySummaries $availability, private readonly HmoEligibility $hmos) {}
 
     /** @return list<array<string, mixed>> */
     public function forDoctor(string $doctorId): array
@@ -52,6 +54,8 @@ final class DoctorDocuments
         ];
 
         $open = $this->availability->openStartTimes($doctor->id, (int) config('search.availability_days', 30));
+        $days = $this->hmoDays();
+        $accepted = $this->hmos->acceptedBy($doctor->id, $days[0], $days[count($days) - 1]);
         $documents = [];
         $locations = $doctor->activeAssignments->filter(fn (DoctorClinicAssignment $a) => $a->location->status === 'ACTIVE' && $a->location->clinic?->status === 'ACTIVE');
         foreach ($locations as $a) {
@@ -70,6 +74,7 @@ final class DoctorDocuments
                 'province' => $l->province,
                 'location' => $l->latitude !== null && $l->longitude !== null ? [(float) $l->latitude, (float) $l->longitude] : null,
                 'consultation_modes' => ['IN_PERSON'],
+                'hmo_keys' => self::hmoKeys($accepted, $days, 'IN_PERSON', $a->clinic_location_id),
                 'fee_min' => $here->min('fee_amount'),
                 'fee_max' => $here->max('fee_amount'),
                 ...self::availability($open[$l->id] ?? [], $doctor->profile_completeness),
@@ -83,6 +88,7 @@ final class DoctorDocuments
                 ...$base,
                 'services' => $online->pluck('name')->unique()->values()->all(),
                 'consultation_modes' => ['ONLINE'],
+                'hmo_keys' => self::hmoKeys($accepted, $days, 'ONLINE', null),
                 'fee_min' => $online->min('fee_amount'),
                 'fee_max' => $online->max('fee_amount'),
                 ...self::availability($open['online'] ?? [], $doctor->profile_completeness),
@@ -94,6 +100,39 @@ final class DoctorDocuments
         }
 
         return $documents;
+    }
+
+    /** @return non-empty-list<string> today and the next days the index vouches for; a nightly rebuild moves them on */
+    private function hmoDays(): array
+    {
+        $today = CarbonImmutable::now((string) config('mediconnect.timezone'));
+
+        return array_map(fn (int $i) => $today->addDays($i)->toDateString(), range(0, 7));
+    }
+
+    /**
+     * `{hmo_id}:{date}` for every verified, in-date acceptance that applies to this document (D-29). Keyed by date so that a document
+     * nobody rebuilt stops matching instead of showing an acceptance that has ended.
+     *
+     * @param  list<AcceptedHmo>  $accepted
+     * @param  list<string>  $days
+     * @return list<string>|null
+     */
+    private static function hmoKeys(array $accepted, array $days, string $type, ?string $locationId): ?array
+    {
+        $keys = [];
+        foreach ($accepted as $a) {
+            if ($a->consultationType !== $type || ($type === 'IN_PERSON' && $a->clinicLocationId !== $locationId)) {
+                continue;
+            }
+            foreach ($days as $day) {
+                if ($a->effectiveFrom <= $day && ($a->effectiveUntil === null || $a->effectiveUntil >= $day)) {
+                    $keys["{$a->hmoId}:{$day}"] = true;
+                }
+            }
+        }
+
+        return $keys === [] ? null : array_keys($keys);
     }
 
     /**

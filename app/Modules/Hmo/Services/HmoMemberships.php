@@ -129,6 +129,7 @@ final class HmoMemberships implements ErasesPatientMemberships
                 'membership_number_last4' => null, 'member_name_encrypted' => Crypt::encryptString('Deleted Patient'),
                 'retired_at' => DB::raw('COALESCE(retired_at, now())'), 'updated_at' => now(),
             ]);
+            DB::table('hmo_coverage_checks')->where('hmo_membership_id', $id)->update(['loa_reference_encrypted' => null, 'notes_encrypted' => null, 'updated_at' => now()]);
         }
     }
 

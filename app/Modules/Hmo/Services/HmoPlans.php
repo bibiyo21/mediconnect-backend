@@ -4,8 +4,10 @@ namespace App\Modules\Hmo\Services;
 
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Hmo\Contracts\OrganizationLocks;
+use App\Modules\Hmo\Events\HmoDirectoryChanged;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
+use App\Shared\Services\Outbox;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -18,7 +20,7 @@ final class HmoPlans
 {
     private const PLAN_FIELDS = ['plan_name', 'plan_code', 'plan_category', 'coverage_type', 'effective_from', 'effective_until', 'consultation_limit', 'copay_rule', 'loa_required', 'eligibility_notes', 'verification_status', 'source_reference'];
 
-    public function __construct(private readonly OrganizationLocks $locks, private readonly RecordsAudit $audit) {}
+    public function __construct(private readonly OrganizationLocks $locks, private readonly RecordsAudit $audit, private readonly Outbox $outbox) {}
 
     /**
      * @param  list<string>  $hmoIds
@@ -72,6 +74,7 @@ final class HmoPlans
                 throw HmoRefused::field('effective_until', 'invalid_period', 'The end date is before the start date.');
             }
             DB::table('hmo_plans')->where('id', $planId)->update([...$changes, 'updated_at' => now()]);
+            $this->outbox->record(new HmoDirectoryChanged($hmoId));
             $this->audit->record('hmo.plan_updated', 'hmo_plan', $planId, ['before' => array_intersect_key((array) $plan, $changes), 'after' => $changes]);
 
             return $this->find($hmoId, $planId);

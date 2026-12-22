@@ -17,8 +17,10 @@ final class BookAppointmentRequest extends FormRequest
         return [
             /** Your own ACTIVE hold from POST /availability/holds. The patient, doctor, time and fee all come from it. */
             'reservation_id' => ['required', 'uuid'],
-            /** Only self-pay can be booked for now. */
-            'payer_type' => ['required', 'string', 'in:SELF_PAY'],
+            /** SELF_PAY, or HMO with `hmo_membership_id`. */
+            'payer_type' => ['required', 'string', 'in:SELF_PAY,HMO'],
+            /** The patient's saved HMO card. Required for HMO, refused for SELF_PAY. */
+            'hmo_membership_id' => ['required_if:payer_type,HMO', 'prohibited_unless:payer_type,HMO', 'uuid'],
         ];
     }
 }

@@ -17,7 +17,8 @@ final class UnpaidAppointmentsService implements UnpaidAppointments
         }
         $due = Appointment::query()->whereIn('id', $appointmentIds)->orderBy('id')->lockForUpdate()->get();
         foreach ($due as $appointment) {
-            if ($appointment->status !== AppointmentStatus::PendingPayment->value) {
+            // Waiting for payment, or for coverage: either way the hold was the booking's time (D-10).
+            if (! in_array($appointment->status, [AppointmentStatus::PendingPayment->value, AppointmentStatus::PendingConfirmation->value], true)) {
                 continue;
             }
             $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', 'HOLD_EXPIRED');

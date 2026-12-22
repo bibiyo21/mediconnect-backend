@@ -68,7 +68,7 @@ return [
      */
     'collections' => [
         'doctors' => [
-            'version' => 3, // v2 (3.3): subspecialty_ids; v3 (4.8): availability fields
+            'version' => 4, // v2 (3.3): subspecialty_ids; v3 (4.8): availability fields; v4 (7B-1): hmo_keys
             'schema' => [
                 'fields' => [
                     ['name' => 'doctor_id', 'type' => 'string', 'facet' => true],
@@ -92,6 +92,7 @@ return [
                     ['name' => 'province', 'type' => 'string', 'facet' => true, 'optional' => true],
                     ['name' => 'location', 'type' => 'geopoint', 'optional' => true],
                     ['name' => 'consultation_modes', 'type' => 'string[]', 'facet' => true],
+                    ['name' => 'hmo_keys', 'type' => 'string[]', 'optional' => true],
                     ['name' => 'fee_min', 'type' => 'int64', 'optional' => true],
                     ['name' => 'fee_max', 'type' => 'int64', 'optional' => true],
                     ['name' => 'is_verified', 'type' => 'bool', 'facet' => true],

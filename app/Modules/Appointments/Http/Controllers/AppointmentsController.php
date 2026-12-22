@@ -25,7 +25,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * Appointments (increment 6.1, api-specification.md §2.8). In-person, self-pay. The server decides the patient, time and fee from the
+ * Appointments (increment 6.1, api-specification.md §2.8). In-person, self-pay or HMO. The server decides the patient, time and fee from the
  * hold; PostgreSQL refuses a double booking. No payment is taken yet.
  */
 final class AppointmentsController
@@ -67,12 +67,14 @@ final class AppointmentsController
      * Book an appointment from your hold.
      *
      * Needs an `Idempotency-Key`. A priced appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free one is
-     * CONFIRMED. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`
+     * CONFIRMED. An HMO appointment is PENDING_CONFIRMATION: the clinic has to confirm coverage (`coverage` on the single read), nothing
+     * is charged, and the time is released at `hold_expires_at` if there is no confirmation. 422 when the card, the doctor or the clinic
+     * cannot be used for this visit. `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`
      * when the time was busy: retry with the same key.
      */
     public function store(BookAppointmentRequest $request): JsonResponse
     {
-        $appointment = $this->booking->book((string) $request->validated('reservation_id'), $this->user($request));
+        $appointment = $this->booking->book((string) $request->validated('reservation_id'), $this->user($request), $request->validated('hmo_membership_id'));
 
         return $this->respond($request, $appointment, 201);
     }

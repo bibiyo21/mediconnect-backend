@@ -93,6 +93,7 @@ final class WalkInsController
             $profile === null ? (string) $request->validated('privacy_notice_version') : null,
             $profile === null && $request->boolean('capacity_override'),
             $request->boolean('acknowledge_late_risk'),
+            $request->validated('hmo_membership_id'),
         );
 
         $result = $this->registration->register($command);

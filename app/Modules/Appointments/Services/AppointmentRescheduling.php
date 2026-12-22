@@ -8,6 +8,7 @@ use App\Modules\Appointments\Exceptions\AppointmentBusy;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\DTOs\BookableSlot;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
@@ -35,6 +36,7 @@ final class AppointmentRescheduling
         private readonly AppointmentStateMachine $states,
         private readonly AppointmentNotices $notices,
         private readonly BookableSlots $slots,
+        private readonly CoverageChecks $coverage,
     ) {}
 
     /**
@@ -54,7 +56,7 @@ final class AppointmentRescheduling
         }
         // Without this, a paid booking could be moved far ahead and then cancelled for a full refund (D-22). A flagged one already earns
         // that refund (D-22a); only provider and platform changes set the flag.
-        if ($window && $appointment->fee_amount > 0 && ! $appointment->getAttribute('needs_rescheduling') && $now->gt($appointment->freeCancelUntil())) {
+        if ($window && $appointment->fee_amount > 0 && $appointment->payer_type !== 'HMO' && ! $appointment->getAttribute('needs_rescheduling') && $now->gt($appointment->freeCancelUntil())) {
             $message = $appointment->free_cancel_until === null
                 ? "A paid appointment can be moved up to {$appointment->freeCancellationHours()} hours before it starts. Please speak to the clinic."
                 : 'The time for changing this paid appointment yourself has passed. Please speak to the clinic.';
@@ -123,6 +125,11 @@ final class AppointmentRescheduling
 
         $slot = $this->slots->lockForBooking($hold->doctor_availability_slot_id);
         $this->assertSameTerms($appointment, $slot);
+        // The card, the doctor's acceptance and the accreditation must also hold on the new date.
+        if ($appointment->payer_type === 'HMO') {
+            $this->coverage->prepare((string) $appointment->getAttribute('hmo_membership_id'), $appointment->patient_profile_id, $slot->doctorProfileId,
+                (string) $slot->clinicLocationId, $slot->consultationType, $slot->startsAt->setTimezone($slot->timezone)->toDateString());
+        }
 
         $oldSlotId = $appointment->getAttribute('doctor_availability_slot_id');
         $this->states->moved($appointment, $slot, $actor);

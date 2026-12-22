@@ -59,7 +59,7 @@ it('documents the 404, 400, header and impossible-422 details of the walk-in rou
 it('keeps the registration request free of every field the server decides', function () {
     $properties = array_keys($this->doc['components']['schemas']['RegisterWalkInRequest']['properties']);
 
-    expect($properties)->toEqualCanonicalizing(['doctor_service_id', 'patient_profile_id', 'guest', 'payer_type', 'hmo_card_name_text', 'priority_level', 'priority_reason_code', 'priority_note', 'privacy_notice_version', 'capacity_override', 'acknowledge_late_risk'])
+    expect($properties)->toEqualCanonicalizing(['doctor_service_id', 'patient_profile_id', 'guest', 'payer_type', 'hmo_card_name_text', 'hmo_membership_id', 'priority_level', 'priority_reason_code', 'priority_note', 'privacy_notice_version', 'capacity_override', 'acknowledge_late_risk'])
         ->and($this->doc['components']['schemas']['RegisterWalkInRequest']['properties']['priority_level']['enum'] ?? ['NORMAL', 'PRIORITY', 'URGENT'])->toBe(['NORMAL', 'PRIORITY', 'URGENT']);
 });
 

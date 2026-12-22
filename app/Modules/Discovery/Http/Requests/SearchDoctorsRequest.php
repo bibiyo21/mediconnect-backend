@@ -6,8 +6,8 @@ use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 /**
- * GET /search/doctors (api-specification.md §2.6). Public. HMO and
- * availability filters arrive in Phases 7B and 4 (availability: 4.8). Coordinates are used for
+ * GET /search/doctors (api-specification.md §2.6). Public. The HMO filter
+ * matches verified, in-date doctor acceptance only (D-29). Coordinates are used for
  * this one search only and never stored (D-43).
  */
 final class SearchDoctorsRequest extends FormRequest
@@ -28,6 +28,8 @@ final class SearchDoctorsRequest extends FormRequest
             'city' => ['sometimes', 'string', 'min:2', 'max:100'],
             'province' => ['sometimes', 'string', 'min:2', 'max:100'],
             'clinic_id' => ['sometimes', 'uuid'],
+            /** Doctors confirmed to accept this HMO today (verified acceptance only). Not a promise of coverage. */
+            'hmo_id' => ['sometimes', 'uuid'],
             'consultation_type' => ['sometimes', Rule::in(['ONLINE', 'IN_PERSON'])],
             /** Centavos. */
             'fee_min' => ['sometimes', 'integer', 'min:0', 'max:100000000'],

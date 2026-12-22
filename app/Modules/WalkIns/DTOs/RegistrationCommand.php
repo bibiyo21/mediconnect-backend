@@ -33,6 +33,7 @@ final class RegistrationCommand
         public readonly ?string $privacyNoticeVersion = null,
         public readonly bool $capacityOverride = false,
         public readonly bool $acknowledgeLateRisk = false,
+        public readonly ?string $hmoMembershipId = null,
     ) {}
 
     public function isRemote(): bool

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Discovery\Listeners;
 
+use App\Modules\Accreditation\Contracts\HmoEligibility;
 use App\Modules\Clinics\Events\ClinicDirectoryChanged;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Clinics\Models\DoctorClinicAssignment;
@@ -52,6 +53,10 @@ final class QueueSearchIndexing
     public function handleHmo(HmoDirectoryChanged $event): void
     {
         IndexHmoSearchDocument::dispatch($event->id);
+        // The doctor filter follows the organization's listing and plans (D-29).
+        foreach (app(HmoEligibility::class)->doctorsWithAcceptance($event->id) as $doctorId) {
+            IndexDoctorSearchDocument::dispatch($doctorId);
+        }
     }
 
     public function handleSpecialty(SpecialtyCatalogChanged $event): void

@@ -5,11 +5,13 @@ namespace App\Modules\Accreditation\Services;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Doctors\Enums\OnboardingStatus;
+use App\Modules\Doctors\Events\DoctorDirectoryChanged;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Hmo\Contracts\OrganizationLocks;
 use App\Modules\Hmo\Exceptions\HmoRefused;
 use App\Modules\Users\Models\User;
 use App\Shared\Enums\ErrorCode;
+use App\Shared\Services\Outbox;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -30,7 +32,7 @@ final class DoctorAcceptances
 
     private const COLUMNS = ['a.id', 'a.doctor_profile_id', 'a.hmo_id', 'h.canonical_name as hmo_name', 'a.hmo_plan_id', 'p.plan_name', 'a.clinic_location_id', 'a.consultation_type', 'a.effective_from', 'a.effective_until', 'a.loa_required', 'a.verification_status', 'a.verified_at', 'a.review_note'];
 
-    public function __construct(private readonly OrganizationLocks $locks, private readonly ClinicAccess $clinics, private readonly RecordsAudit $audit) {}
+    public function __construct(private readonly OrganizationLocks $locks, private readonly ClinicAccess $clinics, private readonly RecordsAudit $audit, private readonly Outbox $outbox) {}
 
     /** @return list<\stdClass> verified and in date only; an ACTIVE doctor at a location where they practise now */
     public function published(string $doctorId): array
@@ -128,6 +130,7 @@ final class DoctorAcceptances
             }
             DB::table('hmo_doctor_acceptance')->where('id', $id)->update(['verification_status' => 'EXPIRED', 'verified_by' => null, 'verified_at' => null,
                 'effective_until' => ReviewRules::endedOn($row->effective_from, $row->effective_until), 'updated_at' => now()]);
+            $this->outbox->record(new DoctorDirectoryChanged($doctor->id));
             $this->audit->record('hmo.acceptance_ended', 'hmo_doctor_acceptance', $id, ['from' => $row->verification_status]);
         });
     }
@@ -168,6 +171,7 @@ final class DoctorAcceptances
                 throw ReviewRules::conflictOfInterest();
             }
             DB::table('hmo_doctor_acceptance')->where('id', $id)->update([...$decision, 'review_note' => $note, 'updated_at' => now()]);
+            $this->outbox->record(new DoctorDirectoryChanged($row->doctor_profile_id));
             $this->audit->record($action, 'hmo_doctor_acceptance', $id, ['from' => $row->verification_status]);
         });
 

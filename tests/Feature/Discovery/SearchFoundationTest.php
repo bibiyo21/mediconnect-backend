@@ -20,7 +20,7 @@ it('installs every collection behind its alias, once', function () {
     $created = $collections->install();
 
     expect($created)->toHaveCount(4)
-        ->and($engine->aliasTarget('mc_test_doctors'))->toStartWith('mc_test_doctors_v3_')
+        ->and($engine->aliasTarget('mc_test_doctors'))->toStartWith('mc_test_doctors_v4_')
         ->and($collections->install())->toBe([]);
 });
 

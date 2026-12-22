@@ -35,6 +35,7 @@ final class BookableSlotsService implements BookableSlots
             (string) $row->service_id, (string) $row->consultation_type,
             CarbonImmutable::parse((string) $slot->starts_at)->utc(), CarbonImmutable::parse((string) $slot->ends_at)->utc(),
             (string) ($row->timezone ?? config('mediconnect.timezone')), (int) $row->fee_amount, (string) $row->currency, $rules,
+            (int) $policy['confirmation_hold_hours'], (int) $policy['min_booking_notice_minutes'],
         );
     }
 
@@ -67,6 +68,11 @@ final class BookableSlotsService implements BookableSlots
             ->where('starts_at', '<', $endsAt)->where('ends_at', '>', $startsAt)->exists();
 
         return $held ? null : (string) $slot->id;
+    }
+
+    public function holdMinutes(string $doctorProfileId, ?string $clinicLocationId, string $serviceModeId): int
+    {
+        return (int) $this->policies->resolve($doctorProfileId, $clinicLocationId, $serviceModeId)['reservation_hold_minutes'];
     }
 
     public function holdExtensionMinutes(string $doctorProfileId, ?string $clinicLocationId, string $serviceModeId): int
