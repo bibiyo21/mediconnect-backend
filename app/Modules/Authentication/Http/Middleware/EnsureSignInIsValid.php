@@ -13,7 +13,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Runs after auth:sanctum on every protected route:
- * - the account must still be ACTIVE (a suspension takes effect immediately);
+ * - the account must still be ACTIVE (a suspension takes effect immediately), except to sign out;
  * - a web session must belong to a device that has not been signed out
  *   (revoking a device in "my devices" ends that browser's session too), and the device's
  *   last_seen_at is refreshed (throttled) so idle browser sessions can be told from live ones.
@@ -29,7 +29,8 @@ final class EnsureSignInIsValid
             throw AuthFailure::invalidCredentials();
         }
 
-        if (! $user->isActive()) {
+        // The one exception: an account that is not active may still end its own session (the logout route), and nothing else.
+        if (! $user->isActive() && ! $request->is('api/v1/auth/logout')) {
             throw AuthFailure::accountSuspended();
         }
 
