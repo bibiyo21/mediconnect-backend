@@ -148,6 +148,10 @@ final class AppointmentActions
     {
         return $this->locked($appointmentId, function (Appointment $appointment) use ($actor) {
             $party = $this->frontDesk($actor, $appointment);
+            // Review 6P-8 M-3: a no-show keeps the doctor's fee, and for an online visit nothing proves yet who joined (8-3).
+            if ($appointment->getAttribute('consultation_type') === 'ONLINE') {
+                throw new InvalidAppointmentTransition('A no-show cannot be recorded for an online visit yet.', 'join_not_proven');
+            }
             $grace = (int) ($appointment->policy_snapshot['late_grace_minutes'] ?? config('appointments.policy_defaults.late_grace_minutes'));
             if (CarbonImmutable::now()->lt($appointment->starts_at->addMinutes($grace))) {
                 throw new InvalidAppointmentTransition("A no-show can be recorded {$grace} minutes after the start time.", 'within_grace');

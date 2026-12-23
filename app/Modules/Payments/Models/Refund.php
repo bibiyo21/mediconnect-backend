@@ -33,7 +33,10 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $reported_currency
  * @property CarbonImmutable|null $resent_at
  * @property CarbonImmutable|null $returned_manually_at set when the money went back another way (D-10f)
- * @property int $returns_seen returns known to have left, as bits: 0 by hand, n submission n. Only kept once there are two
+ * @property int $returns_seen returns known to have been sent, as bits: 0 by hand, n submission n
+ * @property int $returns_pending submissions the provider still has on their way, same bits
+ * @property int|null $handled_amount for an entry of zero, the named amount Finance handled outside
+ * @property string|null $handled_currency
  * @property int $returns_handled the returns Finance has handled outside the system (D-10g)
  * @property CarbonImmutable|null $handled_outside_at
  */
@@ -55,6 +58,9 @@ class Refund extends Model
 
     /** The provider reported money again for an entry already handled outside the system (D-10g). */
     public const REPORTED_AFTER_HANDLED = 'REPORTED_AFTER_HANDLED';
+
+    /** The provider named an amount for an entry that had already been closed. */
+    public const REPORTED_AFTER_CLOSE = 'REPORTED_AFTER_CLOSE';
 
     /** How long a refund with more than one possible return stays under check. */
     public const WATCH_DAYS = 30;
@@ -79,17 +85,22 @@ class Refund extends Model
 
     /**
      * What the books do not show against the provider's statement (D-10g): every return after the first, or the amount named for an entry
-     * that could not be booked. Null when there is nothing.
+     * that could not be booked (once handled, the amount that was handled). A return only counts once sent. Null when there is nothing.
      *
      * @return array{amount: int, currency: string}|null
      */
     public function outsideBooks(): ?array
     {
         if ($this->amount === 0) {
+            if ($this->handled_amount !== null) {
+                return ['amount' => $this->handled_amount, 'currency' => (string) $this->handled_currency];
+            }
+
             return $this->reported_amount === null ? null : ['amount' => $this->reported_amount, 'currency' => (string) $this->reported_currency];
         }
         $extra = substr_count(decbin($this->returns_seen), '1') - 1;
-        if ($extra < 1 && $this->review_reason !== self::RETURNED_TWICE) {
+        // A refund flagged before the returns were recorded has no bits at all.
+        if ($extra < 1 && ! ($this->review_reason === self::RETURNED_TWICE && $this->returns_seen === 0 && $this->returns_pending === 0)) {
             return null;
         }
 
@@ -128,6 +139,6 @@ class Refund extends Model
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'send_attempt' => 'integer', 'followed_attempt' => 'integer', 'reported_amount' => 'integer', 'watch_until' => 'immutable_datetime', 'resent_at' => 'immutable_datetime', 'returned_manually_at' => 'immutable_datetime', 'returns_seen' => 'integer', 'returns_handled' => 'integer', 'handled_outside_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
+        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'send_attempt' => 'integer', 'followed_attempt' => 'integer', 'reported_amount' => 'integer', 'watch_until' => 'immutable_datetime', 'resent_at' => 'immutable_datetime', 'returned_manually_at' => 'immutable_datetime', 'returns_seen' => 'integer', 'returns_handled' => 'integer', 'returns_pending' => 'integer', 'handled_amount' => 'integer', 'handled_outside_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
     }
 }

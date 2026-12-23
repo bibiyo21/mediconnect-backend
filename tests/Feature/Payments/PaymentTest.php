@@ -40,10 +40,12 @@ use App\Modules\Users\Models\User;
 use App\Shared\Contracts\MalwareScanner;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
@@ -3722,11 +3724,9 @@ it('starts and resumes only while joining is open, and only for the doctor of th
 
 it('cancels the consultation and ends its room with the booking, and nothing starts afterwards (8-2)', function (string $how) {
     $case = online_paid($this);
-    $this->travelTo(manila($how === 'no-show' ? '09:20' : '08:50'));
+    $this->travelTo(manila('08:50'));
     $doctor = doctor_session($this);
-    if ($how === 'no-show') {
-        appt_act($doctor, $case['appointment'], 'no-show')->assertOk();
-    } elseif ($how === 'patient cancel') {
+    if ($how === 'patient cancel') {
         cancel_it(session_for($this->patient), $case['appointment'])->assertOk();
     } else {
         if ($how === 'doctor cancel of an interrupted visit') {
@@ -3742,7 +3742,7 @@ it('cancels the consultation and ends its room with the booking, and nothing sta
     foreach (['start', 'resume', 'end'] as $action) {
         visit_act(doctor_session($this), $case['consultation'], $action)->assertStatus(409);
     }
-})->with(['patient cancel', 'doctor cancel', 'doctor cancel of an interrupted visit', 'no-show']);
+})->with(['patient cancel', 'doctor cancel', 'doctor cancel of an interrupted visit']);
 
 it('opens the consultation when a late payment brings an expired online booking back (8-2)', function () {
     $booking = pay_booking($this->headers, $this->slots[0]);
@@ -3766,4 +3766,239 @@ it('moves the room with the booking and does not hold up a clinic check-out or t
     visit_act(doctor_session($this), $case['consultation'], 'start')->assertOk();
     expect(app(ActiveConsultations::class)->inProgressFor($this->doctor->id))->toBe($case['consultation'])
         ->and(app(ActiveConsultations::class)->unfinishedFor($this->doctor->id))->toBeNull();
+});
+
+/* Review 6P-8. */
+
+function checked_notices(): int
+{
+    return DB::table('notifications')->where('type', 'payments.check_completed')->count();
+}
+
+/** @return array<string, mixed> the refund as Finance sees it on a list */
+function listed_refund(array $headers, string $query = 'needs_review=1'): array
+{
+    app('auth')->forgetGuards();
+
+    return test()->getJson("/api/v1/admin/refunds?{$query}", $headers)->assertOk()->json('data.0');
+}
+
+/** @return array{appointment: string, payment: string, refund: string} an entry of zero whose provider named 500 without a currency */
+function named_entry(array $headers, string $slotId): array
+{
+    $case = open_payment($headers, $slotId);
+    gateway_took($case['payment'], 500, '', "evt_{$case['payment']}")->assertOk();
+
+    return [...$case, 'refund' => (string) DB::table('refunds')->where('payment_id', $case['payment'])->value('id')];
+}
+
+function names(array $case, int $amount, string $currency = ''): void
+{
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, $amount, $currency);
+    app(PaymentSettlement::class)->recordLateAmount($case['payment']);
+}
+
+it('clears the flag and offers a new send when both returns on their way are refused (review 6P-8 M-1)', function () {
+    $finance = finance();
+    $case = resent_return($this->headers, $this->slots[0], $finance, 'PENDING');
+    provider_answers($case, 1, 'PENDING');
+    app(SystemRefunds::class)->send($case['refund']);
+    expect(refund_row($case['refund']))->review_reason->toBe('RETURNED_TWICE')->status->toBe('PROCESSING')
+        ->and(listed_refund($finance))->toMatchArray(['available_actions' => [], 'outside_books' => null]);
+    ask($finance, $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertStatus(409)->assertJsonPath('reason_code', 'not_applicable');
+
+    provider_answers($case, 1, 'FAILED');
+    provider_answers($case, 2, 'FAILED');
+    $this->travel(25)->hours();
+    app(ReconcilePayments::class)->handle();
+
+    $officer = finance();
+    expect(refund_row($case['refund']))->status->toBe('FAILED')->review_reason->toBe('REFUSED')->and(refund_postings())->toBe(0)
+        ->and(listed_refund($officer))->toMatchArray(['available_actions' => ['RESEND', 'MANUAL_RETURN'], 'outside_books' => null]);
+    ask($officer, $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertStatus(409)->assertJsonPath('reason_code', 'not_applicable');
+    ask($officer, $case['refund'], 'RESEND')->assertOk();
+});
+
+it('takes a refused second return off a sent one and clears the flag (review 6P-8 M-1)', function () {
+    $case = resent_return($this->headers, $this->slots[0], finance(), 'SUCCEEDED');
+    provider_answers($case, 1, 'PENDING');
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->review_reason->toBe('RETURNED_TWICE')
+        ->and(listed_refund(finance()))->toMatchArray(['available_actions' => [], 'outside_books' => null]);
+
+    provider_answers($case, 1, 'FAILED');
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+
+    expect(refund_row($case['refund']))->review_reason->toBeNull()->needs_review_at->toBeNull()->and(refund_postings())->toBe(1)
+        ->and(listed_refund(finance(), 'status=SUCCEEDED'))->toMatchArray(['outside_books' => null]);
+});
+
+it('refuses to approve handled outside while another return is on its way (review 6P-8 M-1)', function () {
+    $case = returned_twice($this);
+    $checker = finance();
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    third_return($case);
+    provider_answers($case, 3, 'PENDING');
+
+    answer_to($checker, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'not_applicable');
+    expect(refund_row($case['refund']))->handled_outside_at->toBeNull()->review_reason->toBe('RETURNED_TWICE');
+});
+
+it('sets the flag in the same transaction as the returns (review 6P-8 n-2)', function () {
+    $case = resent_return($this->headers, $this->slots[0], finance(), 'SUCCEEDED');
+    provider_answers($case, 1, 'SUCCEEDED');
+    $base = DB::transactionLevel();
+    $level = null;
+    DB::listen(function ($query) use (&$level) {
+        if (str_starts_with($query->sql, 'update "refunds"') && in_array('RETURNED_TWICE', $query->bindings, true)) {
+            $level = DB::transactionLevel();
+        }
+    });
+    $this->travel(61)->minutes();
+    app(SystemRefunds::class)->send($case['refund']);
+
+    expect($level)->toBeGreaterThan($base);
+});
+
+it('answers amount_changed when the named amount moves between the request and the approval (review 6P-8 M-2)', function () {
+    $case = named_entry($this->headers, $this->slots[0]);
+    $checker = finance();
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk()->assertJsonPath('data.actions.0.provider_reported.amount', 500);
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, 90000, '');
+
+    answer_to($checker, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'amount_changed');
+
+    $audit = DB::table('audit_logs')->where('action', 'refunds.action_amount_changed')->sole();
+    expect(json_decode($audit->changes, true))->toMatchArray(['asked_amount' => 500, 'reported_amount' => 90000])
+        ->and(refund_row($case['refund']))->status->toBe('REQUESTED')->handled_outside_at->toBeNull()
+        ->and(DB::table('refund_actions')->value('status'))->toBe('PENDING');
+});
+
+it('keeps the amount that was handled when the provider names another one (review 6P-8 M-2, n-1)', function () {
+    $case = named_entry($this->headers, $this->slots[0]);
+    $checker = finance();
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to($checker, $case['refund'])->assertOk();
+    expect(checked_notices())->toBe(1);
+
+    names($case, 900);
+
+    $listed = listed_refund($checker);
+    expect($listed['provider_reported']['amount'])->toBe(900)->and($listed['outside_books']['amount'])->toBe(500)
+        ->and($listed['actions'][0]['provider_reported']['amount'])->toBe(500);
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to($checker, $case['refund'])->assertOk()->assertJsonPath('data.outside_books.amount', 900);
+    expect(checked_notices())->toBe(1);
+});
+
+it('books nothing when the approval commits while the provider is being asked (review 6P-8 m-1)', function (int $amount, string $currency) {
+    $case = named_entry($this->headers, $this->slots[0]);
+    $checker = finance();
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    $ledger = ledger_lines();
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, $amount, $currency);
+    $armed = $done = false;
+    // Once the provider has answered: at the lock, or at an earlier look at the handled mark, whichever the code reaches first.
+    $approve = function () use (&$armed, &$done, $case, $checker) {
+        if ($armed && ! $done) {
+            $done = true;
+            fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, 500, '');
+            answer_to($checker, $case['refund'])->assertOk();
+        }
+    };
+    Event::listen(TransactionBeginning::class, $approve);
+    DB::listen(function ($query) use (&$armed, $approve) {
+        if (str_starts_with($query->sql, 'update "payments" set "last_verified_at"')) {
+            $armed = true;
+        } elseif (str_contains($query->sql, '"handled_outside_at" is not null') && str_starts_with($query->sql, 'select * from "refunds" where "payment_id"')) {
+            $approve();
+        }
+    });
+
+    app(PaymentSettlement::class)->recordLateAmount($case['payment']);
+
+    expect($done)->toBeTrue()->and(refund_row($case['refund']))->status->toBe('CLOSED')->amount->toBe(0)->review_reason->toBe('REPORTED_AFTER_HANDLED')
+        ->and(ledger_lines())->toBe($ledger);
+})->with(['usable' => [500, 'PHP'], 'another unusable amount' => [900, '']]);
+
+it('brings an amount named after a normal close to Finance, and tells the patient once (review 6P-8 m-2, n-1)', function () {
+    $case = zero_entry($this->headers, $this->slots[0]);
+    $checker = finance();
+    ask(finance(), $case['refund'], 'CLOSE')->assertOk();
+    answer_to($checker, $case['refund'])->assertOk();
+    $told = fn () => DB::table('notifications')->where('type', 'payments.refund_review')->count();
+    $before = $told();
+
+    names($case, 500);
+    names($case, 500);
+
+    expect($told())->toBeGreaterThan($before)
+        ->and(listed_refund($checker))->toMatchArray(['id' => $case['refund'], 'review_reason' => 'REPORTED_AFTER_CLOSE', 'available_actions' => ['HANDLED_OUTSIDE']])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->count())->toBe(1);
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to($checker, $case['refund'])->assertOk()->assertJsonPath('data.needs_review_at', null)->assertJsonPath('data.outside_books.amount', 500);
+    expect(checked_notices())->toBe(1);
+});
+
+it('fills the reason of older flags and flags older closed entries with a named amount (review 6P-8 n-4)', function () {
+    $case = returned_twice($this);
+    $closed = named_entry(session_for(patient_account()), $this->slots[1]);
+    DB::table('refunds')->where('id', $case['refund'])->update(['review_reason' => null]);
+    $other = (string) DB::table('refunds')->where('payment_id', $closed['payment'])->value('id');
+    DB::table('refunds')->where('id', $other)->update(['status' => 'CLOSED', 'approved_by' => account(Role::FinanceOfficer)->id, 'approved_at' => now(), 'needs_review_at' => null, 'review_reason' => null]);
+
+    $migration = require database_path('migrations/2027_01_07_060000_keep_returns_on_their_way_and_handled_amounts.php');
+    $migration->backfill();
+
+    expect(refund_row($case['refund'])->review_reason)->toBe('RETURNED_TWICE')
+        ->and(refund_row($other))->review_reason->toBe('REPORTED_AFTER_CLOSE')->needs_review_at->not->toBeNull();
+});
+
+it('lists window_closed for resume in the API document (review 6P-8 n-3)', function () {
+    $document = json_decode((string) file_get_contents(base_path('openapi/openapi.json')), true);
+
+    expect((string) json_encode($document['paths']['/consultations/{id}/resume']['post']))->toContain('window_closed');
+});
+
+it('refuses a no-show for an online visit, so nothing becomes payable (review 6P-8 M-3)', function () {
+    set_platform_rate(1000);
+    $case = online_paid($this);
+    $this->travelTo(manila('10:00'));
+    $doctor = doctor_session($this);
+
+    appt_act($doctor, $case['appointment'], 'no-show')->assertStatus(409)->assertJsonPath('reason_code', 'join_not_proven');
+    app('auth')->forgetGuards();
+    expect($this->getJson("/api/v1/appointments/{$case['appointment']}", $doctor)->assertOk()->json('data.allowed_actions'))->not->toContain('no_show')
+        ->and(visit_statuses($case))->toBe(['CONFIRMED', 'SCHEDULED']);
+    $this->travel(5)->days();
+    expect(withdrawable(finance_pair()[0], $this->doctor->id))->toBe(0);
+});
+
+it('lists refunds with named amounts and requests with no new query per row (review 6P-8)', function () {
+    $finance = finance();
+    $case = named_entry(session_for(patient_account()), $this->slots[0]);
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    $count = function () use ($finance) {
+        app('auth')->forgetGuards();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $this->getJson('/api/v1/admin/refunds?outside_books=1', $finance)->assertOk();
+        DB::disableQueryLog();
+
+        return count(DB::getQueryLog());
+    };
+    $count();
+    $one = $count();
+
+    foreach ([1, 2] as $slot) {
+        $next = open_payment(session_for(patient_account()), $this->slots[$slot]);
+        gateway_took($next['payment'], 500, '', "evt_{$slot}")->assertOk();
+        ask(finance(), (string) DB::table('refunds')->where('payment_id', $next['payment'])->value('id'), 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    }
+
+    // The 7 queries per row are the conflict-of-interest check (performance assessment F4, awaiting approval). This change adds none.
+    $count(); // warm-up, as above: a first request also writes the token's last use
+    expect($count() - $one)->toBe(2 * 7);
 });

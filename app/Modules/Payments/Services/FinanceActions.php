@@ -62,11 +62,11 @@ final class FinanceActions
     public static function possible(Refund $refund): array
     {
         return match (true) {
-            // D-10g. Not while one of the two is still on its way.
-            $refund->review_reason === Refund::RETURNED_TWICE => in_array($refund->status, ['SUCCEEDED', 'FAILED'], true) ? [self::HANDLED_OUTSIDE] : [],
+            // D-10g. Not while one of the returns is still on its way.
+            $refund->review_reason === Refund::RETURNED_TWICE => in_array($refund->status, ['SUCCEEDED', 'FAILED'], true) && $refund->returns_pending === 0 ? [self::HANDLED_OUTSIDE] : [],
             $refund->review_reason === Refund::REPORTED_AFTER_HANDLED => [self::HANDLED_OUTSIDE],
             ! $refund->setAside(), $refund->handled_outside_at !== null => [],
-            $refund->amount === 0 && $refund->reported_amount !== null && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::HANDLED_OUTSIDE],
+            $refund->amount === 0 && $refund->reported_amount !== null && in_array($refund->status, ['REQUESTED', 'REJECTED', 'CLOSED'], true) => [self::HANDLED_OUTSIDE],
             $refund->amount === 0 && $refund->reported_amount === null && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::CLOSE],
             $refund->amount > 0 && $refund->status === 'FAILED' => [self::RESEND, self::MANUAL_RETURN],
             default => [],
@@ -108,9 +108,12 @@ final class FinanceActions
             }
             if ($action === self::HANDLED_OUTSIDE) {
                 $row['returns_covered'] = $locked->returns_seen;
+                $row['reported_amount'] = $locked->reported_amount;
+                $row['reported_currency'] = $locked->reported_currency;
             }
             DB::table('refund_actions')->insert($row + ['created_at' => now(), 'updated_at' => now()]);
-            $this->audit->record('refunds.action_requested', 'refund', $locked->id, ['action_id' => $row['id'], 'action' => $action, 'reason' => $row['reason']]);
+            $this->audit->record('refunds.action_requested', 'refund', $locked->id, ['action_id' => $row['id'], 'action' => $action, 'reason' => $row['reason']]
+                + array_intersect_key($row, ['reported_amount' => true, 'reported_currency' => true]));
         };
         try {
             $this->locked($refund->payment_id, $refundId, $record);
@@ -136,13 +139,24 @@ final class FinanceActions
         $refund = $this->judge($refundId, $staff, $action, $row);
         $this->askProvider($refund, $action);
 
-        $this->locked($refund->payment_id, $refundId, function (Refund $refund, Payment $payment) use ($actionId, $action, $staff, $note) {
+        $changed = null;
+        $this->locked($refund->payment_id, $refundId, function (Refund $refund, Payment $payment) use ($actionId, $action, $staff, $note, &$changed) {
             $row = DB::table('refund_actions')->where('id', $actionId)->lockForUpdate()->first();
             if ($row === null || $row->status !== 'PENDING') {
                 throw new RefundNotDecidable('already_decided', 'This request was already decided.');
             }
             $this->assertPossible($refund, $action);
             $this->assertMakerStillMay((string) $row->requested_by, $refund, $payment);
+            $named = [];
+            if ($action === self::HANDLED_OUTSIDE) {
+                $named = ['reported_amount' => $refund->reported_amount, 'reported_currency' => $refund->reported_currency];
+                $asked = ['reported_amount' => $row->reported_amount === null ? null : (int) $row->reported_amount, 'reported_currency' => $row->reported_currency];
+                if ($asked !== $named) {
+                    $changed = ['action_id' => $actionId, 'asked_amount' => $asked['reported_amount'], 'asked_currency' => $asked['reported_currency'], ...$named];
+
+                    return;
+                }
+            }
             match ($action) {
                 self::CLOSE => $this->close($refund, $payment, $staff),
                 self::RESEND => $this->resend($refund),
@@ -150,8 +164,13 @@ final class FinanceActions
                 default => $this->recordReturn($refund, $payment, $row),
             };
             $this->decide($actionId, 'APPROVED', $staff->id, $note);
-            $this->audit->record('refunds.action_approved', 'refund', $refund->id, ['action_id' => $actionId, 'action' => $action, 'amount' => $refund->amount, 'reason' => $note]);
+            $this->audit->record('refunds.action_approved', 'refund', $refund->id, ['action_id' => $actionId, 'action' => $action, 'amount' => $refund->amount, 'reason' => $note] + $named);
         });
+        // Outside the transaction: the refusal itself must stay on record.
+        if ($changed !== null) {
+            $this->audit->record('refunds.action_amount_changed', 'refund', $refundId, $changed);
+            throw new RefundNotDecidable('amount_changed', 'The provider now names a different amount. Reject the request and ask again.');
+        }
 
         return Refund::query()->findOrFail($refundId);
     }
@@ -289,17 +308,19 @@ final class FinanceActions
         $this->notices->checked($payment);
     }
 
-    /** D-10g: clears the flag and settles an entry that cannot be booked. No posting, no debt, no refund, and no notice to the patient. */
+    /** D-10g: clears the flag and settles an entry that cannot be booked. No posting, no debt, no refund. A zero entry's patient is told once. */
     private function handledOutside(Refund $refund, Payment $payment, User $staff, int $covered): void
     {
         if (($refund->returns_seen & ~$covered) !== 0) {
             throw new RefundNotDecidable('new_return', 'Another return has appeared since this was asked. Reject the request and ask again.');
         }
         $zero = $refund->amount === 0;
+        $alreadyClosed = $refund->status === 'CLOSED';
         $refund->forceFill(['handled_outside_at' => now(), 'returns_handled' => $covered, 'needs_review_at' => null, 'review_reason' => null,
             'watch_until' => now()->addDays(Refund::WATCH_DAYS)]
-            + ($zero ? ['status' => 'CLOSED', 'approved_by' => $staff->id, 'approved_at' => now(), 'rejected_by' => null, 'rejected_at' => null] : []))->save();
-        if ($zero) {
+            + ($zero ? ['status' => 'CLOSED', 'approved_by' => $staff->id, 'approved_at' => now(), 'rejected_by' => null, 'rejected_at' => null,
+                'handled_amount' => $refund->reported_amount, 'handled_currency' => $refund->reported_currency] : []))->save();
+        if ($zero && ! $alreadyClosed) {
             $this->notices->checked($payment);
         }
     }

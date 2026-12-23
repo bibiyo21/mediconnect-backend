@@ -154,7 +154,7 @@ final class AppointmentsController
         return $this->respond($request, $this->actions->checkIn($id, $this->user($request)));
     }
 
-    /** Record a no-show (clinic or doctor), only after the late grace period. Needs an `Idempotency-Key`. */
+    /** Record a no-show (clinic or doctor), only after the late grace period. Not yet for an online visit (409 reason_code `join_not_proven`). Needs an `Idempotency-Key`. */
     public function noShow(HandleAppointmentRequest $request, string $id): JsonResponse
     {
         return $this->respond($request, $this->actions->noShow($id, $this->user($request)));

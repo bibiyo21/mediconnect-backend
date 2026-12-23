@@ -111,6 +111,7 @@ it('gives platform finance and admin roles everything, with money', function (Ro
                 ['status' => 'REQUESTED', 'currency' => 'PHP', 'count' => 1, 'amount' => 4000, 'formatted' => '₱40.00'],
                 ['status' => 'SUCCEEDED', 'currency' => 'PHP', 'count' => 1, 'amount' => 400, 'formatted' => '₱4.00'],
             ],
+            'outside_books' => [],
             'clinic_payments' => [],
         ]);
 })->with([Role::SuperAdmin, Role::Admin, Role::FinanceOfficer]);
@@ -161,7 +162,7 @@ it('gives a clinic manager only the locations their membership covers, never onl
         ->and($b['money']['captured'][0]['amount'])->toBe(10000)
         ->and($b['money']['refunds'][0]['amount'])->toBe(4000)
         ->and($none['bookings']['total'])->toBe(0)
-        ->and($none['money'])->toBe(['captured' => [], 'refunds' => [], 'clinic_payments' => []]);
+        ->and($none['money'])->toBe(['captured' => [], 'refunds' => [], 'outside_books' => [], 'clinic_payments' => []]);
 });
 
 it('does not count a clinic where the manager is only staff', function () {
@@ -243,7 +244,7 @@ it('answers an empty period with zeros and empty money lists, not null', functio
         ->and($data['bookings']['reached_confirmed'])->toBe(0)
         ->and(array_sum($data['bookings']['by_status']))->toBe(0)
         ->and(count($data['bookings']['by_status']))->toBe(10)
-        ->and($data['money'])->toBe(['captured' => [], 'refunds' => [], 'clinic_payments' => []]);
+        ->and($data['money'])->toBe(['captured' => [], 'refunds' => [], 'outside_books' => [], 'clinic_payments' => []]);
 });
 
 it('counts a booking made exactly at the start of the period and not one at its end', function () {
@@ -333,4 +334,34 @@ it('returns no identifiers', function () {
     $body = get_report(session_for(account(Role::Admin)))->assertOk()->getContent();
 
     expect(preg_match('/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|MC-[A-Z0-9]{6}/i', (string) json_encode(json_decode((string) $body)->data)))->toBe(0);
+});
+
+it('counts and sums what is outside the books, per currency and without identifiers, in one query however many (review 6P-8 m-4)', function () {
+    report_world();
+    $headers = session_for(account(Role::FinanceOfficer));
+    $ids = DB::table('refunds')->orderBy('id')->pluck('id');
+    $handle = fn (string $id, array $columns) => DB::table('refunds')->where('id', $id)->update(['handled_outside_at' => now()] + $columns);
+    $queries = function () use ($headers) {
+        app('auth')->forgetGuards();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        get_report($headers)->assertOk();
+        DB::disableQueryLog();
+
+        return count(DB::getQueryLog());
+    };
+
+    $handle($ids[0], ['returns_seen' => 0b110]);
+    $first = DB::table('refunds')->where('id', $ids[0])->first();
+    $queries(); // warm-up: the first request also fills caches
+    $one = $queries();
+    app('auth')->forgetGuards();
+    $data = get_report($headers)->assertOk()->json('data.money.outside_books');
+    expect($data)->toHaveCount(1)->and($data[0])->toMatchArray(['currency' => 'PHP', 'count' => 1, 'amount' => (int) $first->amount])
+        ->and(array_keys($data[0]))->toBe(['currency', 'count', 'amount', 'formatted']);
+
+    $handle($ids[1], ['reason_code' => 'SERVICE_ISSUE', 'reason_note' => 'AMOUNT_MISMATCH', 'status' => 'REQUESTED', 'amount' => 0, 'handled_amount' => 500, 'handled_currency' => '', 'reported_amount' => 900, 'reported_currency' => '']);
+    app('auth')->forgetGuards();
+    expect(get_report($headers)->json('data.money.outside_books.0'))->toBe(['currency' => '', 'count' => 1, 'amount' => 500, 'formatted' => null])
+        ->and($queries())->toBe($one);
 });

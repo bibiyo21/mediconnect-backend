@@ -24,7 +24,7 @@ final class OperationalReport
      * @return array{
      *   global: bool,
      *   bookings: array{total: int, reached_confirmed: int, by_status: array<string, int>},
-     *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>, clinic_payments: list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}>}|null
+     *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>, outside_books: list<array{currency: string, count: int, amount: int, formatted: string|null}>, clinic_payments: list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}>}|null
      * }
      */
     public function for(User $user, CarbonImmutable $start, CarbonImmutable $end): array
@@ -114,7 +114,7 @@ final class OperationalReport
 
     /**
      * @param  callable(Builder): Builder  $narrow
-     * @return array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>}
+     * @return array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>, outside_books: list<array{currency: string, count: int, amount: int, formatted: string|null}>}
      */
     private function money(callable $narrow, CarbonImmutable $start, CarbonImmutable $end): array
     {
@@ -131,6 +131,19 @@ final class OperationalReport
             ->selectRaw('refunds.status, refunds.currency, count(*) AS total, sum(refunds.amount) AS amount')
             ->groupBy('refunds.status', 'refunds.currency')->orderBy('refunds.status')->orderBy('refunds.currency')->get();
 
+        // D-10g: what the provider's statement shows and the books do not. The same rule as Refund::outsideBooks(), in SQL.
+        $returns = 'bit_count(refunds.returns_seen::bit(32))';
+        $rows = $payments(DB::table('refunds')->join('payments', 'payments.id', '=', 'refunds.payment_id'))
+            ->where('refunds.created_at', '>=', $start)->where('refunds.created_at', '<', $end)
+            ->where(fn (Builder $q) => $q->whereNotNull('refunds.handled_outside_at')->orWhere('refunds.review_reason', 'RETURNED_TWICE')
+                ->orWhere(fn (Builder $z) => $z->where('refunds.amount', 0)->whereNotNull('refunds.reported_amount')))
+            ->selectRaw("CASE WHEN refunds.amount = 0 THEN COALESCE(refunds.handled_currency, refunds.reported_currency) ELSE refunds.currency END AS currency,
+                CASE WHEN refunds.amount = 0 THEN COALESCE(refunds.handled_amount, refunds.reported_amount)
+                    WHEN {$returns} > 1 THEN refunds.amount * ({$returns} - 1)
+                    WHEN refunds.returns_seen = 0 AND refunds.returns_pending = 0 THEN refunds.amount END AS amount");
+        $outside = DB::query()->fromSub($rows, 'o')->whereNotNull('o.amount')
+            ->selectRaw('o.currency, count(*) AS total, sum(o.amount) AS amount')->groupBy('o.currency')->orderBy('o.currency')->get();
+
         return [
             'captured' => array_values($captured->map(fn (stdClass $r) => [
                 'currency' => (string) $r->currency, 'count' => (int) $r->total, 'amount' => (int) $r->amount,
@@ -139,6 +152,11 @@ final class OperationalReport
             'refunds' => array_values($refunds->map(fn (stdClass $r) => [
                 'status' => (string) $r->status, 'currency' => (string) $r->currency, 'count' => (int) $r->total, 'amount' => (int) $r->amount,
                 'formatted' => Money::of((int) $r->amount, (string) $r->currency)->format(),
+            ])->all()),
+            'outside_books' => array_values($outside->map(fn (stdClass $r) => [
+                'currency' => (string) $r->currency, 'count' => (int) $r->total, 'amount' => (int) $r->amount,
+                // The provider may have named no usable currency; then there is nothing to format with.
+                'formatted' => preg_match('/^[A-Z]{3}$/', (string) $r->currency) === 1 ? Money::of((int) $r->amount, (string) $r->currency)->format() : null,
             ])->all()),
         ];
     }

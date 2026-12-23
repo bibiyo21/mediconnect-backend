@@ -109,27 +109,27 @@ final class PaymentSettlement
         if ($answer === null || $answer->status !== PaymentStatus::Paid) {
             return false;
         }
-        // D-10g: an entry handled outside is never booked or returned from here; anything new the provider says only flags it again.
-        $handled = $zero()->whereNotNull('handled_outside_at')->first();
-        if ($handled !== null) {
-            $this->noteAfterHandled($handled, $answer);
-
-            return false;
-        }
-        if (! $answer->hasUsableMoney()) {
-            if ($answer->amount > 0) {
-                $zero()->update($this->reported($answer));
-            }
-
-            return false;
-        }
-
         try {
             return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($payment, $answer, $zero) {
+                // D-10g: an entry handled outside is never booked or returned from here. Judged on the locked row (review 6P-8 m-1), so an
+                // approval that commits while the provider is being asked wins.
+                if (! $answer->hasUsableMoney() || $zero()->whereNotNull('handled_outside_at')->exists()) {
+                    $refund = $zero()->lockForUpdate()->first();
+                    if ($refund !== null) {
+                        $this->noteReported($refund, $answer);
+                    }
+
+                    return false;
+                }
                 $this->appointments->lock($payment->payable_id);
                 $locked = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
                 $refund = $zero()->lockForUpdate()->first();
                 if ($refund === null) {
+                    return false;
+                }
+                if ($refund->handled_outside_at !== null) {
+                    $this->noteReported($refund, $answer);
+
                     return false;
                 }
                 $this->ledger->suspense($locked, $answer->amount, $answer->currency);
@@ -284,17 +284,24 @@ final class PaymentSettlement
         Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
     }
 
-    private function noteAfterHandled(Refund $refund, GatewayPayment $answer): void
+    /**
+     * Keeps the amount the provider names for an entry that is not booked from it, and tells Finance when that entry was already handled
+     * outside (D-10g) or closed (review 6P-8 m-2). The caller holds the refund's lock.
+     */
+    private function noteReported(Refund $refund, GatewayPayment $answer): void
     {
-        if ($answer->amount <= 0) {
+        $reported = $this->reported($answer);
+        if ($answer->amount <= 0 || ($refund->reported_amount === $reported['reported_amount'] && $refund->reported_currency === $reported['reported_currency'])) {
             return;
         }
-        $reported = $this->reported($answer);
-        $changed = Refund::query()->whereKey($refund->id)
-            ->where(fn ($q) => $q->where('reported_amount', '<>', $reported['reported_amount'])->orWhere('reported_currency', '<>', $reported['reported_currency']))
-            ->update($reported + ['needs_review_at' => now(), 'review_reason' => Refund::REPORTED_AFTER_HANDLED]);
-        if ($changed === 1) {
-            $this->audit->record('refunds.needs_review', 'refund', $refund->id, ['why' => Refund::REPORTED_AFTER_HANDLED], system: true);
+        $why = match (true) {
+            $refund->handled_outside_at !== null => Refund::REPORTED_AFTER_HANDLED,
+            $refund->status === 'CLOSED' => Refund::REPORTED_AFTER_CLOSE,
+            default => null,
+        };
+        $refund->forceFill($reported + ($why === null ? [] : ['needs_review_at' => now(), 'review_reason' => $why]))->save();
+        if ($why !== null) {
+            $this->audit->record('refunds.needs_review', 'refund', $refund->id, ['why' => $why] + $reported, system: true);
             $this->notices->needsReview($refund->id);
         }
     }

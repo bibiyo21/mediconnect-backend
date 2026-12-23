@@ -107,9 +107,10 @@ final class SystemRefunds
             return;
         }
         $this->apply($refund->id, $answer, $attempt);
-        if (count($held) > 1) {
-            $this->returnedTwice($refund->id, $held);
-        } elseif ($answer->status === 'PENDING' && $overdue) {
+        if ($refund->send_attempt > 1) {
+            $this->recompute($refund->id, $held);
+        }
+        if (count($held) <= 1 && $answer->status === 'PENDING' && $overdue) {
             $this->flag($refund->id, 'UNCONFIRMED');
         }
     }
@@ -147,41 +148,51 @@ final class SystemRefunds
                 $this->apply($refund->id, $answer, $attempt);
             }
         });
-        if (count($held) > 1) {
-            $this->returnedTwice($refund->id, $held);
-        }
+        $this->recompute($refund->id, $held);
     }
 
     /** D-10g: asks the provider what it holds, so that a request and its approval count every return known now. */
     public function recordReturns(string $refundId): void
     {
         $refund = Refund::query()->findOrFail($refundId);
-        $this->returnedTwice($refundId, $this->heldByProvider($refund, Payment::query()->findOrFail($refund->payment_id)));
+        $this->recompute($refundId, $this->heldByProvider($refund, Payment::query()->findOrFail($refund->payment_id)));
     }
 
     /**
-     * Remembers every return known, and flags the refund when there are two or more and one of them was not handled outside (D-10g).
+     * Works the returns out again from a complete provider answer (review 6P-8 M-1). A return the provider has sent stays counted
+     * (`returns_seen`); one still on its way (`returns_pending`) is taken off when it is refused. Two or more, one of them not handled outside,
+     * flags the refund (D-10g); otherwise that flag is cleared. All under the refund's lock, so an approval cannot come in between.
      *
-     * @param  array<int, GatewayRefund>  $held
+     * @param  array<int, GatewayRefund>  $held  every submission the provider holds now
      */
-    private function returnedTwice(string $refundId, array $held): void
+    private function recompute(string $refundId, array $held): void
     {
-        $new = DB::transaction(function () use ($refundId, $held) {
+        DB::transaction(function () use ($refundId, $held) {
             $refund = Refund::query()->whereKey($refundId)->lockForUpdate()->firstOrFail();
-            $seen = $refund->returns_seen | ($refund->returned_manually_at !== null ? 1 : 0);
-            foreach (array_keys($held) as $attempt) {
-                $seen |= 1 << $attempt;
+            $sent = $refund->returns_seen | ($refund->returned_manually_at !== null ? 1 : 0);
+            $pending = 0;
+            foreach ($held as $attempt => $answer) {
+                $answer->status === 'SUCCEEDED' ? $sent |= 1 << $attempt : $pending |= 1 << $attempt;
             }
-            if (($seen & ($seen - 1)) === 0) {
-                return false; // fewer than two
+            $pending &= ~$sent;
+            $refund->forceFill(['returns_seen' => $sent, 'returns_pending' => $pending])->save();
+            $all = $sent | $pending;
+            if (($all & ($all - 1)) !== 0 && ($all & ~$refund->returns_handled) !== 0) {
+                $this->flag($refundId, Refund::RETURNED_TWICE);
+            } elseif ($refund->review_reason === Refund::RETURNED_TWICE) {
+                $this->notTwice($refund, refused: $all === 0 && $refund->status === 'FAILED');
             }
-            $refund->forceFill(['returns_seen' => $seen])->save();
-
-            return ($seen & ~$refund->returns_handled) !== 0;
         });
-        if ($new) {
-            $this->flag($refundId, Refund::RETURNED_TWICE);
-        }
+    }
+
+    /** Clears RETURNED_TWICE. With nothing sent and nothing on its way it is an ordinary refused return again. The caller holds the lock. */
+    private function notTwice(Refund $refund, bool $refused): void
+    {
+        $refund->forceFill(['needs_review_at' => $refused ? now() : null, 'review_reason' => $refused ? 'REFUSED' : null])->save();
+        // A waiting request to handle it outside no longer applies, and must not block the next request.
+        DB::table('refund_actions')->where('refund_id', $refund->id)->where('action', 'HANDLED_OUTSIDE')->where('status', 'PENDING')
+            ->update(['status' => 'REJECTED', 'decided_at' => now(), 'decision_note' => 'The returns no longer add up to two.', 'updated_at' => now()]);
+        $this->audit->record('refunds.review_cleared', 'refund', $refund->id, ['why' => Refund::RETURNED_TWICE, 'now' => $refund->review_reason], system: true);
     }
 
     /** @return array<int, GatewayRefund> by number, every submission ever used that the provider has sent or is still sending */
@@ -222,14 +233,14 @@ final class SystemRefunds
         $refund = Refund::query()->findOrFail($refundId);
         $payment = Payment::query()->findOrFail($refund->payment_id);
         $manual = $refund->returned_manually_at !== null;
-        if ($refund->review_reason === Refund::RETURNED_TWICE || (! $manual && $refund->send_attempt === 1) || $payment->provider !== $this->gateway->key()) {
+        if (($refund->review_reason === Refund::RETURNED_TWICE && $refund->returns_pending === 0) || (! $manual && $refund->send_attempt === 1)
+            || $payment->provider !== $this->gateway->key()) {
             return;
         }
         Refund::query()->whereKey($refundId)->update(['updated_at' => now()]);
         $held = $this->heldByProvider($refund, $payment);
-        if (count($held) + ($manual ? 1 : 0) > 1) {
-            $this->returnedTwice($refundId, $held);
-        } elseif ($held !== [] && $refund->status === 'FAILED' && $refund->handled_outside_at === null) {
+        $this->recompute($refundId, $held);
+        if (count($held) + ($manual ? 1 : 0) === 1 && $held !== [] && $refund->status === 'FAILED' && $refund->handled_outside_at === null) {
             $this->reopen($refund, $held);
         }
     }

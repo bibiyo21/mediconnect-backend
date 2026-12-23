@@ -204,7 +204,7 @@ final class AppointmentReader
         $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
         if ($desk === CancellationParty::Clinic || ($desk === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment))) {
             foreach (['check_in' => AppointmentStatus::CheckedIn, 'no_show' => AppointmentStatus::NoShow] as $name => $to) {
-                if (AppointmentStateMachine::allows($from, $to)) {
+                if (AppointmentStateMachine::allows($from, $to) && ($name !== 'no_show' || $appointment->getAttribute('consultation_type') !== 'ONLINE')) {
                     $actions[] = $name;
                 }
             }

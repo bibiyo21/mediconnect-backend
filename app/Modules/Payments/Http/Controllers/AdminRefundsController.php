@@ -82,8 +82,9 @@ final class AdminRefundsController
      *
      * `CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider
      * refused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`
-     * and `proof`; `HANDLED_OUTSIDE` for a refund flagged `RETURNED_TWICE` or `REPORTED_AFTER_HANDLED`, or an entry
-     * whose named amount cannot be booked, with the outside `reference` and `returned_on` (nothing is posted or sent). Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:
+     * and `proof`; `HANDLED_OUTSIDE` for a refund flagged `RETURNED_TWICE` (not while a return is still on its way) or
+     * `REPORTED_AFTER_HANDLED`, or an entry, open or closed, whose named amount cannot be booked, with the outside `reference` and `returned_on`
+     * (nothing is posted and no money is sent; the patient of an open entry is told once that the check is complete). Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:
      * `not_applicable`, `action_pending`, `amount_received`, `amount_reported`, `provider_has_refund` or `payment_not_refundable`.
      *
      * @throws NotFoundHttpException
@@ -101,7 +102,8 @@ final class AdminRefundsController
      *
      * Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a
      * `reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,
-     * `amount_received`, `amount_reported`, `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was
+     * `amount_received`, `amount_reported`, `amount_changed` (the provider names another amount than when a `HANDLED_OUTSIDE` request was made:
+     * reject it and ask again), `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was
      * suspended, lost the permission or got a part in the money: reject the request and ask again) or `new_return` (another return appeared
      * since a `HANDLED_OUTSIDE` request: reject it and ask again).
      *

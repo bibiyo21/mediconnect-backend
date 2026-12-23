@@ -14,7 +14,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *   timezone: string,
  *   global: bool,
  *   bookings: array{total: int, reached_confirmed: int, by_status: array<string, int>},
- *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>, clinic_payments: list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}>}|null
+ *   money: array{captured: list<array{currency: string, count: int, amount: int, formatted: string}>, refunds: list<array{status: string, currency: string, count: int, amount: int, formatted: string}>, outside_books: list<array{currency: string, count: int, amount: int, formatted: string|null}>, clinic_payments: list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}>}|null
  * } $resource
  */
 final class OperationalReportResource extends JsonResource
@@ -46,6 +46,8 @@ final class OperationalReportResource extends JsonResource
                 'captured' => $money['captured'],
                 /** @var list<array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED'|'CLOSED', currency: string, count: int, amount: int, formatted: string}> Refunds requested in the period, by their state now. */
                 'refunds' => $money['refunds'],
+                /** @var list<array{currency: string, count: int, amount: int, formatted: string|null}> What the provider's statement shows and the books do not, for refunds requested in the period (D-10g): returns after the first, and named amounts that were not booked. `formatted` is null when the provider named no usable currency. */
+                'outside_books' => $money['outside_books'],
                 /** @var list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}> Payments recorded in the period that clinics took at their desks, voided ones left out. The platform never held this money. `commission_owed` is what clinics owe on them, not money received; null when withheld. For a doctor who also manages a clinic it covers the managed locations only, while `collected` also includes the doctor's own visits elsewhere: the two are not a rate. */
                 'clinic_payments' => $money['clinic_payments'],
             ],

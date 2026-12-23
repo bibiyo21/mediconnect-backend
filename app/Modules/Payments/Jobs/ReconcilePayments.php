@@ -76,6 +76,12 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             ->each(function ($id) {
                 ProcessRefund::dispatch((string) $id);
             });
+        // Review 6P-8 M-1: a settled refund with a second return still on its way is asked about until the provider sends or refuses it.
+        Refund::query()->whereIn('status', ['SUCCEEDED', 'FAILED'])->where('returns_pending', '<>', 0)
+            ->where('updated_at', '<=', now()->subHour())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
+            ->each(function ($id) {
+                ProcessRefund::dispatch((string) $id);
+            });
         // A flagged refund the provider still has on its way is asked about daily, so a late confirmation is not lost (review 6P-6 m-2).
         Refund::query()->sendable()->where('status', 'PROCESSING')->whereNotNull('needs_review_at')
             ->where('updated_at', '<=', now()->subDay())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
