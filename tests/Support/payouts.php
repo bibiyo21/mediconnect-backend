@@ -106,6 +106,7 @@ function open_refund(string $paymentId, string $status = 'REQUESTED', string $re
         'requested_by' => (string) DB::table('payments')->where('id', $paymentId)->value('payer_user_id'), 'created_at' => now(), 'updated_at' => now(),
         ...($status === 'REJECTED' ? ['rejected_by' => $staff, 'rejected_at' => now()] : []),
         ...(in_array($status, ['APPROVED', 'PROCESSING', 'FAILED', 'SUCCEEDED'], true) ? ['approved_by' => $staff, 'approved_at' => now()] : []),
+        ...($status === 'FAILED' ? ['needs_review_at' => now(), 'review_reason' => 'REFUSED'] : []), // a refused refund is always flagged (refunds_failed_check)
     ]);
 
     return $id;

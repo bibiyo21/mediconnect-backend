@@ -47,7 +47,7 @@ final class DoctorPayableLedger implements DoctorPayable
                   -- An entitlement with no refund row (not opened yet, or needing a person) is held, never paid out.
                   AND (a.status = 'COMPLETED'
                        OR COALESCE(a.refund_eligibility, 'NONE') = 'NONE'
-                       -- Only a cancellation refund posts the release of the doctor's share (SystemRefunds::apply); a SERVICE_ISSUE or ADMIN refund does not,
+                       -- Only a cancellation refund posts the release of the doctor's share (SystemRefunds::book); a SERVICE_ISSUE or ADMIN refund does not,
                        -- so it never unlocks a payment whose entitlement still needs a person (review m-1).
                        OR EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id AND r.reason_code IN (?, ?)))
             )

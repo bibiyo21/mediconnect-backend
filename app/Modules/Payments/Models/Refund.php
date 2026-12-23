@@ -27,7 +27,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property CarbonImmutable $created_at
  * @property int $send_attempt the highest submission number used; above 1 only after Finance sent it again (D-10f). Never lowered
  * @property int|null $followed_attempt the submission whose answer counts; null means the highest
- * @property CarbonImmutable|null $watch_until until when a settled refund is checked for a second return
+ * @property CarbonImmutable|null $watch_until until when a refused refund, or a settled one with more than one possible return, is checked hourly
  * @property string|null $review_reason why needs_review_at is set
  * @property int|null $reported_amount what the provider named for an entry whose amount cannot be booked
  * @property string|null $reported_currency
@@ -62,8 +62,14 @@ class Refund extends Model
     /** The provider named an amount for an entry that had already been closed. */
     public const REPORTED_AFTER_CLOSE = 'REPORTED_AFTER_CLOSE';
 
-    /** How long a refund with more than one possible return stays under check. */
+    /** How long a refund that may still change is checked hourly: a refused one, or one with more than one possible return. */
     public const WATCH_DAYS = 30;
+
+    /** The submissions that fit the bit sets (`returns_seen`, `returns_pending`, `returns_handled`). */
+    public const MAX_SUBMISSIONS = 30;
+
+    /** The provider may still have something to say about these. In the others a person decides, or decided. */
+    public const FOLLOWED = ['APPROVED', 'PROCESSING', 'SUCCEEDED', 'FAILED'];
 
     protected $guarded = ['*'];
 
@@ -134,6 +140,32 @@ class Refund extends Model
     public function scopeSendable(Builder $query): void
     {
         $query->where(fn (Builder $q) => $q->whereIn('reason_code', self::SYSTEM_REASONS)->orWhereNotNull('approved_by'));
+    }
+
+    /**
+     * The one answer to "whom does reconciliation ask about now?" (docs/decisions/refund-state-model.md). A state nobody thought of is asked
+     * about daily, never forgotten; only a settled refund with nothing left to find is not.
+     *
+     * @param  Builder<Refund>  $query
+     */
+    public function scopeDue(Builder $query): void
+    {
+        $query->where(fn (Builder $q) => $q
+            // Held back while the doctor may have been paid: every run, so it leaves as soon as that payout is cancelled.
+            ->where(fn (Builder $back) => $back->where('status', 'APPROVED')->whereNotNull('needs_review_at'))
+            ->orWhere(fn (Builder $run) => $run->where('updated_at', '<=', now()->subMinutes((int) config('payments.reconcile_after_minutes')))
+                ->whereIn('status', ['APPROVED', 'PROCESSING'])->whereNull('needs_review_at'))
+            ->orWhere(fn (Builder $hour) => $hour->where('updated_at', '<=', now()->subHour())
+                ->where(fn (Builder $watched) => $watched->where('review_reason', self::RETURNED_TWICE)
+                    ->orWhere(fn (Builder $settled) => $settled->whereIn('status', ['SUCCEEDED', 'FAILED'])
+                        ->where(fn (Builder $may) => $may->where('returns_pending', '<>', 0)->orWhere('watch_until', '>', now())))))
+            ->orWhere(fn (Builder $day) => $day->where('updated_at', '<=', now()->subDay())->whereIn('status', ['PROCESSING', 'FAILED'])));
+    }
+
+    /** How many submissions the provider still has on their way. */
+    public function returnsOnTheirWay(): int
+    {
+        return substr_count(decbin($this->returns_pending), '1');
     }
 
     /** @return array<string, string> */

@@ -21,6 +21,8 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
 
     private const BATCH = 200;
 
+    private const REFUNDS = 1000;
+
     public int $uniqueFor = 300;
 
     public function __construct()
@@ -62,36 +64,8 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             ->each(function ($id) {
                 ProcessPaymentWebhook::dispatch((string) $id);
             });
-        Refund::query()->sendable()->whereIn('status', ['APPROVED', 'PROCESSING'])
-            ->whereNull('needs_review_at')->where('updated_at', '<=', $before)
-            ->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
-            ->each(function ($id) {
-                ProcessRefund::dispatch((string) $id);
-            });
-        // D-10f: a settled refund that could still go back twice (sent more than once, or made another way) is checked for a month.
-        Refund::query()->whereIn('status', ['SUCCEEDED', 'FAILED'])->where('watch_until', '>', now())
-            ->where(fn ($q) => $q->where('send_attempt', '>', 1)->orWhereNotNull('returned_manually_at'))
-            ->where('updated_at', '<=', now()->subHour())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
-            ->each(function ($id) {
-                ProcessRefund::dispatch((string) $id);
-            });
-        // Review 6P-8 M-1: a second return still on its way is asked about until the provider sends or refuses it.
-        Refund::query()->where('returns_pending', '<>', 0)
-            ->where(fn ($q) => $q->whereIn('status', ['SUCCEEDED', 'FAILED'])->orWhere('review_reason', Refund::RETURNED_TWICE))
-            ->where('updated_at', '<=', now()->subHour())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
-            ->each(function ($id) {
-                ProcessRefund::dispatch((string) $id);
-            });
-        // A flagged refund the provider still has on its way is asked about daily, so a late confirmation is not lost (review 6P-6 m-2).
-        Refund::query()->sendable()->where('status', 'PROCESSING')->whereNotNull('needs_review_at')
-            ->where('updated_at', '<=', now()->subDay())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
-            ->each(function ($id) {
-                ProcessRefund::dispatch((string) $id);
-            });
-        // Still APPROVED but flagged: held back at send because the doctor's share may sit in a payout (the only flag an APPROVED refund gets).
-        // send() re-checks under the doctor's lock and sends it once that payout is cancelled. Its own batch, so these never crowd out the rest.
-        Refund::query()->sendable()->where('status', 'APPROVED')->whereNotNull('needs_review_at')
-            ->orderBy('needs_review_at')->limit(self::BATCH)->pluck('id')
+        // One query for every refund; `due` says who and how often. Those held back by a payout go last, so they never crowd out the rest.
+        Refund::query()->due()->orderByRaw("(status = 'APPROVED' AND needs_review_at IS NOT NULL), updated_at")->limit(self::REFUNDS)->pluck('id')
             ->each(function ($id) {
                 ProcessRefund::dispatch((string) $id);
             });

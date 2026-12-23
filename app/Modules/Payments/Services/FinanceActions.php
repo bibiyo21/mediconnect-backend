@@ -4,7 +4,6 @@ namespace App\Modules\Payments\Services;
 
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
-use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentBusy;
 use App\Modules\Payments\Exceptions\RefundNotDecidable;
 use App\Modules\Payments\Jobs\ProcessRefund;
@@ -63,12 +62,12 @@ final class FinanceActions
     {
         return match (true) {
             // D-10g. Not while one of the returns is still on its way.
-            $refund->review_reason === Refund::RETURNED_TWICE => in_array($refund->status, ['SUCCEEDED', 'FAILED'], true) && $refund->returns_pending === 0 ? [self::HANDLED_OUTSIDE] : [],
+            $refund->review_reason === Refund::RETURNED_TWICE => $refund->status === 'SUCCEEDED' && $refund->returns_pending === 0 ? [self::HANDLED_OUTSIDE] : [],
             $refund->review_reason === Refund::REPORTED_AFTER_HANDLED => [self::HANDLED_OUTSIDE],
             ! $refund->setAside(), $refund->amount === 0 && $refund->handled_outside_at !== null => [],
             $refund->amount === 0 && $refund->reported_amount !== null && in_array($refund->status, ['REQUESTED', 'REJECTED', 'CLOSED'], true) => [self::HANDLED_OUTSIDE],
             $refund->amount === 0 && $refund->reported_amount === null && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::CLOSE],
-            $refund->amount > 0 && $refund->status === 'FAILED' => [self::RESEND, self::MANUAL_RETURN],
+            $refund->amount > 0 && $refund->status === 'FAILED' => $refund->send_attempt < Refund::MAX_SUBMISSIONS ? [self::RESEND, self::MANUAL_RETURN] : [self::MANUAL_RETURN],
             default => [],
         };
     }
@@ -158,6 +157,8 @@ final class FinanceActions
                 default => $this->recordReturn($refund, $payment, $row),
             };
             $this->decide($actionId, 'APPROVED', $staff->id, $note);
+            // With nothing named any more, this is the only trace of the amount that was handled (review 6P-10 n-6).
+            $named += $action === self::HANDLED_OUTSIDE ? ['handled_amount' => $refund->handled_amount, 'handled_currency' => $refund->handled_currency] : [];
             $this->audit->record('refunds.action_approved', 'refund', $refund->id, ['action_id' => $actionId, 'action' => $action, 'amount' => $refund->amount, 'reason' => $note] + $named);
         });
         // Outside the transaction: the refusal itself must stay on record.
@@ -353,15 +354,8 @@ final class FinanceActions
         if ($row->proof_scan_status !== 'CLEAN') {
             throw new RefundNotDecidable('proof_not_available', 'The proof has not passed the malware scan.');
         }
-        $refund->forceFill(['status' => 'SUCCEEDED', 'returned_manually_at' => now(), 'watch_until' => now()->addDays(Refund::WATCH_DAYS), ...$refund->review(null)])->save();
-        // As in SystemRefunds: a wrong amount was never captured, so refunded_amount does not carry it.
-        if ($refund->getAttribute('reason_note') !== Payment::AMOUNT_MISMATCH) {
-            $total = $payment->refunded_amount + $refund->amount;
-            $payment->forceFill(['refunded_amount' => $total, 'version' => $payment->version + 1,
-                'status' => $total >= $payment->amount ? PaymentStatus::Refunded : PaymentStatus::PartiallyRefunded])->save();
-        }
-        $this->ledger->manualReturn($refund, (string) $row->id);
-        $this->notices->refunded($payment);
+        $refund->forceFill(['returned_manually_at' => now(), 'returns_seen' => $refund->returns_seen | 1]);
+        $this->refunds->book($refund, $payment, (string) $row->id, byHand: true);
     }
 
     private function decide(string $actionId, string $status, string $userId, string $note): int

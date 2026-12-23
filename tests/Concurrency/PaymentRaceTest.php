@@ -4,11 +4,14 @@ use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Payments\Contracts\PaymentGatewayInterface;
+use App\Modules\Payments\DTOs\GatewayRefund;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentMethod;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentNotAllowed;
 use App\Modules\Payments\Exceptions\RefundNotDecidable;
+use App\Modules\Payments\Gateways\FakePaymentGateway;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
 use App\Modules\Payments\Services\FinanceActions;
 use App\Modules\Payments\Services\PaymentCheckout;
@@ -28,6 +31,7 @@ use Database\Seeders\SpecialtySeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Tests\Support\ScriptedRefundProvider;
 
 /*
  * Payment races on real parallel database sessions with committed data (CLAUDE.md §28.4: scenarios 5 and 9, and payment against hold
@@ -306,6 +310,56 @@ it('records a resend approved by two officers once, and sends once (D-10f)', fun
         ->and(array_values(array_filter(array_column($results, 'ok'))))->toBe([true])
         ->and(DB::table('refunds')->value('send_attempt'))->toBe(2)
         ->and(DB::table('audit_logs')->where('action', 'refunds.action_approved')->count())->toBe(1);
+});
+
+it('submits and books one return when two checks both hear that it was never received (review 6P-10)', function () {
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+    app(PaymentSettlement::class)->sync($this->payment->id, ConfirmedVia::Webhook);
+    $id = (string) DB::table('refunds')->value('id');
+    // What the provider holds lives in a file, as it must be the same for both sessions; it honours the reference (contract C3).
+    $file = (string) tempnam(sys_get_temp_dir(), 'refund');
+    $check = function () use ($id, $file) {
+        $provider = new class(fake_gateway(), $file) extends ScriptedRefundProvider
+        {
+            public function __construct(FakePaymentGateway $payments, private readonly string $file)
+            {
+                parent::__construct($payments);
+            }
+
+            public function refundStatus(string $providerPaymentId, string $refundReference): ?GatewayRefund
+            {
+                $known = str_contains((string) file_get_contents($this->file), "held {$refundReference}\n");
+                file_put_contents($this->file, $known ? "known\n" : "never\n", FILE_APPEND | LOCK_EX);
+                // Neither goes on before both were told "never received".
+                for ($i = 0; ! $known && $i < 300 && substr_count((string) file_get_contents($this->file), "never\n") < 2; $i++) {
+                    usleep(10_000);
+                }
+
+                return $known ? new GatewayRefund('ref_1', 'SUCCEEDED') : null;
+            }
+
+            public function refundPayment(string $providerPaymentId, string $refundReference, int $amount, string $currency): GatewayRefund
+            {
+                file_put_contents($this->file, "held {$refundReference}\n", FILE_APPEND | LOCK_EX);
+
+                return new GatewayRefund('ref_1', 'SUCCEEDED');
+            }
+        };
+        app()->instance(PaymentGatewayInterface::class, $provider);
+        app(SystemRefunds::class)->send($id);
+
+        return true;
+    };
+
+    $results = wi_race([$check, $check]);
+    $lines = file($file, FILE_IGNORE_NEW_LINES) ?: [];
+    unlink($file);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(array_count_values($lines))->toBe(['never' => 2, "held {$id}" => 2]) // two submissions, one reference: one refund there
+        ->and(DB::table('refunds')->first(['status', 'returns_seen', 'send_attempt']))->toEqual((object) ['status' => 'SUCCEEDED', 'returns_seen' => 2, 'send_attempt' => 1])
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'REFUND')->count())->toBe(1)
+        ->and(DB::table('notifications')->where('type', 'payments.refunded')->count())->toBe(1);
 });
 
 it('keeps the money when the provider takes it after confirming a cancel to another worker', function () {

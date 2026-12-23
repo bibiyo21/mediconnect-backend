@@ -13,6 +13,14 @@ use App\Modules\Payments\Exceptions\PaymentsUnavailable;
 /**
  * A payment provider adapter (CLAUDE.md §14.2). Card data never passes through this application: adapters redirect to the provider's
  * own page. Every call may throw PaymentsUnavailable; createPayment and refundPayment must be idempotent on the reference given.
+ *
+ * What a provider must guarantee about refunds (docs/decisions/refund-state-model.md section 4). Get it in writing before connecting one:
+ *  C1. FAILED is final. Otherwise money may go back twice; the checks here only find that.
+ *  C2. "Never received" (refundStatus null) is definite: no time limit on the lookup, and a refund just accepted is visible at once. An
+ *      adapter that cannot be sure must throw. Otherwise a refund that was never received may not be submitted again.
+ *  C3. The same reference never pays twice, for as long as the payment can be refunded and not only for a day.
+ *  C4. SUCCEEDED is final; a refund that bounces is reported as something new. Otherwise the patient is owed money shown as refunded.
+ *  C5. An acknowledged reference stays known. Otherwise the refund waits, flagged; it is never sent again.
  */
 interface PaymentGatewayInterface
 {
@@ -49,12 +57,11 @@ interface PaymentGatewayInterface
     /**
      * Submits a refund. PENDING until the provider confirms the money left; FAILED when it refuses.
      *
-     * FAILED must be final: this submission can never send money afterwards, because Finance may then send it again or pay it by
-     * hand. Anything uncertain (a timeout, an unknown or reversible state) is PENDING. Confirm this with the provider before
-     * connecting it: it is the only real prevention of a double return, the checks here only find one.
+     * FAILED must be final (C1): this submission can never send money afterwards, because Finance may then send it again or pay it by
+     * hand. Anything uncertain (a timeout, an unknown or reversible state) is PENDING.
      */
     public function refundPayment(string $providerPaymentId, string $refundReference, int $amount, string $currency): GatewayRefund;
 
-    /** What became of a refund, by our reference; null when the provider never received it. Asked before ever submitting again. */
+    /** What became of a refund, by our reference; null only when the provider definitely never received it (C2). Asked before ever submitting again. */
     public function refundStatus(string $providerPaymentId, string $refundReference): ?GatewayRefund;
 }

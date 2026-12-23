@@ -297,12 +297,19 @@ final class PaymentSettlement
             return;
         }
         $why = match (true) {
-            $refund->handled_outside_at !== null => Refund::REPORTED_AFTER_HANDLED,
+            $refund->handled_outside_at !== null => $this->asHandled($refund, $reported) ? null : Refund::REPORTED_AFTER_HANDLED,
             $refund->status === 'CLOSED' && $reported['reported_amount'] !== null => Refund::REPORTED_AFTER_CLOSE,
             default => null,
         };
-        $cleared = $why === null && $refund->review_reason === Refund::REPORTED_AFTER_CLOSE;
+        $cleared = $why === null && in_array($refund->review_reason, [Refund::REPORTED_AFTER_CLOSE, Refund::REPORTED_AFTER_HANDLED], true);
         $refund->forceFill($reported + ($why === null && ! $cleared ? [] : $refund->review($why)))->save();
+        if ($cleared) {
+            // Nothing is left to handle, so a request to do so must not stay open (review 6P-10 n-2).
+            DB::table('refund_actions')->where('refund_id', $refund->id)->where('action', FinanceActions::HANDLED_OUTSIDE)->where('status', 'PENDING')
+                ->update(['status' => 'REJECTED', 'decided_at' => now(), 'updated_at' => now(),
+                    'decision_note' => $reported['reported_amount'] === null ? 'The provider no longer names an amount.' : 'The provider names the amount that was handled again.']);
+            $this->audit->record('refunds.review_cleared', 'refund', $refund->id, $reported, system: true);
+        }
         if ($reported['reported_amount'] === null) {
             $this->audit->record('refunds.reported_amount_withdrawn', 'refund', $refund->id, system: true);
         }
@@ -310,6 +317,22 @@ final class PaymentSettlement
             $this->audit->record('refunds.needs_review', 'refund', $refund->id, ['why' => $why] + $reported, system: true);
             $this->notices->needsReview($refund->id);
         }
+    }
+
+    /**
+     * Whether an entry handled outside still agrees with the provider: the handled amount is named (again), or nothing is and nothing was
+     * when it was handled. A flag that is already set is cleared only by the handled amount.
+     *
+     * @param  array{reported_amount: int|null, reported_currency: string|null}  $reported
+     */
+    private function asHandled(Refund $refund, array $reported): bool
+    {
+        if ($reported['reported_amount'] !== null) {
+            return $reported['reported_amount'] === $refund->handled_amount && $reported['reported_currency'] === $refund->handled_currency;
+        }
+
+        return $refund->review_reason === null && DB::table('refund_actions')->where('refund_id', $refund->id)->where('action', FinanceActions::HANDLED_OUTSIDE)
+            ->where('status', 'APPROVED')->orderByDesc('decided_at')->orderByDesc('id')->limit(1)->value('reported_amount') === null;
     }
 
     /** @return array{reported_amount: int, reported_currency: string} money the provider names but that cannot be booked, for Finance to see */

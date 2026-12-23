@@ -43671,6 +43671,10 @@
                             "currency"
                         ]
                     },
+                    "returns_on_their_way": {
+                        "type": "integer",
+                        "description": "How many submissions the provider still has on their way. Above 0, wait: do not settle anything outside the system yet."
+                    },
                     "cancellation": {
                         "type": [
                             "object",
@@ -43912,6 +43916,7 @@
                     "provider_reported",
                     "handled_outside_at",
                     "outside_books",
+                    "returns_on_their_way",
                     "cancellation",
                     "can_decide",
                     "returned_manually_at",

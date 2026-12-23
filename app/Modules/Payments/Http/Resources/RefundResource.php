@@ -67,6 +67,8 @@ final class RefundResource extends JsonResource
             'handled_outside_at' => $refund->handled_outside_at?->utc()->toIso8601ZuluString(),
             /** @var array{amount: int, currency: string}|null What the books do not show against the provider's statement: the returns after the first, or the amount named for an entry that was not booked (once handled, the amount that was handled). A return counts once it is sent. */
             'outside_books' => $refund->outsideBooks(),
+            /** @var int How many submissions the provider still has on their way. Above 0, wait: do not settle anything outside the system yet. */
+            'returns_on_their_way' => $refund->returnsOnTheirWay(),
             /** Codes and times of the cancelled booking; null when the booking is not cancelled. */
             'cancellation' => $facts === null ? null : [
                 /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
