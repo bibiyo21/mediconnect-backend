@@ -12,6 +12,7 @@ enum SecurityEventType: string
     case RecoveryCodeUsed = 'RECOVERY_CODE_USED';
     case OtpLocked = 'OTP_LOCKED';
     case PasswordReset = 'PASSWORD_RESET';
+    case PasswordChanged = 'PASSWORD_CHANGED';
     case DeviceRevoked = 'DEVICE_REVOKED';
     case SuspendedAccountLogin = 'SUSPENDED_ACCOUNT_LOGIN';
     case ContactChanged = 'CONTACT_CHANGED';

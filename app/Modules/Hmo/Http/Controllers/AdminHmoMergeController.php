@@ -21,7 +21,8 @@ final class AdminHmoMergeController
      * `skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect;
      * a `replaced_*` count is a destination row that was ended because the source held the same one verified, verified for longer, or (both
      * waiting) requested for longer. `lapsed_replaced_by_waiting_request` counts lapsed destination rows ended for a request that is still waiting:
-     * nothing there is verified until it is reviewed. 409 when either
+     * nothing there is verified until it is reviewed. `replaced_by_waiting_request` is the part of the `replaced_*` counts whose
+     * replacement is itself still waiting for review. 409 when either
      * organization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).
      */
     public function __invoke(MergeHmoRequest $request, string $id): JsonResponse

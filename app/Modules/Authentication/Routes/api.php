@@ -3,9 +3,11 @@
 use App\Modules\Authentication\Http\Controllers\AccountDeletionController;
 use App\Modules\Authentication\Http\Controllers\ContactChangeController;
 use App\Modules\Authentication\Http\Controllers\ContactVerificationController;
+use App\Modules\Authentication\Http\Controllers\DeletionStatusController;
 use App\Modules\Authentication\Http\Controllers\DeviceController;
 use App\Modules\Authentication\Http\Controllers\MfaController;
 use App\Modules\Authentication\Http\Controllers\OtpController;
+use App\Modules\Authentication\Http\Controllers\PasswordChangeController;
 use App\Modules\Authentication\Http\Controllers\PasswordResetController;
 use App\Modules\Authentication\Http\Controllers\RegistrationController;
 use App\Modules\Authentication\Http\Controllers\SessionController;
@@ -24,6 +26,7 @@ Route::prefix('auth')->group(function () {
         Route::post('forgot-password', [OtpController::class, 'forgotPassword']);
         Route::post('reset-password', PasswordResetController::class);
         Route::post('mfa/verify', [SessionController::class, 'completeMfa']);
+        Route::post('account/deletion-status', DeletionStatusController::class);
     });
 
     Route::post('otp/verify', [OtpController::class, 'verify'])->middleware('throttle:otp-verify');
@@ -45,6 +48,7 @@ Route::prefix('auth')->group(function () {
             Route::post('verify-mobile', [ContactVerificationController::class, 'mobile']);
             Route::post('contact/otp', [ContactChangeController::class, 'requestCode'])->middleware('throttle:auth-strict');
             Route::put('contact', [ContactChangeController::class, 'confirm'])->middleware('throttle:auth-strict');
+            Route::post('change-password', PasswordChangeController::class)->middleware('throttle:auth-strict');
             Route::post('account/deletion-request', AccountDeletionController::class)->middleware('throttle:auth-strict');
         });
     });

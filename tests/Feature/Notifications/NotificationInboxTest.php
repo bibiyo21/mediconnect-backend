@@ -157,3 +157,13 @@ it('keeps notices for at least 30 days, whatever the setting', function () {
 
     expect(DB::table('notifications')->pluck('id')->all())->toBe([$recent]);
 });
+
+it('answers the unread count alone, for the signed-in user only (6P-2)', function () {
+    $user = patient_account();
+    app(SendsNotifications::class)->notify($user->id, 'walkins.cancelled', 'Title', 'Body', [], false);
+    app(SendsNotifications::class)->notify(patient_account()->id, 'walkins.cancelled', 'Title', 'Body', [], false);
+
+    $this->getJson('/api/v1/notifications/unread-count', session_for($user))->assertOk()->assertJsonPath('data', ['unread_count' => 1]);
+    fresh_session();
+    $this->getJson('/api/v1/notifications/unread-count')->assertUnauthorized();
+});

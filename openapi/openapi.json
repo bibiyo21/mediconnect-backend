@@ -4960,7 +4960,7 @@
         "/admin/hmos/{id}/merge": {
             "post": {
                 "operationId": "hmo.adminHmoMerge",
-                "description": "One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the\ndestination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a\n`skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect;\na `replaced_*` count is a destination row that was ended because the source held the same one verified, verified for longer, or (both\nwaiting) requested for longer. `lapsed_replaced_by_waiting_request` counts lapsed destination rows ended for a request that is still waiting:\nnothing there is verified until it is reviewed. 409 when either\norganization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).",
+                "description": "One transaction under row locks: aliases, plans, services, memberships, acceptance, accreditations and submissions move to the\ndestination; the source stays as a MERGED row with a redirect, and the history records who and why. `moved_counts` lists rows moved; a\n`skipped_*` count is a row that would have duplicated one at the destination and stays reachable through the redirect;\na `replaced_*` count is a destination row that was ended because the source held the same one verified, verified for longer, or (both\nwaiting) requested for longer. `lapsed_replaced_by_waiting_request` counts lapsed destination rows ended for a request that is still waiting:\nnothing there is verified until it is reviewed. `replaced_by_waiting_request` is the part of the `replaced_*` counts whose\nreplacement is itself still waiting for review. 409 when either\norganization is already merged (`source_already_merged`), the destination is not active, or two plans share a code (`plan_code_conflict`).",
                 "summary": "Merge this organization (the source) into `destination_hmo_id`",
                 "tags": [
                     "AdminHmoMerge"
@@ -18154,6 +18154,95 @@
                 }
             }
         },
+        "/auth/account/deletion-status": {
+            "post": {
+                "operationId": "authentication.deletionStatus",
+                "description": "For a client that lost the answer to POST /auth/account/deletion-request: that request signs the person out, and signing in again\ncancels it. Send the same `receipt`. No sign-in, and nothing changes. An unknown receipt, a cancelled request and a finished\ndeletion all answer `received: false`; on false, tell the person to check their email or messages.",
+                "summary": "Was my deletion request received?",
+                "tags": [
+                    "DeletionStatus"
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DeletionStatusRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "received": {
+                                                    "type": "boolean"
+                                                },
+                                                "deletion_scheduled_for": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "received",
+                                                "deletion_scheduled_for"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                }
+            }
+        },
         "/patients/me/dependents": {
             "get": {
                 "operationId": "dependents.index",
@@ -23994,6 +24083,107 @@
                 ]
             }
         },
+        "/notifications/unread-count": {
+            "get": {
+                "operationId": "notifications.unreadCount",
+                "summary": "How many of my notifications are unread",
+                "tags": [
+                    "Notifications"
+                ],
+                "parameters": [
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "unread_count": {
+                                                    "type": "integer",
+                                                    "minimum": 0
+                                                }
+                                            },
+                                            "required": [
+                                                "unread_count"
+                                            ]
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/notifications/read-all": {
             "post": {
                 "operationId": "notifications.readAll",
@@ -24611,6 +24801,113 @@
                         }
                     }
                 }
+            }
+        },
+        "/auth/change-password": {
+            "post": {
+                "operationId": "authentication.passwordChange",
+                "description": "Every other device is signed out; this one stays signed in. A wrong current password is 422 (`current_password`). After a lost\nanswer, do not repeat it blindly: the current password may already be the new one.",
+                "summary": "Change my password",
+                "tags": [
+                    "PasswordChange"
+                ],
+                "parameters": [
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ChangePasswordRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "string"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "Your password was changed. Your other devices were signed out."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
             }
         },
         "/auth/reset-password": {
@@ -33170,6 +33467,11 @@
                     "current_password": {
                         "type": "string",
                         "maxLength": 128
+                    },
+                    "receipt": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "A new random UUID per request. Only its hash is kept: it answers POST /auth/account/deletion-status."
                     }
                 },
                 "required": [
@@ -35163,6 +35465,30 @@
                     "UNLIMITED"
                 ],
                 "title": "CapacityMode"
+            },
+            "ChangePasswordRequest": {
+                "type": "object",
+                "description": "POST /auth/change-password: the current password proves it is the account holder; the new one follows the reset rules.",
+                "properties": {
+                    "current_password": {
+                        "type": "string",
+                        "maxLength": 128
+                    },
+                    "password": {
+                        "type": "string",
+                        "maxLength": 128
+                    },
+                    "password_confirmation": {
+                        "type": "string",
+                        "maxLength": 128
+                    }
+                },
+                "required": [
+                    "current_password",
+                    "password",
+                    "password_confirmation"
+                ],
+                "title": "ChangePasswordRequest"
             },
             "ChangePriorityRequest": {
                 "type": "object",
@@ -37709,6 +38035,20 @@
                     "reason"
                 ],
                 "title": "DecideRefundRequest"
+            },
+            "DeletionStatusRequest": {
+                "type": "object",
+                "description": "POST /auth/account/deletion-status: the random value the client sent with its deletion request.",
+                "properties": {
+                    "receipt": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                },
+                "required": [
+                    "receipt"
+                ],
+                "title": "DeletionStatusRequest"
             },
             "DependentRelationship": {
                 "type": "string",

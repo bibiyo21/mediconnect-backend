@@ -32,6 +32,14 @@ final class NotificationsController
     }
 
     /**
+     * How many of my notifications are unread.
+     */
+    public function unreadCount(Request $request): JsonResponse
+    {
+        return ApiResponse::success(['unread_count' => $this->inbox->unreadCount((string) $request->user()?->getAuthIdentifier())]);
+    }
+
+    /**
      * Mark one notification read. Repeating it changes nothing.
      */
     public function read(Request $request, string $notificationId): JsonResponse

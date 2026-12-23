@@ -12,6 +12,7 @@ use App\Modules\Users\Enums\UserStatus;
 use App\Modules\Users\Models\User;
 use App\Shared\Enums\DeliveryChannel;
 use App\Shared\ValueObjects\PhoneNumber;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -109,7 +110,7 @@ final class AccountService implements Accounts
     public function recordLogin(User $user): void
     {
         $cancelled = $user->deletion_requested_at !== null && $user->anonymized_at === null;
-        $user->forceFill(['last_login_at' => now(), ...($cancelled ? ['deletion_requested_at' => null] : [])])->saveQuietly();
+        $user->forceFill(['last_login_at' => now(), ...($cancelled ? ['deletion_requested_at' => null, 'deletion_receipt_hash' => null] : [])])->saveQuietly();
 
         if ($cancelled) {
             $this->securityEvents->record(SecurityEventType::AccountDeletionCancelled, $user->id);
@@ -117,11 +118,20 @@ final class AccountService implements Accounts
         }
     }
 
-    public function requestDeletion(User $user): void
+    public function requestDeletion(User $user, ?string $receiptHash = null): void
     {
         if ($user->deletion_requested_at === null) {
-            $user->forceFill(['deletion_requested_at' => now()])->save();
+            $user->forceFill(['deletion_requested_at' => now()]);
         }
+        if ($receiptHash !== null) {
+            $user->forceFill(['deletion_receipt_hash' => $receiptHash]);
+        }
+        $user->save();
+    }
+
+    public function deletionRequestedAt(string $receiptHash): ?CarbonImmutable
+    {
+        return User::where('deletion_receipt_hash', $receiptHash)->first()?->deletion_requested_at;
     }
 
     public function anonymize(User $user): void
@@ -136,6 +146,7 @@ final class AccountService implements Accounts
                 'password' => Str::random(64),
                 'status' => UserStatus::Deactivated,
                 'anonymized_at' => now(),
+                'deletion_receipt_hash' => null,
             ])->save();
 
             $user->profile()->update([

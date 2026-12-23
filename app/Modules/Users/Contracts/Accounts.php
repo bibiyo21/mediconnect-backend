@@ -4,6 +4,7 @@ namespace App\Modules\Users\Contracts;
 
 use App\Modules\Users\Models\User;
 use App\Shared\ValueObjects\PhoneNumber;
+use Carbon\CarbonImmutable;
 
 /**
  * The Users module's write surface for accounts. Other modules create and
@@ -55,8 +56,15 @@ interface Accounts
      */
     public function recordLogin(User $user): void;
 
-    /** Starts the deletion grace period (idempotent: an existing request keeps its date). */
-    public function requestDeletion(User $user): void;
+    /**
+     * Starts the deletion grace period (idempotent: an existing request keeps its date).
+     *
+     * @param  string|null  $receiptHash  replaces the stored one when given
+     */
+    public function requestDeletion(User $user, ?string $receiptHash = null): void;
+
+    /** When the pending deletion carrying this receipt was requested; null for none. */
+    public function deletionRequestedAt(string $receiptHash): ?CarbonImmutable;
 
     /**
      * Replaces the account's personal data (contact details, password, profile,

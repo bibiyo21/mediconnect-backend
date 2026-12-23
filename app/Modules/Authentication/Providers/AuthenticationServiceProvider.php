@@ -61,8 +61,12 @@ final class AuthenticationServiceProvider extends ServiceProvider
                 default => 'ip:'.Fingerprint::ip($request->ip()),
             };
 
+            $signedIn = $request->user('sanctum');
+
             return [
                 Limit::perMinute(5)->by('auth-'.$subject),
+                // A signed-in caller cannot get a fresh bucket by adding an `identifier` to the body (password and code guessing).
+                ...($signedIn === null || str_starts_with($subject, 'user:') ? [] : [Limit::perMinute(5)->by('auth-user:'.$signedIn->getAuthIdentifier())]),
                 Limit::perMinute(20)->by('auth-ip:'.Fingerprint::ip($request->ip())),
             ];
         });

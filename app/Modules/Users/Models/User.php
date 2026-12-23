@@ -37,7 +37,7 @@ class User extends Authenticatable
 
     protected $fillable = ['email', 'mobile_e164', 'password', 'locale'];
 
-    protected $hidden = ['password'];
+    protected $hidden = ['password', 'deletion_receipt_hash'];
 
     protected $attributes = ['status' => 'ACTIVE', 'locale' => 'en'];
 

@@ -40,7 +40,8 @@ final class AccountDeletionController
             throw ValidationException::withMessages(['account' => ['This account has staff or clinician roles. Ask an administrator to close it.']]);
         }
 
-        $accounts->requestDeletion($user);
+        $receipt = $request->input('receipt');
+        $accounts->requestDeletion($user, is_string($receipt) ? hash('sha256', strtolower($receipt)) : null);
         $user->refresh();
         $deleteOn = ($user->deletion_requested_at ?? now()->toImmutable())->addDays((int) config('mediconnect.account_deletion_grace_days'));
 

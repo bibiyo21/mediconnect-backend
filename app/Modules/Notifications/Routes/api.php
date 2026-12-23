@@ -23,6 +23,7 @@ Route::prefix('notifications')->middleware(['auth:sanctum', 'signin.valid', 'mfa
 Route::prefix('notifications')->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(function () {
     Route::middleware('throttle:notification-inbox')->group(function () {
         Route::get('/', [NotificationsController::class, 'index']);
+        Route::get('unread-count', [NotificationsController::class, 'unreadCount']);
         Route::post('read-all', [NotificationsController::class, 'readAll']);
         Route::post('{notificationId}/read', [NotificationsController::class, 'read'])->whereUuid('notificationId');
     });

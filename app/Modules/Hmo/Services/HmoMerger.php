@@ -167,9 +167,13 @@ final class HmoMerger
         $moved['lapsed_replaced_by_waiting_request'] = $this->endAccreditations($admin, 'x', "x.verification_status = 'VERIFIED'", self::ACCREDITATION_KEY, self::LAPSED, $lapsed, $today,
             'Lapsed, and replaced in a merge by the waiting request of the merged organization.')
             + $this->endAcceptances('x', "x.verification_status = 'VERIFIED'", self::LAPSED, $lapsed, $today, $because);
-        $moved['replaced_hmo_clinic_accreditations'] += $this->endAccreditations($admin, 'x', "x.verification_status IN ('SELF_REPORTED', 'PENDING')", self::ACCREDITATION_KEY, self::LONGER_REQUEST, [$source, $destination], $today,
+        // The part of `replaced_*` whose replacement is itself still waiting: nothing is verified there until a reviewer decides.
+        $stillWaiting = $this->endAccreditations($admin, 'x', "x.verification_status IN ('SELF_REPORTED', 'PENDING')", self::ACCREDITATION_KEY, self::LONGER_REQUEST, [$source, $destination], $today,
             'Replaced in a merge by the request of the merged organization for a longer period.');
-        $moved['replaced_hmo_doctor_acceptance'] += $this->endAcceptances('x', "x.verification_status IN ('SELF_REPORTED', 'PENDING')", self::LONGER_REQUEST, [$source, $destination], $today, $because);
+        $moved['replaced_hmo_clinic_accreditations'] += $stillWaiting;
+        $stillWaitingAcceptances = $this->endAcceptances('x', "x.verification_status IN ('SELF_REPORTED', 'PENDING')", self::LONGER_REQUEST, [$source, $destination], $today, $because);
+        $moved['replaced_hmo_doctor_acceptance'] += $stillWaitingAcceptances;
+        $moved['replaced_by_waiting_request'] = $stillWaiting + $stillWaitingAcceptances;
         // Read after the replacements: a destination row just ended no longer clashes.
         $moved['ended_hmo_clinic_accreditations'] = $this->endAccreditations($admin, 'a', "x.verification_status IN ('PENDING', 'VERIFIED')", self::ACCREDITATION_KEY, self::STALE, [$source, $destination, $today], $today,
             'Ended in a merge: the organization it became already has a request or accreditation from the same date.');
