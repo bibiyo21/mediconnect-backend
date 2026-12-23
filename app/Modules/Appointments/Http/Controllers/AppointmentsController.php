@@ -165,7 +165,7 @@ final class AppointmentsController
      *
      * Needs an `Idempotency-Key`. Only from CHECKED_IN or IN_PROGRESS; it sets COMPLETED once, tells the patient, and starts the doctor's payout
      * hold from this moment. Send `expected_status` (the status you last saw) to act only if it is still that. `409 INVALID_STATE_TRANSITION`
-     * with reason_code `not_completable` (CONFIRMED, CANCELLED, NO_SHOW, COMPLETED and the rest; `errors.current_status` is the status now) or
+     * with reason_code `end_consultation` (an online visit is completed by ending its consultation), `not_completable` (CONFIRMED, CANCELLED, NO_SHOW, COMPLETED and the rest; `errors.current_status` is the status now) or
      * `appointment_status_changed` (the expected status differs; nothing changed); `409 CONCURRENT_MODIFICATION`: retry with the same key.
      * 404 when the caller has no standing at the appointment, 403 when they can see it but may not complete it.
      */

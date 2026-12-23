@@ -19,8 +19,9 @@ final class ActiveConsultationsService implements ActiveConsultations
 
     public function unfinishedFor(string $doctorProfileId): ?UnfinishedConsultation
     {
+        // Asked only by check-out from a clinic, which an online visit (no location) does not hold up (8-2).
         /** @var Consultation|null $row */
-        $row = Consultation::query()->where('doctor_profile_id', $doctorProfileId)
+        $row = Consultation::query()->where('doctor_profile_id', $doctorProfileId)->whereNotNull('clinic_location_id')
             ->whereIn('status', [ConsultationStatus::InProgress->value, ConsultationStatus::Interrupted->value])
             ->orderByRaw("CASE WHEN status = 'IN_PROGRESS' THEN 0 ELSE 1 END")
             ->first(['id', 'status', 'clinic_location_id']);

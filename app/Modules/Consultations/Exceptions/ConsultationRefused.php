@@ -35,6 +35,12 @@ final class ConsultationRefused extends DomainException
         return new self(ErrorCode::InvalidStateTransition, 'This consultation cannot be changed from its current status.', 'invalid_transition', ['status' => [$currentStatus]]);
     }
 
+    /** An online consultation outside its times (8-2): too_early or window_closed for start and resume, before_start for end. */
+    public static function outsideWindow(string $reason): self
+    {
+        return new self(ErrorCode::InvalidStateTransition, 'This online consultation cannot be changed at this time.', $reason);
+    }
+
     /** The queue is closed or is not today's (reasons: closed, not_today). */
     public static function queueClosed(string $reason): self
     {

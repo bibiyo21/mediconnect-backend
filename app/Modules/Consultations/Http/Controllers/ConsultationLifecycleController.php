@@ -22,7 +22,12 @@ final class ConsultationLifecycleController
     public function __construct(private readonly ConsultationLifecycle $lifecycle) {}
 
     /**
-     * Start a walk-in consultation.
+     * Start a consultation.
+     *
+     * An appointment's (online) consultation: from 15 minutes before the visit until 30 minutes after its planned end, appointment
+     * `CONFIRMED` or `CHECKED_IN`; the appointment becomes `IN_PROGRESS`. No check-in or presence is needed. 409 INVALID_STATE_TRANSITION
+     * (reason_code too_early, window_closed or invalid_transition), DOCTOR_NOT_AVAILABLE (doctor_not_active), ACTIVE_CONSULTATION.
+     * The walk-in rules follow.
      *
      * Only the consultation's own doctor may start it (403 otherwise; 404 for anyone with no standing). The doctor must be checked in at this
      * location (IN, not on break or unavailable). The entry must be CALLED, the queue today's, and the assignment active. Starting grants the
@@ -43,7 +48,10 @@ final class ConsultationLifecycleController
     }
 
     /**
-     * End a walk-in consultation.
+     * End a consultation.
+     *
+     * An appointment's consultation also completes the appointment, which starts the doctor's payout wait; not before the booked start
+     * (409 reason_code before_start). The walk-in rules follow.
      *
      * Only the consultation's own doctor may end it. Ending never depends on presence: the doctor may end while on break or unavailable. The
      * duration is recorded in whole seconds and the care relationship is kept until its access window closes.
@@ -76,7 +84,7 @@ final class ConsultationLifecycleController
     }
 
     /**
-     * Interrupt a running walk-in consultation (IN_PROGRESS to INTERRUPTED). Only the consultation's own doctor, with consultations.end.
+     * Interrupt a running consultation (IN_PROGRESS to INTERRUPTED; an online appointment follows). Only the consultation's own doctor, with consultations.end.
      * Never refused on presence. The entry stays IN_CONSULTATION, the care relationship is untouched, and the doctor is not BUSY while
      * interrupted. A repeat answers 200 with no write.
      * Errors: 409 INVALID_STATE_TRANSITION (errors.status), CONCURRENT_MODIFICATION (retry with a NEW key).
@@ -88,11 +96,11 @@ final class ConsultationLifecycleController
         $consultation = Consultation::query()->findOrFail($id);
         $this->authorise($user, $consultation, 'interrupt');
 
-        return $this->respond($this->lifecycle->interrupt($consultation));
+        return $this->respond($this->lifecycle->interrupt($consultation, $user));
     }
 
     /**
-     * Resume an interrupted walk-in consultation (INTERRUPTED to IN_PROGRESS). Only the consultation's own doctor, with consultations.start.
+     * Resume an interrupted consultation (INTERRUPTED to IN_PROGRESS; an online one needs no presence, but joining must still be open). Only the consultation's own doctor, with consultations.start.
      * The doctor must be stored IN at this location, and no other consultation of the doctor may be IN_PROGRESS. A repeat answers 200.
      * Errors: 409 DOCTOR_NOT_AVAILABLE (reason_code: checked_out, on_break, unavailable, not_checked_in, no_assignment, doctor_not_active or
      * location_not_active), QUEUE_CLOSED
@@ -105,7 +113,7 @@ final class ConsultationLifecycleController
         $consultation = Consultation::query()->findOrFail($id);
         $this->authorise($user, $consultation, 'resume');
 
-        return $this->respond($this->lifecycle->resume($consultation));
+        return $this->respond($this->lifecycle->resume($consultation, $user));
     }
 
     /** The consultation as the write answers it: participants loaded, so the full view carries their roles. */

@@ -12,6 +12,7 @@ use App\Modules\Appointments\Models\AppointmentStatusHistory;
 use App\Modules\Appointments\Models\RescheduleProposal;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Models\ClinicLocation;
+use App\Modules\Consultations\Contracts\AppointmentConsultations;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
 use App\Modules\Hmo\Contracts\CoverageChecks;
@@ -36,6 +37,7 @@ final class AppointmentReader
         private readonly AppointmentActions $cancellations,
         private readonly CoverageChecks $coverage,
         private readonly ClinicPayments $clinicPayments,
+        private readonly AppointmentConsultations $consultations,
     ) {}
 
     /**
@@ -210,7 +212,8 @@ final class AppointmentReader
 
         $completer = $this->access->providerParty($user, $appointment, 'appointments.complete');
         if (($completer === CancellationParty::Clinic || ($completer === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))
-            && in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true) && CarbonImmutable::now()->gte($appointment->starts_at)) {
+            && in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true) && CarbonImmutable::now()->gte($appointment->starts_at)
+            && ! $this->consultations->awaitsEnd($appointment->id)) {
             $actions[] = 'complete';
         }
 

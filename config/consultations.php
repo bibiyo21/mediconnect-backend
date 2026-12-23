@@ -16,4 +16,8 @@ return [
         // Reads of consultations (list and detail), per user per minute.
         'read_per_minute' => env('CONSULTATIONS_READ_PER_MINUTE', 120),
     ],
+
+    // D-46: joining an online visit opens this long before its start and closes this long after its planned end.
+    'join_opens_minutes_before' => 15,
+    'join_closes_minutes_after' => 30,
 ];

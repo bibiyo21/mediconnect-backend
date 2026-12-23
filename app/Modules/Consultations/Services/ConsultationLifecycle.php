@@ -27,8 +27,11 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use LogicException;
 
 /**
+ * Starts, ends, interrupts and resumes a consultation. An appointment's consultation is handed to OnlineConsultationLifecycle; for a walk-in
+ *
  * Starts, ends, interrupts and resumes a walk-in consultation (increment 5.7, brief D-A to D-G). Lock order, fixed for every path (doctor-presence.md):
  * presence session FOR UPDATE, then the walk-in queue, then its entry (both through WalkInConsultationEntries), then the consultation,
  * then care_relationships (start only, as the last write). A refusal rolls everything back, so no care row survives it.
@@ -46,11 +49,15 @@ final class ConsultationLifecycle
         private readonly RecordsAudit $audit,
         private readonly PresenceVisibility $visibility,
         private readonly Clock $clock,
+        private readonly OnlineConsultationLifecycle $online,
     ) {}
 
     /** Starts the consultation (SCHEDULED or WAITING_ROOM to IN_PROGRESS). Returns the consultation as it stands. */
     public function start(User $actor, Consultation $consultation): Consultation
     {
+        if ($consultation->appointment_id !== null) {
+            return $this->locked(fn () => $this->online->start($actor, $consultation));
+        }
         $entryId = $this->entryOf($consultation);
 
         return $this->locked(fn () => $this->startLocked($actor, $consultation, $entryId));
@@ -59,6 +66,9 @@ final class ConsultationLifecycle
     /** Ends the consultation (IN_PROGRESS or INTERRUPTED to COMPLETED), with the duration in whole seconds. The care relationship is kept. */
     public function end(User $actor, Consultation $consultation): Consultation
     {
+        if ($consultation->appointment_id !== null) {
+            return $this->locked(fn () => $this->online->end($actor, $consultation));
+        }
         $entryId = $this->entryOf($consultation);
 
         return $this->locked(fn () => $this->endLocked($actor, $consultation, $entryId));
@@ -165,8 +175,14 @@ final class ConsultationLifecycle
      * a consultation whatever the stored state. The entry stays IN_CONSULTATION, the grant is untouched and the doctor is not BUSY while it is
      * interrupted. A repeat of an interrupt that already happened returns the consultation with no write.
      */
-    public function interrupt(Consultation $consultation): Consultation
+    public function interrupt(Consultation $consultation, ?User $actor = null): Consultation
     {
+        if ($consultation->appointment_id !== null) {
+            // Only an online move writes an appointment history row, which names who made it.
+            $actor ?? throw new LogicException('An online consultation is moved by a person.');
+
+            return $this->locked(fn () => $this->online->interrupt($actor, $consultation));
+        }
         $entryId = $this->entryOf($consultation);
 
         return $this->locked(fn () => $this->interruptLocked($consultation, $entryId));
@@ -176,8 +192,14 @@ final class ConsultationLifecycle
      * Resumes an interrupted consultation (INTERRUPTED to IN_PROGRESS, D-G). Needs the doctor stored IN at this location and no other
      * IN_PROGRESS consultation of the doctor. A repeat of a resume that already happened returns the consultation with no write.
      */
-    public function resume(Consultation $consultation): Consultation
+    public function resume(Consultation $consultation, ?User $actor = null): Consultation
     {
+        if ($consultation->appointment_id !== null) {
+            // Only an online move writes an appointment history row, which names who made it.
+            $actor ?? throw new LogicException('An online consultation is moved by a person.');
+
+            return $this->locked(fn () => $this->online->resume($actor, $consultation));
+        }
         $entryId = $this->entryOf($consultation);
 
         return $this->locked(fn () => $this->resumeLocked($consultation, $entryId));
@@ -282,7 +304,7 @@ final class ConsultationLifecycle
 
     private function entryOf(Consultation $consultation): string
     {
-        // Only a walk-in consultation exists in Phase 5; an appointment consultation has no queue entry to move.
+        // An appointment's consultation never gets here, so this has an entry.
         return $consultation->walkin_queue_entry_id ?? throw ConsultationRefused::invalidTransition($consultation->status->value);
     }
 
@@ -313,7 +335,7 @@ final class ConsultationLifecycle
 
             throw $e;
         } catch (QueryException $e) {
-            throw $e->getCode() === '55P03' ? new ConcurrentConsultationChange : $e;
+            throw in_array($e->getCode(), ['55P03', '40P01'], true) ? new ConcurrentConsultationChange : $e;
         }
     }
 }

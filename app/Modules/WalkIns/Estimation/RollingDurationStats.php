@@ -103,6 +103,7 @@ final class RollingDurationStats
         $query = Consultation::query()
             ->where('doctor_profile_id', $doctorProfileId)
             ->where('status', ConsultationStatus::Completed)
+            ->whereNotNull('clinic_location_id') // walk-in waits are not learnt from online visits (8-2)
             ->where('duration_seconds', '>', 0)
             ->where('ended_at', '>=', $this->clock->now()->subDays($config->maxAgeDays));
 

@@ -3,11 +3,13 @@
 namespace App\Modules\Consultations\Providers;
 
 use App\Modules\Consultations\Contracts\ActiveConsultations;
+use App\Modules\Consultations\Contracts\AppointmentConsultations;
 use App\Modules\Consultations\Contracts\CareRelationships;
 use App\Modules\Consultations\Contracts\ConsultationIntake;
 use App\Modules\Consultations\Models\Consultation;
 use App\Modules\Consultations\Policies\ConsultationPolicy;
 use App\Modules\Consultations\Services\ActiveConsultationsService;
+use App\Modules\Consultations\Services\AppointmentConsultationsService;
 use App\Modules\Consultations\Services\CareRelationshipService;
 use App\Modules\Consultations\Services\ConsultationIntakeService;
 use App\Modules\Consultations\Services\ConsultationsConfig;
@@ -27,6 +29,7 @@ final class ConsultationsServiceProvider extends ServiceProvider
         $this->app->bind(CareRelationships::class, CareRelationshipService::class);
         $this->app->bind(ConsultationIntake::class, ConsultationIntakeService::class);
         $this->app->bind(ActiveConsultations::class, ActiveConsultationsService::class);
+        $this->app->bind(AppointmentConsultations::class, AppointmentConsultationsService::class);
     }
 
     public function boot(): void

@@ -11,6 +11,7 @@ use App\Modules\Appointments\Exceptions\AppointmentBusy;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Consultations\Contracts\AppointmentConsultations;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\DatabaseClock;
@@ -34,6 +35,7 @@ final class AppointmentActions
         private readonly BookableSlots $slots,
         private readonly CancellationRefunds $refunds,
         private readonly DatabaseClock $clock,
+        private readonly AppointmentConsultations $consultations,
     ) {}
 
     /** @param  string|false|null  $expectedEligibility  the outcome the caller was shown (null: nothing to refund); false: no guard */
@@ -127,6 +129,10 @@ final class AppointmentActions
             }
             if (! in_array(AppointmentStatus::from($appointment->status), [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true)) {
                 throw new InvalidAppointmentTransition("An appointment that is {$appointment->status} cannot be completed. Only a checked-in or running one can.", 'not_completable', ['current_status' => [$appointment->status]]);
+            }
+            // 8-2: an online visit with a consultation is completed by ending it, so the doctor's payout wait cannot start without one.
+            if ($this->consultations->awaitsEnd($appointment->id)) {
+                throw new InvalidAppointmentTransition('An online visit is completed by ending its consultation.', 'end_consultation', ['current_status' => [$appointment->status]]);
             }
             if ($this->clock->now()->lt($appointment->starts_at)) {
                 throw new InvalidAppointmentTransition('An appointment cannot be completed before its start time.', 'too_early');

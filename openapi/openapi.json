@@ -13046,7 +13046,7 @@
         "/appointments/{id}/complete": {
             "post": {
                 "operationId": "appointments.complete",
-                "description": "Needs an `Idempotency-Key`. Only from CHECKED_IN or IN_PROGRESS; it sets COMPLETED once, tells the patient, and starts the doctor's payout\nhold from this moment. Send `expected_status` (the status you last saw) to act only if it is still that. `409 INVALID_STATE_TRANSITION`\nwith reason_code `not_completable` (CONFIRMED, CANCELLED, NO_SHOW, COMPLETED and the rest; `errors.current_status` is the status now) or\n`appointment_status_changed` (the expected status differs; nothing changed); `409 CONCURRENT_MODIFICATION`: retry with the same key.\n404 when the caller has no standing at the appointment, 403 when they can see it but may not complete it.",
+                "description": "Needs an `Idempotency-Key`. Only from CHECKED_IN or IN_PROGRESS; it sets COMPLETED once, tells the patient, and starts the doctor's payout\nhold from this moment. Send `expected_status` (the status you last saw) to act only if it is still that. `409 INVALID_STATE_TRANSITION`\nwith reason_code `end_consultation` (an online visit is completed by ending its consultation), `not_completable` (CONFIRMED, CANCELLED, NO_SHOW, COMPLETED and the rest; `errors.current_status` is the status now) or\n`appointment_status_changed` (the expected status differs; nothing changed); `409 CONCURRENT_MODIFICATION`: retry with the same key.\n404 when the caller has no standing at the appointment, 403 when they can see it but may not complete it.",
                 "summary": "Mark the visit completed (the treating doctor, or clinic staff of its location)",
                 "tags": [
                     "Appointments"
@@ -13156,7 +13156,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code not_completable: the appointment is not CHECKED_IN or IN_PROGRESS, including a repeat after it is COMPLETED; reason_code appointment_status_changed: expected_status differs; both carry errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_completable: the appointment is not CHECKED_IN or IN_PROGRESS, including a repeat after it is COMPLETED; reason_code appointment_status_changed: expected_status differs; reason_code end_consultation: an online visit is completed by ending its consultation; all carry errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -16745,8 +16745,8 @@
         "/consultations/{id}/start": {
             "post": {
                 "operationId": "consultationLifecycle.start",
-                "description": "Only the consultation's own doctor may start it (403 otherwise; 404 for anyone with no standing). The doctor must be checked in at this\nlocation (IN, not on break or unavailable). The entry must be CALLED, the queue today's, and the assignment active. Starting grants the\npatient's care relationship to the doctor, for the rest of the visit's local day plus the configured days. A guest gets no grant.\nErrors: 409 DOCTOR_NOT_AVAILABLE (reason_code checked_out, on_break, unavailable, not_checked_in, no_assignment, doctor_not_active or\nlocation_not_active), QUEUE_CLOSED (reason_code closed or not_today), INVALID_STATE_TRANSITION (errors.status), ACTIVE_CONSULTATION\n(another consultation of this doctor is running), CONCURRENT_MODIFICATION (retry with a NEW key). A doctor's own patient profile is\nrefused with 403.",
-                "summary": "Start a walk-in consultation",
+                "description": "An appointment's (online) consultation: from 15 minutes before the visit until 30 minutes after its planned end, appointment\n`CONFIRMED` or `CHECKED_IN`; the appointment becomes `IN_PROGRESS`. No check-in or presence is needed. 409 INVALID_STATE_TRANSITION\n(reason_code too_early, window_closed or invalid_transition), DOCTOR_NOT_AVAILABLE (doctor_not_active), ACTIVE_CONSULTATION.\nThe walk-in rules follow.\n\nOnly the consultation's own doctor may start it (403 otherwise; 404 for anyone with no standing). The doctor must be checked in at this\nlocation (IN, not on break or unavailable). The entry must be CALLED, the queue today's, and the assignment active. Starting grants the\npatient's care relationship to the doctor, for the rest of the visit's local day plus the configured days. A guest gets no grant.\nErrors: 409 DOCTOR_NOT_AVAILABLE (reason_code checked_out, on_break, unavailable, not_checked_in, no_assignment, doctor_not_active or\nlocation_not_active), QUEUE_CLOSED (reason_code closed or not_today), INVALID_STATE_TRANSITION (errors.status), ACTIVE_CONSULTATION\n(another consultation of this doctor is running), CONCURRENT_MODIFICATION (retry with a NEW key). A doctor's own patient profile is\nrefused with 403.",
+                "summary": "Start a consultation",
                 "tags": [
                     "ConsultationLifecycle"
                 ],
@@ -16843,7 +16843,7 @@
                         "$ref": "#/components/responses/AuthenticationException"
                     },
                     "409": {
-                        "description": "DOCTOR_NOT_AVAILABLE (reason_code: checked_out, on_break, unavailable, not_checked_in, no_assignment, doctor_not_active or location_not_active: the doctor is not stored IN at this location, or the doctor or location is not active), QUEUE_CLOSED (reason_code: closed or not_today), INVALID_STATE_TRANSITION (errors.status: the consultation or the entry is not in a state that allows the start), ACTIVE_CONSULTATION (the doctor already has a consultation in progress), or CONCURRENT_MODIFICATION (retry with a NEW key). A repeat of a start that already happened is a 200, not a 409. A doctor's own patient profile is refused with 403. ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "description": "DOCTOR_NOT_AVAILABLE (reason_code: checked_out, on_break, unavailable, not_checked_in, no_assignment, doctor_not_active or location_not_active: the doctor is not stored IN at this location, or the doctor or location is not active), QUEUE_CLOSED (reason_code: closed or not_today), INVALID_STATE_TRANSITION (errors.status: the consultation or the entry is not in a state that allows the start), ACTIVE_CONSULTATION (the doctor already has a consultation in progress), or CONCURRENT_MODIFICATION (retry with a NEW key). An online consultation instead gives INVALID_STATE_TRANSITION with reason_code too_early or window_closed outside the joining times. A repeat of a start that already happened is a 200, not a 409. A doctor's own patient profile is refused with 403. ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -16886,8 +16886,8 @@
         "/consultations/{id}/end": {
             "post": {
                 "operationId": "consultationLifecycle.end",
-                "description": "Only the consultation's own doctor may end it. Ending never depends on presence: the doctor may end while on break or unavailable. The\nduration is recorded in whole seconds and the care relationship is kept until its access window closes.\nErrors: 409 INVALID_STATE_TRANSITION (errors.status), CONCURRENT_MODIFICATION (retry with a NEW key).",
-                "summary": "End a walk-in consultation",
+                "description": "An appointment's consultation also completes the appointment, which starts the doctor's payout wait; not before the booked start\n(409 reason_code before_start). The walk-in rules follow.\n\nOnly the consultation's own doctor may end it. Ending never depends on presence: the doctor may end while on break or unavailable. The\nduration is recorded in whole seconds and the care relationship is kept until its access window closes.\nErrors: 409 INVALID_STATE_TRANSITION (errors.status), CONCURRENT_MODIFICATION (retry with a NEW key).",
+                "summary": "End a consultation",
                 "tags": [
                     "ConsultationLifecycle"
                 ],
@@ -16984,7 +16984,7 @@
                         "$ref": "#/components/responses/AuthenticationException"
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (the consultation is not IN_PROGRESS or INTERRUPTED; errors.status), or CONCURRENT_MODIFICATION (retry with a NEW key). Ending never refuses on presence. A repeat of an end that already happened is a 200, not a 409. ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "description": "INVALID_STATE_TRANSITION (the consultation is not IN_PROGRESS or INTERRUPTED; errors.status), or CONCURRENT_MODIFICATION (retry with a NEW key). Ending never refuses on presence. An online consultation cannot end before the booked start (reason_code before_start). A repeat of an end that already happened is a 200, not a 409. ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -17027,7 +17027,7 @@
         "/consultations/{id}/interrupt": {
             "post": {
                 "operationId": "consultationLifecycle.interrupt",
-                "summary": "Interrupt a running walk-in consultation (IN_PROGRESS to INTERRUPTED). Only the consultation's own doctor, with consultations.end.\nNever refused on presence. The entry stays IN_CONSULTATION, the care relationship is untouched, and the doctor is not BUSY while\ninterrupted. A repeat answers 200 with no write.\nErrors: 409 INVALID_STATE_TRANSITION (errors.status), CONCURRENT_MODIFICATION (retry with a NEW key)",
+                "summary": "Interrupt a running consultation (IN_PROGRESS to INTERRUPTED; an online appointment follows). Only the consultation's own doctor, with consultations.end.\nNever refused on presence. The entry stays IN_CONSULTATION, the care relationship is untouched, and the doctor is not BUSY while\ninterrupted. A repeat answers 200 with no write.\nErrors: 409 INVALID_STATE_TRANSITION (errors.status), CONCURRENT_MODIFICATION (retry with a NEW key)",
                 "tags": [
                     "ConsultationLifecycle"
                 ],
@@ -17167,7 +17167,7 @@
         "/consultations/{id}/resume": {
             "post": {
                 "operationId": "consultationLifecycle.resume",
-                "summary": "Resume an interrupted walk-in consultation (INTERRUPTED to IN_PROGRESS). Only the consultation's own doctor, with consultations.start.\nThe doctor must be stored IN at this location, and no other consultation of the doctor may be IN_PROGRESS. A repeat answers 200.\nErrors: 409 DOCTOR_NOT_AVAILABLE (reason_code: checked_out, on_break, unavailable, not_checked_in, no_assignment, doctor_not_active or\nlocation_not_active), QUEUE_CLOSED\n(reason_code: not_today), ACTIVE_CONSULTATION, INVALID_STATE_TRANSITION (errors.status), CONCURRENT_MODIFICATION (retry with a NEW key)",
+                "summary": "Resume an interrupted consultation (INTERRUPTED to IN_PROGRESS; an online one needs no presence, but joining must still be open). Only the consultation's own doctor, with consultations.start.\nThe doctor must be stored IN at this location, and no other consultation of the doctor may be IN_PROGRESS. A repeat answers 200.\nErrors: 409 DOCTOR_NOT_AVAILABLE (reason_code: checked_out, on_break, unavailable, not_checked_in, no_assignment, doctor_not_active or\nlocation_not_active), QUEUE_CLOSED\n(reason_code: not_today), ACTIVE_CONSULTATION, INVALID_STATE_TRANSITION (errors.status), CONCURRENT_MODIFICATION (retry with a NEW key)",
                 "tags": [
                     "ConsultationLifecycle"
                 ],

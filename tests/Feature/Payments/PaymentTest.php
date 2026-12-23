@@ -6,6 +6,9 @@ use App\Modules\Appointments\DTOs\PayableAppointment;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Clinics\Models\ClinicLocation;
+use App\Modules\Consultations\Contracts\ActiveConsultations;
+use App\Modules\Consultations\Contracts\AppointmentConsultations;
+use App\Modules\Consultations\DTOs\AppointmentVisit;
 use App\Modules\Patients\Models\Dependent;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
@@ -3402,7 +3405,7 @@ it('tells Finance about a refund that needs review, lists it first with a count,
         ->and($told()->pluck('notifiable_id')->all())->not->toContain(DB::table('payments')->value('payer_user_id'));
     app('auth')->forgetGuards();
     $this->getJson('/api/v1/admin/refunds?needs_review=1', $officer)->assertOk()->assertJsonPath('meta.needs_review_count', 1)
-        ->assertJsonPath('data.0.id', $case['refund'])->assertJsonPath('data.0.review_reason', 'RETURNED_TWICE')->assertJsonPath('data.0.available_actions', []);
+        ->assertJsonPath('data.0.id', $case['refund'])->assertJsonPath('data.0.review_reason', 'RETURNED_TWICE')->assertJsonPath('data.0.available_actions', ['HANDLED_OUTSIDE']);
     app('auth')->forgetGuards();
     $this->getJson('/api/v1/admin/refunds', $officer)->assertJsonCount(0, 'data')->assertJsonPath('meta.needs_review_count', 1);
 });
@@ -3414,7 +3417,7 @@ it('shows Finance an amount the provider named without a currency, and refuses t
     $finance = finance();
 
     app('auth')->forgetGuards();
-    $this->getJson('/api/v1/admin/refunds', $finance)->assertJsonPath('data.0.provider_reported.amount', 500)->assertJsonPath('data.0.available_actions', []);
+    $this->getJson('/api/v1/admin/refunds', $finance)->assertJsonPath('data.0.provider_reported.amount', 500)->assertJsonPath('data.0.available_actions', ['HANDLED_OUTSIDE']);
     ask($finance, $refund, 'CLOSE')->assertStatus(409)->assertJsonPath('reason_code', 'amount_reported');
     expect(DB::table('refund_actions')->count())->toBe(0);
 });
@@ -3591,3 +3594,176 @@ it('is offered for nothing else (D-10g)', function (string $state) {
     ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertStatus(409)->assertJsonPath('reason_code', 'not_applicable');
     expect(DB::table('refund_actions')->where('action', 'HANDLED_OUTSIDE')->count())->toBe(0);
 })->with(['refused return', 'zero entry without a named amount']);
+
+/*
+ * Increment 8-2: the consultation of an online appointment. It is made on confirmation through the real payment path (booking online is
+ * still off, so the booking is turned ONLINE before it is paid), and ending it is what starts the doctor's payout wait.
+ */
+
+/** @return array{appointment: string, payment: string, consultation: string} a paid ONLINE booking for 2027-03-08 09:00 Manila */
+function online_paid(object $test, int $slot = 0): array
+{
+    $booking = pay_booking($test->headers, $test->slots[$slot]);
+    $payment = pay($test->headers, $booking['appointment'])->assertCreated()->json('data.id');
+    made_online($booking['appointment']);
+    gateway_says($payment, PaymentStatus::Paid, 'evt_'.$payment)->assertOk();
+
+    return ['appointment' => $booking['appointment'], 'payment' => $payment,
+        'consultation' => (string) DB::table('consultations')->where('appointment_id', $booking['appointment'])->value('id')];
+}
+
+function manila(string $time): CarbonImmutable
+{
+    return CarbonImmutable::parse("2027-03-08 {$time}", 'Asia/Manila');
+}
+
+function visit_act(array $headers, string $consultationId, string $action, ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/consultations/{$consultationId}/{$action}", [], [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+/** @return array{0: string, 1: string} the appointment's and the consultation's status */
+function visit_statuses(array $case): array
+{
+    return [(string) DB::table('appointments')->where('id', $case['appointment'])->value('status'), (string) DB::table('consultations')->where('id', $case['consultation'])->value('status')];
+}
+
+function completions(string $appointmentId): int
+{
+    return DB::table('appointment_status_history')->where('appointment_id', $appointmentId)->where('to_status', 'COMPLETED')->count();
+}
+
+it('opens one consultation and room record when an online booking is confirmed, and none for a clinic visit (8-2)', function () {
+    confirmed_paid($this);
+    expect(DB::table('consultations')->count())->toBe(0);
+
+    $case = online_paid($this, 1);
+    gateway_says($case['payment'], PaymentStatus::Paid, 'evt_again')->assertOk();
+
+    $room = DB::table('video_rooms')->sole();
+    expect(DB::table('consultations')->sole())->id->toBe($case['consultation'])->status->toBe('SCHEDULED')->consultation_type->toBe('ONLINE')
+        ->clinic_location_id->toBeNull()->video_room_id->toBe($room->id)
+        ->and($room)->consultation_id->toBe($case['consultation'])->status->toBe('CREATED')
+        ->and(CarbonImmutable::parse($room->opens_at)->equalTo(manila('09:25')->subMinutes(15)))->toBeTrue()
+        ->and(DB::table('care_relationships')->count())->toBe(0);
+    pay_read($this->headers, "consultations/{$case['consultation']}")->assertOk()->assertJsonPath('data.status', 'SCHEDULED')->assertJsonPath('data.appointment_id', $case['appointment']);
+});
+
+it('runs an online visit, completing the appointment once, and only then starts the payout wait (8-2)', function () {
+    set_platform_rate(1000);
+    $case = online_paid($this);
+    $doctorId = $this->doctor->id;
+    $this->travelTo(manila('08:50'));
+    $doctor = doctor_session($this);
+    $startKey = (string) Str::uuid7();
+
+    visit_act($doctor, $case['consultation'], 'start', $startKey)->assertOk()->assertJsonPath('data.status', 'IN_PROGRESS');
+    visit_act($doctor, $case['consultation'], 'start', $startKey)->assertOk();
+    visit_act($doctor, $case['consultation'], 'start')->assertOk();
+    expect(visit_statuses($case))->toBe(['IN_PROGRESS', 'IN_PROGRESS']);
+    visit_act($doctor, $case['consultation'], 'end')->assertStatus(409)->assertJsonPath('reason_code', 'before_start');
+    visit_act($doctor, $case['consultation'], 'interrupt')->assertOk();
+    visit_act($doctor, $case['consultation'], 'interrupt')->assertOk();
+    expect(visit_statuses($case))->toBe(['INTERRUPTED', 'INTERRUPTED']);
+    visit_act($doctor, $case['consultation'], 'resume')->assertOk();
+    visit_act($doctor, $case['consultation'], 'resume')->assertOk();
+    expect(visit_statuses($case))->toBe(['IN_PROGRESS', 'IN_PROGRESS'])->and(completions($case['appointment']))->toBe(0);
+
+    // Neither the appointment's own complete nor its action list can finish it without ending the consultation.
+    $this->travelTo(manila('09:30'));
+    $doctor = doctor_session($this);
+    appt_act($doctor, $case['appointment'], 'complete')->assertStatus(409)->assertJsonPath('reason_code', 'end_consultation');
+    expect(pay_read($doctor, "appointments/{$case['appointment']}")->json('data.allowed_actions'))->not->toContain('complete')
+        ->and(completions($case['appointment']))->toBe(0);
+    [, $early] = admin_session(Role::FinanceOfficer);
+    expect(withdrawable($early, $doctorId))->toBe(0);
+
+    visit_act($doctor, $case['consultation'], 'end')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+    $completedAt = CarbonImmutable::now();
+    $this->travelTo($completedAt->addMinutes(5));
+    visit_act(doctor_session($this), $case['consultation'], 'end')->assertOk();
+    expect(visit_statuses($case))->toBe(['COMPLETED', 'COMPLETED'])->and(completions($case['appointment']))->toBe(1)
+        ->and(DB::table('video_rooms')->value('status'))->toBe('ENDED')
+        ->and(DB::table('notifications')->where('type', 'appointments.completed')->count())->toBeLessThanOrEqual(1);
+    foreach (['start', 'interrupt', 'resume'] as $action) {
+        visit_act(doctor_session($this), $case['consultation'], $action)->assertStatus(409);
+    }
+
+    $this->travelTo($completedAt->addDays(3)->subSeconds(90));
+    [$maker] = finance_pair();
+    $this->travelTo($completedAt->addDays(3)->subSecond());
+    expect(withdrawable($maker, $doctorId))->toBe(0);
+    $this->travelTo($completedAt->addDays(3));
+    expect(withdrawable($maker, $doctorId))->toBe(58500);
+});
+
+it('starts and resumes only while joining is open, and only for the doctor of the visit (8-2)', function () {
+    $case = online_paid($this);
+
+    $this->travelTo(manila('08:44'));
+    $doctor = doctor_session($this);
+    visit_act($doctor, $case['consultation'], 'start')->assertStatus(409)->assertJsonPath('reason_code', 'too_early');
+    visit_act(session_for($this->patient), $case['consultation'], 'start')->assertForbidden();
+    [, $other] = verified_doctor('7654321', 'ACTIVE');
+    visit_act($other, $case['consultation'], 'start')->assertNotFound();
+    $this->travelTo(manila('09:51'));
+    visit_act(doctor_session($this), $case['consultation'], 'start')->assertStatus(409)->assertJsonPath('reason_code', 'window_closed');
+    $this->travelTo(manila('09:49'));
+    $doctor = doctor_session($this);
+    visit_act($doctor, $case['consultation'], 'start')->assertOk();
+    visit_act($doctor, $case['consultation'], 'interrupt')->assertOk();
+    $this->travelTo(manila('09:51'));
+    visit_act($doctor, $case['consultation'], 'resume')->assertStatus(409)->assertJsonPath('reason_code', 'window_closed');
+    // Ending is never too late.
+    visit_act($doctor, $case['consultation'], 'end')->assertOk();
+});
+
+it('cancels the consultation and ends its room with the booking, and nothing starts afterwards (8-2)', function (string $how) {
+    $case = online_paid($this);
+    $this->travelTo(manila($how === 'no-show' ? '09:20' : '08:50'));
+    $doctor = doctor_session($this);
+    if ($how === 'no-show') {
+        appt_act($doctor, $case['appointment'], 'no-show')->assertOk();
+    } elseif ($how === 'patient cancel') {
+        cancel_it(session_for($this->patient), $case['appointment'])->assertOk();
+    } else {
+        if ($how === 'doctor cancel of an interrupted visit') {
+            visit_act($doctor, $case['consultation'], 'start')->assertOk();
+            cancel_it($doctor, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertStatus(409); // running
+            visit_act($doctor, $case['consultation'], 'interrupt')->assertOk();
+        }
+        cancel_it($doctor, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk();
+    }
+
+    expect(visit_statuses($case)[1])->toBe('CANCELLED')->and(DB::table('video_rooms')->value('status'))->toBe('ENDED')
+        ->and(completions($case['appointment']))->toBe(0);
+    foreach (['start', 'resume', 'end'] as $action) {
+        visit_act(doctor_session($this), $case['consultation'], $action)->assertStatus(409);
+    }
+})->with(['patient cancel', 'doctor cancel', 'doctor cancel of an interrupted visit', 'no-show']);
+
+it('opens the consultation when a late payment brings an expired online booking back (8-2)', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $payment = pay($this->headers, $booking['appointment'])->assertCreated()->json('data.id');
+    made_online($booking['appointment']);
+    lose_hold();
+    expect(DB::table('appointments')->value('status'))->toBe('EXPIRED')->and(DB::table('consultations')->count())->toBe(0);
+
+    gateway_says($payment, PaymentStatus::Paid)->assertOk();
+
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('consultations')->value('status'))->toBe('SCHEDULED');
+});
+
+it('moves the room with the booking and does not hold up a clinic check-out or the walk-in estimates (8-2)', function () {
+    $case = online_paid($this);
+    $consultation = app(AppointmentConsultations::class);
+    $consultation->moved(new AppointmentVisit($case['appointment'], $this->doctor->id, (string) DB::table('appointments')->value('patient_profile_id'), 'ONLINE', manila('10:00'), manila('10:20')));
+    expect(CarbonImmutable::parse(DB::table('video_rooms')->value('closes_at'))->equalTo(manila('10:50')))->toBeTrue();
+
+    $this->travelTo(manila('08:50'));
+    visit_act(doctor_session($this), $case['consultation'], 'start')->assertOk();
+    expect(app(ActiveConsultations::class)->inProgressFor($this->doctor->id))->toBe($case['consultation'])
+        ->and(app(ActiveConsultations::class)->unfinishedFor($this->doctor->id))->toBeNull();
+});

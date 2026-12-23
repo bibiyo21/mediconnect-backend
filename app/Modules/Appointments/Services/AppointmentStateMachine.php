@@ -8,6 +8,8 @@ use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Models\RescheduleProposal;
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Consultations\Contracts\AppointmentConsultations;
+use App\Modules\Consultations\DTOs\AppointmentVisit;
 use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\DTOs\BookableSlot;
@@ -21,7 +23,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class AppointmentStateMachine
 {
-    public function __construct(private readonly RecordsAudit $audit, private readonly CoverageChecks $coverage) {}
+    public function __construct(private readonly RecordsAudit $audit, private readonly CoverageChecks $coverage, private readonly AppointmentConsultations $consultations) {}
 
     /** @return list<S> */
     public static function targets(S $from): array
@@ -53,6 +55,9 @@ final class AppointmentStateMachine
     {
         $this->history($appointment->id, null, $appointment->status, $actor, $actorType, null, CarbonImmutable::now());
         $this->audit->record('appointments.booked', 'appointment', $appointment->id, ['status' => $appointment->status]);
+        if ($appointment->status === S::Confirmed->value) {
+            $this->consultations->confirmed($this->visit($appointment));
+        }
     }
 
     /**
@@ -83,6 +88,12 @@ final class AppointmentStateMachine
             $changes['refund_eligibility'] = $columns['refund_eligibility'];
         }
         $this->audit->record('appointments.status_changed', 'appointment', $appointment->id, $changes, system: $actorType === 'SYSTEM');
+        // 8-2: an online visit's consultation follows its booking.
+        if ($to === S::Confirmed) {
+            $this->consultations->confirmed($this->visit($appointment));
+        } elseif (in_array($to, [S::Cancelled, S::Expired, S::NoShow], true)) {
+            $this->consultations->closed($appointment->id);
+        }
     }
 
     /** A reschedule keeps the status: the new time, the closed rescheduling task, and a history row with both starts (§8.5). */
@@ -103,6 +114,7 @@ final class AppointmentStateMachine
         $this->history($appointment->id, $appointment->status, $appointment->status, $actor, 'PATIENT', 'RESCHEDULED', $now, $from, $slot->startsAt);
         $this->audit->record('appointments.rescheduled', 'appointment', $appointment->id,
             ['from_starts_at' => $from->utc()->toIso8601ZuluString(), 'to_starts_at' => $slot->startsAt->utc()->toIso8601ZuluString()]);
+        $this->consultations->moved($this->visit($appointment));
     }
 
     /**
@@ -147,8 +159,15 @@ final class AppointmentStateMachine
         $now = CarbonImmutable::now();
         $appointment->forceFill(['status' => S::Confirmed->value, 'doctor_availability_slot_id' => $slotId, 'version' => $appointment->version + 1, 'updated_at' => $now])->save();
         $this->history($appointment->id, S::Expired->value, S::Confirmed->value, null, 'SYSTEM', 'LATE_PAYMENT', $now);
+        $this->consultations->confirmed($this->visit($appointment));
         $this->audit->record('appointments.status_changed', 'appointment', $appointment->id,
             ['from' => S::Expired->value, 'to' => S::Confirmed->value, 'reason' => 'LATE_PAYMENT'], system: true);
+    }
+
+    private function visit(Appointment $appointment): AppointmentVisit
+    {
+        return new AppointmentVisit($appointment->id, $appointment->doctor_profile_id, $appointment->patient_profile_id,
+            (string) $appointment->getAttribute('consultation_type'), $appointment->starts_at, $appointment->ends_at);
     }
 
     private function history(string $appointmentId, ?string $from, string $to, ?User $actor, string $actorType, ?string $reason, CarbonImmutable $at,
