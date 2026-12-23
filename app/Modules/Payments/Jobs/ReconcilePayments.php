@@ -57,6 +57,12 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             ->each(function ($id) {
                 ProcessRefund::dispatch((string) $id);
             });
+        // D-10f: a return recorded as made another way is checked for a month, in case the provider sends its own after all.
+        Refund::query()->where('returned_manually_at', '>', now()->subDays(30))->whereNull('needs_review_at')
+            ->where('updated_at', '<=', now()->subHour())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
+            ->each(function ($id) {
+                ProcessRefund::dispatch((string) $id);
+            });
         // Still APPROVED but flagged: held back at send because the doctor's share may sit in a payout (the only flag an APPROVED refund gets).
         // send() re-checks under the doctor's lock and sends it once that payout is cancelled. Its own batch, so these never crowd out the rest.
         Refund::query()->sendable()->where('status', 'APPROVED')->whereNotNull('needs_review_at')

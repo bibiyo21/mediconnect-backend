@@ -34,7 +34,7 @@ final class PaymentResource extends JsonResource
             /** @var 'PENDING_PAYMENT'|'PENDING_CONFIRMATION'|'CONFIRMED'|'CHECKED_IN'|'IN_PROGRESS'|'COMPLETED'|'CANCELLED'|'EXPIRED'|'NO_SHOW'|'INTERRUPTED' */
             'appointment_status' => $this->resource['appointment_status'],
             /** True while money of a different amount than this payment is with Finance: no new payment can be started. False once it was returned. */
-            'under_review' => $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH && $refund?->status !== 'SUCCEEDED',
+            'under_review' => $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH && ! in_array($refund?->status, ['SUCCEEDED', 'CLOSED'], true),
             /** True when a new payment of this appointment can be started now: it waits for payment, its time is held, no payment is open and none is being checked. */
             'can_start_payment' => (bool) $this->resource['can_start_payment'],
             /** True while the payment is open but you asked to cancel it: no link is given. `POST /payments` with the same method goes on with it. */

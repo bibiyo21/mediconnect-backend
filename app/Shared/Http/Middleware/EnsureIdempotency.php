@@ -10,6 +10,7 @@ use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -188,6 +189,9 @@ final class EnsureIdempotency
         foreach ($data as $k => $v) {
             if (is_array($v)) {
                 $data[$k] = $this->canonical($v);
+            } elseif ($v instanceof UploadedFile) {
+                // A file encodes as {}: without its content, another file under the same key would look like the same request.
+                $data[$k] = hash_file('sha256', (string) $v->getRealPath());
             }
         }
 

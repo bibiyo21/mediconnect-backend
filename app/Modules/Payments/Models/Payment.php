@@ -43,9 +43,9 @@ class Payment extends Model
         return self::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->heldForFinance()->exists();
     }
 
-    /** SQL: this payment's money is of a wrong amount and has not gone back yet (D-10d). */
+    /** SQL: this payment's money is of a wrong amount and has not gone back yet (D-10d), nor has Finance closed an entry without an amount (D-10e). */
     public const HELD_FOR_FINANCE_SQL = "(payments.failure_code IS NOT DISTINCT FROM 'AMOUNT_MISMATCH'
-        AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = payments.id AND r.status = 'SUCCEEDED'))";
+        AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = payments.id AND r.status IN ('SUCCEEDED', 'CLOSED')))";
 
     /** @param Builder<Payment> $query */
     public function scopeHeldForFinance(Builder $query): void

@@ -33,16 +33,20 @@ use App\Modules\Payments\Services\SystemRefunds;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Services\SlotHolds;
 use App\Modules\Users\Models\User;
+use App\Shared\Contracts\MalwareScanner;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\FakeMalwareScanner;
 
 /*
  * Increment 6.2: paying a PENDING_PAYMENT appointment through the fake gateway. The server sets the amount; only the gateway's own
@@ -2980,3 +2984,270 @@ it('gives no payment link while the cancel stands, until the payer asks for the 
     expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('refunds')->count())->toBe(0);
     pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.cancel_requested', false);
 })->with(['no answer', 'our lock timed out', 'the provider does not know it']);
+
+/* D-10e and D-10f (owner, 2026-12-23): the two-person actions on money set aside for Finance. */
+
+/** Proof files go to a faked private disk and a scanner that knows only EICAR. */
+function proof_store(): void
+{
+    Storage::fake((string) config('mediconnect.credentials.disk'));
+    app()->instance(MalwareScanner::class, new FakeMalwareScanner);
+}
+
+/** @return array<string, string> a signed-in Finance officer */
+function finance(): array
+{
+    return admin_session(Role::FinanceOfficer)[1];
+}
+
+function ask(array $headers, string $refundId, string $action, array $extra = [], ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->post("/api/v1/admin/refunds/{$refundId}/actions", ['action' => $action, 'reason' => 'Checked with the provider', ...$extra],
+        [...$headers, 'Accept' => 'application/json', 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+function answer_to(array $headers, string $refundId, ?string $actionId = null, string $decision = 'approve', ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+    $actionId ??= (string) DB::table('refund_actions')->where('refund_id', $refundId)->latest('id')->value('id');
+
+    return test()->postJson("/api/v1/admin/refunds/{$refundId}/actions/{$actionId}/{$decision}", ['reason' => 'Second person agrees'],
+        [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+/** @return array<string, mixed> */
+function manual_proof(string $content = '%PDF-1.4 synthetic transfer slip'): array
+{
+    return ['method' => 'BANK_TRANSFER', 'reference' => 'SYN-TRF-001', 'returned_on' => '2027-03-03', 'proof' => UploadedFile::fake()->createWithContent('slip.pdf', $content)];
+}
+
+/** @return array{appointment: string, payment: string, refund: string} a paid answer without a usable amount */
+function zero_entry(array $headers, string $slotId): array
+{
+    $case = open_payment($headers, $slotId);
+    gateway_took($case['payment'], 0)->assertOk();
+
+    return [...$case, 'refund' => (string) DB::table('refunds')->value('id')];
+}
+
+/** @return array{appointment: string, payment: string, refund: string} a wrong amount whose return the provider refused */
+function refused_return(array $headers, string $slotId, array $finance): array
+{
+    $case = open_payment($headers, $slotId);
+    gateway_took($case['payment'], 100)->assertOk();
+    $refund = (string) DB::table('refunds')->value('id');
+    fake_gateway()->settleRefund(provider_id($case['payment']), $refund, 'FAILED');
+    decide($finance, $refund)->assertOk();
+    expect(refund_row($refund)->status)->toBe('FAILED');
+
+    return [...$case, 'refund' => $refund];
+}
+
+function ledger_total(): int
+{
+    return (int) DB::table('financial_ledger')->sum(DB::raw("CASE WHEN direction = 'D' THEN amount ELSE -amount END"));
+}
+
+function refund_postings(): int
+{
+    return DB::table('payment_transactions')->where('transaction_type', 'REFUND')->count();
+}
+
+it('closes an entry without an amount only with two people, and the patient can pay again', function () {
+    $case = zero_entry($this->headers, $this->slots[0]);
+    [$first, $second] = [finance(), finance()];
+    $this->getJson('/api/v1/admin/refunds', $first)->assertJsonPath('data.0.available_actions', ['CLOSE']);
+    $key = (string) Str::uuid7();
+
+    ask($first, $case['refund'], 'RESEND')->assertStatus(409)->assertJsonPath('reason_code', 'not_applicable');
+    ask($first, $case['refund'], 'CLOSE', key: $key)->assertOk()->assertJsonPath('data.actions.0.status', 'PENDING')
+        ->assertJsonPath('data.actions.0.can_approve', false)->assertJsonPath('data.available_actions', []);
+    ask($first, $case['refund'], 'CLOSE', key: $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+    ask($second, $case['refund'], 'CLOSE')->assertStatus(409)->assertJsonPath('reason_code', 'action_pending');
+    answer_to($first, $case['refund'])->assertForbidden();
+    pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
+
+    $approval = (string) Str::uuid7();
+    answer_to($second, $case['refund'], key: $approval)->assertOk()->assertJsonPath('data.status', 'CLOSED')->assertJsonPath('data.actions.0.status', 'APPROVED');
+    answer_to($second, $case['refund'], key: $approval)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+    answer_to($second, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'already_decided');
+
+    pay_read($this->headers, "payments/{$case['payment']}")->assertJsonPath('data.under_review', false)->assertJsonPath('data.refund.status', 'CLOSED');
+    pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertCreated();
+    expect(DB::table('payment_transactions')->count())->toBe(0)
+        ->and(DB::table('notifications')->where('type', 'payments.check_completed')->value('data'))->toContain('We finished checking your payment. Open the app for your booking.')
+        ->and(DB::table('audit_logs')->where('action', 'like', 'refunds.action%')->count())->toBe(2);
+});
+
+it('never closes an entry once an amount was received', function () {
+    $case = zero_entry($this->headers, $this->slots[0]);
+    [$first, $second] = [finance(), finance()];
+    ask($first, $case['refund'], 'CLOSE')->assertOk();
+    // The provider now says what it took.
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, 500);
+
+    answer_to($second, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'amount_received');
+
+    expect(refund_row($case['refund']))->status->toBe('REQUESTED')->amount->toBe(500)
+        ->and(DB::table('refund_actions')->value('status'))->toBe('REJECTED')
+        ->and(app(PaymentLedger::class)->heldInSuspense($case['payment'], 'PHP'))->toBe(500);
+    ask($first, $case['refund'], 'CLOSE')->assertStatus(409)->assertJsonPath('reason_code', 'amount_received');
+    decide($first, $case['refund'])->assertOk();
+    expect(refund_row($case['refund'])->status)->toBe('SUCCEEDED')->and(ledger_total())->toBe(0);
+});
+
+it('reopens a closed entry when money is reported after all', function () {
+    $case = zero_entry($this->headers, $this->slots[0]);
+    ask(finance(), $case['refund'], 'CLOSE')->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk();
+
+    gateway_took($case['payment'], 65000, eventId: 'evt_late')->assertOk();
+    gateway_took($case['payment'], 65000, eventId: 'evt_late_2')->assertOk();
+
+    expect(refund_row($case['refund']))->status->toBe('REQUESTED')->amount->toBe(65000)->approved_by->toBeNull()
+        ->and(DB::table('payment_transactions')->count())->toBe(1)
+        ->and(Payment::underReview($case['appointment']))->toBeTrue();
+});
+
+it('sends a refused return again with two people, and follows the new attempt', function () {
+    $finance = finance();
+    $case = refused_return($this->headers, $this->slots[0], $finance);
+    $second = finance();
+    // Refused twice: the first resend fails too.
+    fake_gateway()->settleRefund(provider_id($case['payment']), $case['refund'].'-2', 'FAILED');
+
+    ask($finance, $case['refund'], 'RESEND')->assertOk();
+    answer_to($finance, $case['refund'])->assertForbidden();
+    answer_to($second, $case['refund'])->assertOk();
+    expect(refund_row($case['refund']))->status->toBe('FAILED')->send_attempt->toBe(2)->and(refund_postings())->toBe(0);
+    pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertStatus(409);
+
+    ask($second, $case['refund'], 'RESEND')->assertOk();
+    answer_to($finance, $case['refund'])->assertOk();
+    app(SystemRefunds::class)->send($case['refund']);
+    app(ReconcilePayments::class)->handle();
+
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->send_attempt->toBe(3)->amount->toBe(100)
+        ->and(refund_postings())->toBe(1)->and(ledger_total())->toBe(0)
+        ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([100, 100, 100]); // two refused submissions, one sent
+    pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertCreated();
+});
+
+it('follows the provider instead of returning twice when an old refusal turns into a success', function (string $when, string $action) {
+    proof_store();
+    $first = finance();
+    $case = refused_return($this->headers, $this->slots[0], $first);
+    $succeeds = fn () => fake_gateway()->settleRefund(provider_id($case['payment']), $case['refund'], 'SUCCEEDED');
+    $extra = $action === 'MANUAL_RETURN' ? manual_proof() : [];
+    if ($when === 'before the request') {
+        $succeeds();
+        ask($first, $case['refund'], $action, $extra)->assertStatus(409)->assertJsonPath('reason_code', 'provider_has_refund');
+    } else {
+        ask($first, $case['refund'], $action, $extra)->assertOk();
+        $succeeds();
+        answer_to(finance(), $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'provider_has_refund');
+        expect(DB::table('refund_actions')->value('status'))->toBe('REJECTED');
+    }
+
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->returned_manually_at->toBeNull()
+        ->and(refund_postings())->toBe(1)->and(ledger_total())->toBe(0)
+        ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([100]);
+})->with(['before the request', 'between request and approval'])->with(['RESEND', 'MANUAL_RETURN']);
+
+it('records a return made another way with proof and two people, once, and flags a later return by the provider', function () {
+    proof_store();
+    [$first, $second] = [finance(), finance()];
+    $case = refused_return($this->headers, $this->slots[0], $first);
+    $key = (string) Str::uuid7();
+
+    ask($first, $case['refund'], 'MANUAL_RETURN')->assertStatus(422)->assertJsonValidationErrors(['method', 'reference', 'returned_on', 'proof']);
+    ask($first, $case['refund'], 'MANUAL_RETURN', [...manual_proof(), 'returned_on' => '2027-03-04'])->assertStatus(422)->assertJsonValidationErrors(['returned_on']);
+    ask($first, $case['refund'], 'RESEND', manual_proof())->assertStatus(422);
+    ask($first, $case['refund'], 'MANUAL_RETURN', manual_proof(), $key)->assertOk()->assertJsonPath('data.actions.0.proof_scan_status', 'CLEAN')->assertJsonPath('data.actions.0.reference', 'SYN-TRF-001');
+    ask($first, $case['refund'], 'MANUAL_RETURN', manual_proof('%PDF-1.4 another slip'), $key)->assertStatus(422)->assertJsonPath('code', 'IDEMPOTENCY_KEY_REUSED');
+    $action = (string) DB::table('refund_actions')->value('id');
+    $path = (string) DB::table('refund_actions')->value('proof_path');
+    expect(Storage::disk((string) config('mediconnect.credentials.disk'))->get($path))->not->toContain('synthetic transfer slip');
+    pay_read($this->headers, "admin/refunds/{$case['refund']}/actions/{$action}/proof")->assertForbidden();
+    pay_read($second, "admin/refunds/{$case['refund']}/actions/{$action}/proof")->assertOk()->assertHeader('Content-Type', 'application/pdf');
+    answer_to($first, $case['refund'])->assertForbidden();
+
+    answer_to($second, $case['refund'])->assertOk()->assertJsonPath('data.status', 'SUCCEEDED');
+    expect(refund_row($case['refund'])->returned_manually_at)->not->toBeNull()->and(refund_postings())->toBe(1)->and(ledger_total())->toBe(0)
+        ->and(ledger_lines())->toContain('REFUND MANUAL_RETURN_CLEARING C 100')
+        ->and(DB::table('notifications')->where('type', 'payments.refunded')->count())->toBeGreaterThan(0)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.proof_read')->count())->toBe(1);
+    pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertCreated();
+
+    // The provider sends its own after all: the books keep one return and a person is told.
+    fake_gateway()->settleRefund(provider_id($case['payment']), $case['refund'], 'SUCCEEDED');
+    app(SystemRefunds::class)->send($case['refund']);
+    app(SystemRefunds::class)->send($case['refund']);
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->needs_review_at->not->toBeNull()
+        ->and(refund_postings())->toBe(1)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->get()->filter(fn ($r) => str_contains((string) json_encode($r), 'RETURNED_TWICE'))->count())->toBe(1);
+});
+
+it('returns a second charge by hand: the payment is REFUNDED, the first one stays, and the report counts it once', function () {
+    proof_store();
+    $case = open_payment($this->headers, $this->slots[0]);
+    gateway_says($case['payment'], PaymentStatus::Failed)->assertOk();
+    $second = pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertCreated()->json('data.id');
+    fake_gateway()->settle(provider_id($second), PaymentStatus::Paid);
+    gateway_says($case['payment'], PaymentStatus::Paid, 'evt_2')->assertOk();
+    $refund = (string) DB::table('refunds')->value('id');
+    [$first, $other] = [finance(), finance()];
+    fake_gateway()->settleRefunds(provider_id($second), 'FAILED');
+    decide($first, $refund)->assertOk();
+
+    ask($first, $refund, 'MANUAL_RETURN', manual_proof())->assertOk();
+    answer_to($other, $refund)->assertOk();
+
+    expect(DB::table('payments')->where('id', $second)->first(['status', 'refunded_amount']))->toEqual((object) ['status' => 'REFUNDED', 'refunded_amount' => 65000])
+        ->and(DB::table('payments')->where('id', $case['payment'])->value('status'))->toBe('PAID')
+        ->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(ledger_total())->toBe(0);
+    app('auth')->forgetGuards();
+    $report = $this->getJson('/api/v1/admin/reports?from=2027-03-03&to=2027-03-03', $first)->assertOk()->json('data.money.refunds');
+    expect($report)->toHaveCount(1)->and($report[0])->status->toBe('SUCCEEDED')->count->toBe(1)->amount->toBe(65000);
+});
+
+it('keeps an infected or unscanned proof from being approved or read, and lets a request be taken back', function () {
+    proof_store();
+    [$first, $second] = [finance(), finance()];
+    $case = refused_return($this->headers, $this->slots[0], $first);
+    ask($first, $case['refund'], 'MANUAL_RETURN', manual_proof('%PDF-1.4 '.FakeMalwareScanner::EICAR))->assertOk()->assertJsonPath('data.actions.0.proof_scan_status', 'QUARANTINED');
+    $action = (string) DB::table('refund_actions')->value('id');
+
+    answer_to($second, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'proof_not_available');
+    pay_read($second, "admin/refunds/{$case['refund']}/actions/{$action}/proof")->assertStatus(409);
+    answer_to($first, $case['refund'], decision: 'reject')->assertOk()->assertJsonPath('data.status', 'FAILED')->assertJsonPath('data.available_actions', ['RESEND', 'MANUAL_RETURN']);
+    answer_to($second, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'already_decided');
+});
+
+it('lets nobody but Finance, and nobody with a part in the booking, ask or approve', function () {
+    $finance = finance();
+    $case = refused_return($this->headers, $this->slots[0], $finance);
+
+    ask($this->headers, $case['refund'], 'RESEND')->assertForbidden();
+    ask($this->doctorHeaders, $case['refund'], 'RESEND')->assertForbidden();
+    ask($this->managerHeaders, $case['refund'], 'RESEND')->assertForbidden();
+    ask(admin_session(Role::SupportAgent)[1], $case['refund'], 'RESEND')->assertForbidden();
+    ask([], $case['refund'], 'RESEND')->assertUnauthorized();
+    // A Finance officer whose own money it is, is part of it.
+    [$payer, $asPayer] = admin_session(Role::FinanceOfficer);
+    DB::table('payments')->update(['payer_user_id' => $payer->id]);
+    ask($asPayer, $case['refund'], 'RESEND')->assertForbidden();
+    ask($finance, (string) Str::uuid7(), 'RESEND')->assertNotFound();
+
+    expect(DB::table('refund_actions')->count())->toBe(0);
+});
+
+it('keeps two different people on an approval in PostgreSQL too', function () {
+    $case = zero_entry($this->headers, $this->slots[0]);
+    ask(finance(), $case['refund'], 'CLOSE')->assertOk();
+
+    expect(fn () => DB::transaction(fn () => DB::table('refund_actions')->update(['status' => 'APPROVED', 'decided_by' => DB::raw('requested_by'), 'decided_at' => now()])))
+        ->toThrow(QueryException::class);
+});

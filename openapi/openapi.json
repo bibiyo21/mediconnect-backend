@@ -8565,7 +8565,8 @@
                                 "PROCESSING",
                                 "SUCCEEDED",
                                 "FAILED",
-                                "REJECTED"
+                                "REJECTED",
+                                "CLOSED"
                             ]
                         }
                     },
@@ -8995,6 +8996,543 @@
                     },
                     "400": {
                         "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/refunds/{refundId}/actions": {
+            "post": {
+                "operationId": "adminRefunds.requestAction",
+                "description": "`CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider\nrefused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`\nand `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:\n`not_applicable`, `action_pending`, `amount_received`, `provider_has_refund` or `payment_not_refundable`.",
+                "summary": "Ask for a two-person action",
+                "tags": [
+                    "AdminRefunds"
+                ],
+                "parameters": [
+                    {
+                        "name": "refundId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/RequestRefundActionRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/RefundResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/refunds/{refundId}/actions/{actionId}/approve": {
+            "post": {
+                "operationId": "adminRefunds.approveAction",
+                "description": "Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a\n`reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,\n`amount_received`, `provider_has_refund` or `payment_not_refundable`.",
+                "summary": "Approve a two-person action",
+                "tags": [
+                    "AdminRefunds"
+                ],
+                "parameters": [
+                    {
+                        "name": "refundId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "actionId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DecideRefundRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/RefundResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/refunds/{refundId}/actions/{actionId}/reject": {
+            "post": {
+                "operationId": "adminRefunds.rejectAction",
+                "summary": "Turn down a two-person action, or take back your own",
+                "tags": [
+                    "AdminRefunds"
+                ],
+                "parameters": [
+                    {
+                        "name": "refundId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "actionId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DecideRefundRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/RefundResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/refunds/{refundId}/actions/{actionId}/proof": {
+            "get": {
+                "operationId": "adminRefunds.proof",
+                "description": "Only after it passed the malware scan. Audited.",
+                "summary": "Download the proof of a manual return",
+                "tags": [
+                    "AdminRefunds"
+                ],
+                "parameters": [
+                    {
+                        "name": "refundId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "actionId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Content-Disposition": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "X-Content-Type-Options": {
+                                "schema": {
+                                    "type": "string",
+                                    "const": "nosniff"
+                                }
+                            },
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string",
+                                    "const": "no-store, private"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -41141,7 +41679,8 @@
                                                 "PROCESSING",
                                                 "SUCCEEDED",
                                                 "FAILED",
-                                                "REJECTED"
+                                                "REJECTED",
+                                                "CLOSED"
                                             ]
                                         },
                                         "currency": {
@@ -42952,7 +43491,8 @@
                             "PROCESSING",
                             "SUCCEEDED",
                             "FAILED",
-                            "REJECTED"
+                            "REJECTED",
+                            "CLOSED"
                         ]
                     },
                     "requested_by": {
@@ -43076,6 +43616,30 @@
                     "can_decide": {
                         "type": "boolean",
                         "description": "Whether you may approve or reject it now."
+                    },
+                    "returned_manually_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Set when the money went back another way than through the payment provider."
+                    },
+                    "available_actions": {
+                        "type": "array",
+                        "description": "Two-person actions you may ask for now.",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "CLOSE",
+                                "RESEND",
+                                "MANUAL_RETURN"
+                            ]
+                        }
+                    },
+                    "actions": {
+                        "type": "array",
+                        "description": "Two-person actions asked for so far, oldest first.",
+                        "items": {}
                     }
                 },
                 "required": [
@@ -43098,7 +43662,10 @@
                     "decision_note",
                     "needs_review_at",
                     "cancellation",
-                    "can_decide"
+                    "can_decide",
+                    "returned_manually_at",
+                    "available_actions",
+                    "actions"
                 ],
                 "title": "RefundResource"
             },
@@ -43479,6 +44046,59 @@
                     "purpose"
                 ],
                 "title": "RequestOtpRequest"
+            },
+            "RequestRefundActionRequest": {
+                "type": "object",
+                "description": "Ask for a two-person action (D-10e, D-10f). `multipart/form-data` for a manual return, which carries its proof.",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "CLOSE",
+                            "RESEND",
+                            "MANUAL_RETURN"
+                        ]
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "What you checked with the provider, or why.",
+                        "minLength": 5,
+                        "maxLength": 500
+                    },
+                    "method": {
+                        "type": "string",
+                        "description": "How the money went back.",
+                        "enum": [
+                            "BANK_TRANSFER",
+                            "E_WALLET",
+                            "CASH",
+                            "CHECK",
+                            "OTHER"
+                        ]
+                    },
+                    "reference": {
+                        "type": "string",
+                        "description": "The bank's or wallet's transaction reference.",
+                        "minLength": 3,
+                        "maxLength": 100
+                    },
+                    "returned_on": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "The day the money was sent (YYYY-MM-DD, Asia/Manila), not in the future."
+                    },
+                    "proof": {
+                        "type": "string",
+                        "format": "binary",
+                        "contentMediaType": "application/octet-stream",
+                        "description": "PDF, JPEG or PNG, checked by content as well as extension."
+                    }
+                },
+                "required": [
+                    "action",
+                    "reason"
+                ],
+                "title": "RequestRefundActionRequest"
             },
             "RescheduleAppointmentRequest": {
                 "type": "object",

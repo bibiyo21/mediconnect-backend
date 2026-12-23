@@ -31,6 +31,11 @@ Route::prefix('admin/refunds')->middleware(['auth:sanctum', 'signin.valid', 'mfa
     foreach (['approve', 'reject'] as $decision) {
         Route::post("{refundId}/{$decision}", [AdminRefundsController::class, $decision])->whereUuid('refundId')->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
     }
+    // D-10e and D-10f: one asks, a different one approves.
+    Route::post('{refundId}/actions', [AdminRefundsController::class, 'requestAction'])->whereUuid('refundId')->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
+    Route::post('{refundId}/actions/{actionId}/approve', [AdminRefundsController::class, 'approveAction'])->whereUuid(['refundId', 'actionId'])->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
+    Route::post('{refundId}/actions/{actionId}/reject', [AdminRefundsController::class, 'rejectAction'])->whereUuid(['refundId', 'actionId'])->middleware(['step-up', 'throttle:payment-write', 'idempotent']);
+    Route::get('{refundId}/actions/{actionId}/proof', [AdminRefundsController::class, 'proof'])->whereUuid(['refundId', 'actionId'])->middleware('throttle:payment-read');
 });
 
 // 7C-2: lists and balances. The service narrows to scope G or the caller's own clinic locations.

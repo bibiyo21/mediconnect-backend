@@ -6,19 +6,23 @@ use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\DTOs\CancellationFacts;
 use App\Modules\Payments\Http\Requests\DecideRefundRequest;
 use App\Modules\Payments\Http\Requests\ListRefundsRequest;
+use App\Modules\Payments\Http\Requests\RequestRefundActionRequest;
 use App\Modules\Payments\Http\Resources\RefundResource;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
+use App\Modules\Payments\Services\FinanceActions;
 use App\Modules\Payments\Services\RefundDecisions;
 use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use LogicException;
 
 /** Refunds waiting for a person, for holders of `refunds.approve` (global scope in the matrix). */
 final class AdminRefundsController
 {
-    public function __construct(private readonly RefundDecisions $decisions, private readonly PayableAppointments $appointments) {}
+    public function __construct(private readonly RefundDecisions $decisions, private readonly PayableAppointments $appointments, private readonly FinanceActions $actions) {}
 
     /** List refunds of one status (default REQUESTED), oldest first. */
     public function index(ListRefundsRequest $request): JsonResponse
@@ -29,8 +33,10 @@ final class AdminRefundsController
         $user = $this->user($request);
         $facts = $this->appointments->cancellationFacts(array_values($payments->map(fn (Payment $p) => $p->payable_id)->all()));
 
+        $asked = $this->asked(array_values(array_map(fn (Refund $r) => $r->id, $page->items())));
+
         return ApiResponse::success(
-            RefundResource::collection(array_map(fn (Refund $r) => $this->view($r, $payments->get($r->payment_id) ?? throw new LogicException('A refund always has its payment.'), $user, $facts), $page->items())),
+            RefundResource::collection(array_map(fn (Refund $r) => $this->view($r, $payments->get($r->payment_id) ?? throw new LogicException('A refund always has its payment.'), $user, $facts, $asked[$r->id] ?? []), $page->items())),
             meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage()],
         );
     }
@@ -59,22 +65,92 @@ final class AdminRefundsController
         return $this->respond($this->decisions->reject($refundId, $this->user($request), (string) $request->validated('reason')), $request);
     }
 
-    private function respond(Refund $refund, DecideRefundRequest $request): JsonResponse
+    /**
+     * Ask for a two-person action.
+     *
+     * `CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider
+     * refused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`
+     * and `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:
+     * `not_applicable`, `action_pending`, `amount_received`, `provider_has_refund` or `payment_not_refundable`.
+     */
+    public function requestAction(RequestRefundActionRequest $request, string $refundId): JsonResponse
+    {
+        /** @var array{action: string, reason: string, method?: string, reference?: string, returned_on?: string} $data */
+        $data = $request->safe()->except('proof');
+
+        return $this->respond($this->actions->request($refundId, $this->user($request), $data, $request->file('proof')), $request);
+    }
+
+    /**
+     * Approve a two-person action.
+     *
+     * Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a
+     * `reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,
+     * `amount_received`, `provider_has_refund` or `payment_not_refundable`.
+     */
+    public function approveAction(DecideRefundRequest $request, string $refundId, string $actionId): JsonResponse
+    {
+        return $this->respond($this->actions->approve($refundId, $actionId, $this->user($request), (string) $request->validated('reason')), $request);
+    }
+
+    /**
+     * Turn down a two-person action, or take back your own.
+     */
+    public function rejectAction(DecideRefundRequest $request, string $refundId, string $actionId): JsonResponse
+    {
+        return $this->respond($this->actions->reject($refundId, $actionId, $this->user($request), (string) $request->validated('reason')), $request);
+    }
+
+    /**
+     * Download the proof of a manual return.
+     *
+     * Only after it passed the malware scan. Audited.
+     */
+    public function proof(string $refundId, string $actionId): Response
+    {
+        $file = $this->actions->proof($refundId, $actionId);
+
+        return response($file['contents'], 200, [
+            'Content-Type' => $file['mime'],
+            'Content-Disposition' => 'attachment; filename="'.$file['name'].'"',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'no-store, private',
+        ]);
+    }
+
+    /**
+     * @param  list<string>  $refundIds
+     * @return array<string, list<\stdClass>>
+     */
+    private function asked(array $refundIds): array
+    {
+        $rows = [];
+        foreach (DB::table('refund_actions')->whereIn('refund_id', $refundIds)->orderBy('created_at')->orderBy('id')->get() as $row) {
+            $rows[(string) $row->refund_id][] = $row;
+        }
+
+        return $rows;
+    }
+
+    private function respond(Refund $refund, DecideRefundRequest|RequestRefundActionRequest $request): JsonResponse
     {
         $refund->refresh();
 
         $payment = Payment::query()->findOrFail($refund->payment_id);
 
-        return ApiResponse::success(new RefundResource($this->view($refund, $payment, $this->user($request), $this->appointments->cancellationFacts([$payment->payable_id]))));
+        return ApiResponse::success(new RefundResource($this->view($refund, $payment, $this->user($request), $this->appointments->cancellationFacts([$payment->payable_id]), $this->asked([$refund->id])[$refund->id] ?? [])));
     }
 
     /**
      * @param  array<string, CancellationFacts>  $facts
-     * @return array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool}
+     * @param  list<\stdClass>  $asked
+     * @return array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool, actions: list<\stdClass>, available_actions: list<string>, user_id: string, conflicted: bool}
      */
-    private function view(Refund $refund, Payment $payment, User $user, array $facts): array
+    private function view(Refund $refund, Payment $payment, User $user, array $facts, array $asked): array
     {
         $cancellation = $facts[$payment->payable_id] ?? null;
+        $conflicted = $this->decisions->conflicted($refund, $payment, $user);
+        $waiting = array_filter($asked, fn (\stdClass $a) => $a->status === 'PENDING') !== [];
 
         return [
             'refund' => $refund,
@@ -83,12 +159,15 @@ final class AdminRefundsController
             'cancellation' => $cancellation,
             // Only a doctor cancellation is refunded by a percentage of the captured money; a patient's is full or nothing.
             'refund_percent' => $refund->reason_code === 'DOCTOR_CANCELLATION' ? $cancellation?->doctorCancelRefundPercent : null,
-            'can_decide' => $refund->status === 'REQUESTED' && $refund->decidable()
-                && ! $this->decisions->conflicted($refund, $payment, $user),
+            'can_decide' => $refund->status === 'REQUESTED' && $refund->decidable() && ! $conflicted,
+            'actions' => $asked,
+            'available_actions' => $conflicted || $waiting ? [] : FinanceActions::possible($refund),
+            'user_id' => $user->id,
+            'conflicted' => $conflicted,
         ];
     }
 
-    private function user(ListRefundsRequest|DecideRefundRequest $request): User
+    private function user(ListRefundsRequest|DecideRefundRequest|RequestRefundActionRequest $request): User
     {
         /** @var User $user */
         $user = $request->user();

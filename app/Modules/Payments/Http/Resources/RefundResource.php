@@ -5,13 +5,14 @@ namespace App\Modules\Payments\Http\Resources;
 use App\Modules\Appointments\DTOs\CancellationFacts;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * A refund as Finance sees it: identifiers, amounts, codes and times. No names, contacts, provider ids or clinical content.
  *
- * @property array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool} $resource
+ * @property array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool, actions: list<\stdClass>, available_actions: list<string>, user_id: string, conflicted: bool} $resource
  */
 final class RefundResource extends JsonResource
 {
@@ -40,7 +41,7 @@ final class RefundResource extends JsonResource
             'reason_code' => $refund->reason_code,
             /** @var 'DUPLICATE_PAYMENT'|'AMOUNT_MISMATCH'|null Why a payment was set aside for Finance; null for every other refund. */
             'system_note' => $refund->getAttribute('reason_note'),
-            /** @var 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED' */
+            /** @var 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED'|'CLOSED' */
             'status' => $refund->status,
             /** @var string|null The account that made the cancellation. */
             'requested_by' => $refund->requested_by,
@@ -75,6 +76,36 @@ final class RefundResource extends JsonResource
             ],
             /** Whether you may approve or reject it now. */
             'can_decide' => (bool) $this->resource['can_decide'],
+            /** @var string|null Set when the money went back another way than through the payment provider. */
+            'returned_manually_at' => $refund->returned_manually_at?->utc()->toIso8601ZuluString(),
+            /** @var list<'CLOSE'|'RESEND'|'MANUAL_RETURN'> Two-person actions you may ask for now. */
+            'available_actions' => $this->resource['available_actions'],
+            /** Two-person actions asked for so far, oldest first. */
+            'actions' => array_map(fn (\stdClass $action) => $this->action($action), $this->resource['actions']),
+        ];
+    }
+
+    /** @return array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool} */
+    private function action(\stdClass $row): array
+    {
+        $time = fn (?string $at): ?string => $at === null ? null : CarbonImmutable::parse($at)->utc()->toIso8601ZuluString();
+
+        return [
+            'id' => $row->id,
+            'action' => $row->action,
+            'status' => $row->status,
+            'reason' => $row->reason,
+            'method' => $row->method,
+            'reference' => $row->reference,
+            'returned_on' => $row->returned_on,
+            'proof_scan_status' => $row->proof_scan_status,
+            'requested_by' => $row->requested_by,
+            'requested_at' => (string) $time($row->created_at),
+            'decided_by' => $row->decided_by,
+            'decided_at' => $time($row->decided_at),
+            'decision_note' => $row->decision_note,
+            'can_approve' => $row->status === 'PENDING' && $row->requested_by !== $this->resource['user_id'] && ! $this->resource['conflicted']
+                && ($row->action !== 'MANUAL_RETURN' || $row->proof_scan_status === 'CLEAN'),
         ];
     }
 }

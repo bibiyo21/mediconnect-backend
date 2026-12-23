@@ -25,6 +25,9 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $decision_note
  * @property CarbonImmutable|null $needs_review_at
  * @property CarbonImmutable $created_at
+ * @property int $send_attempt which submission to the provider this is; above 1 only after Finance sent it again (D-10f)
+ * @property CarbonImmutable|null $resent_at
+ * @property CarbonImmutable|null $returned_manually_at set when the money went back another way (D-10f)
  */
 class Refund extends Model
 {
@@ -52,6 +55,14 @@ class Refund extends Model
         return in_array($this->reason_code, self::CANCELLATION_REASONS, true) || ($this->setAside() && $this->amount > 0);
     }
 
+    /** What the provider knows a submission by. A new attempt needs a new one: a provider answers a repeated reference with the old refusal. */
+    public function reference(?int $attempt = null): string
+    {
+        $attempt ??= $this->send_attempt ?? 1;
+
+        return $attempt === 1 ? $this->id : $this->id.'-'.$attempt;
+    }
+
     /**
      * Only system refunds leave without a person approving them.
      *
@@ -65,6 +76,6 @@ class Refund extends Model
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
+        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'send_attempt' => 'integer', 'resent_at' => 'immutable_datetime', 'returned_manually_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
     }
 }

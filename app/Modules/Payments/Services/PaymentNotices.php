@@ -32,6 +32,12 @@ final class PaymentNotices
         $this->send($payment, 'payments.under_review', 'Your payment is being checked', 'We received a payment that needs checking. Please do not pay again. Open the app for your booking.');
     }
 
+    /** D-10e: Finance closed an entry for which no money was received. */
+    public function checked(Payment $payment): void
+    {
+        $this->send($payment, 'payments.check_completed', 'Your payment check is complete', 'We finished checking your payment. Open the app for your booking.');
+    }
+
     public function refunded(Payment $payment): void
     {
         $this->send($payment, 'payments.refunded', 'Refund processed', 'Your refund was processed. It can take a few days to appear.');

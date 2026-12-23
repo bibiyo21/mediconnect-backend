@@ -32,6 +32,11 @@ final class SystemRefunds
 
     public function send(string $refundId): void
     {
+        if (Refund::query()->whereKey($refundId)->whereNotNull('returned_manually_at')->exists()) {
+            $this->checkReturnedTwice($refundId);
+
+            return;
+        }
         $mine = fn () => Refund::query()->whereKey($refundId)->sendable();
         // The first send is the last moment the money can be held back: past it the gateway may already have paid the patient. The check and
         // the move to PROCESSING happen under the doctor's lock, so a payout cannot be created between them.
@@ -71,10 +76,16 @@ final class SystemRefunds
 
             return;
         }
-        $overdue = ($refund->approved_at ?? $refund->created_at)->lte(CarbonImmutable::now()->subHours((int) config('payments.refund_review_after_hours')));
+        $attempt = $refund->send_attempt;
+        $overdue = ($refund->resent_at ?? $refund->approved_at ?? $refund->created_at)->lte(CarbonImmutable::now()->subHours((int) config('payments.refund_review_after_hours')));
         try {
-            $answer = $this->gateway->refundStatus((string) $payment->provider_payment_id, $refund->id)
-                ?? $this->gateway->refundPayment((string) $payment->provider_payment_id, $refund->id, $refund->amount, $refund->currency);
+            // Never two returns: an earlier submission the provider now holds is followed instead of sending again.
+            [$attempt, $answer] = $this->heldByProvider($refund, $payment, $refund->send_attempt - 1)
+                ?? [$refund->send_attempt, $this->gateway->refundStatus((string) $payment->provider_payment_id, $refund->reference())
+                    ?? $this->gateway->refundPayment((string) $payment->provider_payment_id, $refund->reference(), $refund->amount, $refund->currency)];
+            if ($attempt !== $refund->send_attempt) {
+                Refund::query()->whereKey($refund->id)->where('status', 'PROCESSING')->update(['send_attempt' => $attempt]);
+            }
         } catch (Throwable $e) {
             if (! $overdue) {
                 throw $e;
@@ -84,15 +95,79 @@ final class SystemRefunds
 
             return;
         }
-        $this->apply($refund->id, $answer);
+        $this->apply($refund->id, $answer, $attempt);
         if ($answer->status === 'PENDING' && $overdue) {
             $this->flag($refund->id, 'UNCONFIRMED');
         }
     }
 
-    private function apply(string $refundId, GatewayRefund $answer): void
+    /**
+     * Before Finance sends a refused return again or records it as made another way (D-10f): if the provider holds one of the earlier
+     * submissions after all (sent, or on its way), the refund follows that answer and true is returned.
+     */
+    public function adopt(string $refundId): bool
     {
-        DB::transaction(function () use ($refundId, $answer) {
+        $refund = Refund::query()->findOrFail($refundId);
+        if ($refund->status !== 'FAILED') {
+            return false;
+        }
+        $held = $this->heldByProvider($refund, Payment::query()->findOrFail($refund->payment_id), $refund->send_attempt);
+        if ($held === null) {
+            return false;
+        }
+        [$attempt, $answer] = $held;
+        DB::transaction(function () use ($refundId, $attempt, $answer) {
+            $reopened = Refund::query()->whereKey($refundId)->where('status', 'FAILED')
+                ->update(['status' => 'PROCESSING', 'send_attempt' => $attempt, 'needs_review_at' => null, 'updated_at' => now()]);
+            if ($reopened === 1) {
+                $this->audit->record('refunds.reopened', 'refund', $refundId, ['why' => 'PROVIDER_HAS_IT'], system: true);
+                $this->apply($refundId, $answer, $attempt);
+            }
+        });
+
+        return true;
+    }
+
+    /**
+     * @param  int  $upTo  the last attempt to ask about
+     * @return array{0: int, 1: GatewayRefund}|null the attempt the provider has sent, else one it is still sending
+     */
+    private function heldByProvider(Refund $refund, Payment $payment, int $upTo): ?array
+    {
+        $pending = null;
+        for ($attempt = 1; $attempt <= $upTo; $attempt++) {
+            $answer = $this->gateway->refundStatus((string) $payment->provider_payment_id, $refund->reference($attempt));
+            if ($answer?->status === 'SUCCEEDED') {
+                return [$attempt, $answer];
+            }
+            if ($answer?->status === 'PENDING') {
+                $pending ??= [$attempt, $answer];
+            }
+        }
+
+        return $pending;
+    }
+
+    /**
+     * A return was recorded as made another way, yet the provider may still send its own. The books keep one return (one posting per
+     * refund); a second one cannot be taken back from here, so it is put in front of a person.
+     */
+    private function checkReturnedTwice(string $refundId): void
+    {
+        $refund = Refund::query()->findOrFail($refundId);
+        $payment = Payment::query()->findOrFail($refund->payment_id);
+        if ($refund->needs_review_at !== null || $payment->provider !== $this->gateway->key()) {
+            return;
+        }
+        Refund::query()->whereKey($refundId)->update(['updated_at' => now()]);
+        if ($this->heldByProvider($refund, $payment, $refund->send_attempt) !== null) {
+            $this->flag($refundId, 'RETURNED_TWICE');
+        }
+    }
+
+    private function apply(string $refundId, GatewayRefund $answer, int $attempt): void
+    {
+        DB::transaction(function () use ($refundId, $answer, $attempt) {
             $paymentId = (string) Refund::query()->whereKey($refundId)->value('payment_id');
             $doctor = $this->payouts->doctorOf($paymentId);
             if ($doctor !== null) {
@@ -100,7 +175,8 @@ final class SystemRefunds
             }
             $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
             $refund = Refund::query()->whereKey($refundId)->lockForUpdate()->firstOrFail();
-            if ($refund->status !== 'PROCESSING') {
+            // An answer about an earlier submission says nothing about the one now on its way.
+            if ($refund->status !== 'PROCESSING' || $refund->send_attempt !== $attempt) {
                 return;
             }
             // An answer without an id never erases the one we already have.

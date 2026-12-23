@@ -101,6 +101,15 @@ final class PaymentLedger
         ]);
     }
 
+    /** Finance returned it outside the provider (D-10f): the one REFUND posting of this refund, so the provider cannot be counted too. */
+    public function manualReturn(Refund $refund, string $actionId): void
+    {
+        $this->post('REFUND', $refund->payment_id, $refund->id, $refund->amount, $refund->currency, $actionId, [
+            ['REFUND_PAYABLE', 'D', null, null],
+            ['MANUAL_RETURN_CLEARING', 'C', null, null],
+        ]);
+    }
+
     /** @param list<array{0: string, 1: string, 2: string|null, 3: string|null}> $lines account, direction, owner type, owner id */
     private function post(string $type, string $paymentId, ?string $refundId, int $amount, string $currency, string $reference, array $lines, ?string $reverses = null): void
     {

@@ -137,6 +137,14 @@ final class FakePaymentGateway implements PaymentGatewayInterface
         $this->put($providerPaymentId, $state);
     }
 
+    /** @param 'PENDING'|'SUCCEEDED'|'FAILED' $status what the provider says about this one submission from now on */
+    public function settleRefund(string $providerPaymentId, string $refundReference, string $status): void
+    {
+        $state = $this->state($providerPaymentId) ?? throw new LogicException('Unknown fake payment.');
+        $state['refund_statuses'][$refundReference] = $status;
+        $this->put($providerPaymentId, $state);
+    }
+
     public function returnUrlOf(string $providerPaymentId): ?string
     {
         return $this->state($providerPaymentId)['return_url'] ?? null;
@@ -163,7 +171,7 @@ final class FakePaymentGateway implements PaymentGatewayInterface
     /** @param array<string, mixed> $state */
     private function refundAnswer(array $state, string $refundReference): GatewayRefund
     {
-        return new GatewayRefund('fake_ref_'.str_replace('-', '', $refundReference), $state['refund_status'] ?? 'SUCCEEDED');
+        return new GatewayRefund('fake_ref_'.str_replace('-', '', $refundReference), $state['refund_statuses'][$refundReference] ?? $state['refund_status'] ?? 'SUCCEEDED');
     }
 
     private function sign(int $time, string $body): string
@@ -171,7 +179,7 @@ final class FakePaymentGateway implements PaymentGatewayInterface
         return hash_hmac('sha256', $time.'.'.$body, $this->secret);
     }
 
-    /** @return array{status: string, amount: int, currency: string, expires_at: int, refunds: array<string, int>, return_url?: string|null, refund_status?: 'PENDING'|'SUCCEEDED'|'FAILED'}|null */
+    /** @return array{status: string, amount: int, currency: string, expires_at: int, refunds: array<string, int>, return_url?: string|null, refund_status?: 'PENDING'|'SUCCEEDED'|'FAILED', refund_statuses?: array<string, 'PENDING'|'SUCCEEDED'|'FAILED'>}|null */
     private function state(string $providerPaymentId): ?array
     {
         return Cache::get($this->cacheKey($providerPaymentId));

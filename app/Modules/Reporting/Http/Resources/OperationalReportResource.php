@@ -44,7 +44,7 @@ final class OperationalReportResource extends JsonResource
             'money' => $money === null ? null : [
                 /** @var list<array{currency: string, count: int, amount: int, formatted: string}> Payments captured in the period, before refunds. */
                 'captured' => $money['captured'],
-                /** @var list<array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED', currency: string, count: int, amount: int, formatted: string}> Refunds requested in the period, by their state now. */
+                /** @var list<array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED'|'CLOSED', currency: string, count: int, amount: int, formatted: string}> Refunds requested in the period, by their state now. */
                 'refunds' => $money['refunds'],
                 /** @var list<array{currency: string, count: int, collected: int, collected_formatted: string, commission_owed: int|null, commission_owed_formatted: string|null}> Payments recorded in the period that clinics took at their desks, voided ones left out. The platform never held this money. `commission_owed` is what clinics owe on them, not money received; null when withheld. For a doctor who also manages a clinic it covers the managed locations only, while `collected` also includes the doctor's own visits elsewhere: the two are not a rate. */
                 'clinic_payments' => $money['clinic_payments'],

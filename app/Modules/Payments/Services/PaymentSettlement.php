@@ -60,8 +60,12 @@ final class PaymentSettlement
     private function settle(string $paymentId, ConfirmedVia $via, ?bool $payerCancel = null): void
     {
         $payment = Payment::query()->find($paymentId);
-        if ($payment === null || $payment->status->isCaptured() || $payment->provider !== $this->gateway->key()
-            || $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH) {
+        if ($payment === null || $payment->status->isCaptured() || $payment->provider !== $this->gateway->key()) {
+            return;
+        }
+        if ($payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH) {
+            $this->recordLateAmount($payment->id);
+
             return;
         }
         $answer = $payment->provider_payment_id !== null
@@ -75,6 +79,53 @@ final class PaymentSettlement
 
         try {
             LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->apply($payment->id, $payment->payable_id, $answer, $via, $payerCancel));
+        } catch (QueryException $e) {
+            if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
+                throw new PaymentBusy;
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * D-10e: an entry without a usable amount (open or closed) for which the provider now reports money becomes an ordinary wrong
+     * amount, so Finance returns it (D-10d). Money that was received is never closed. Nothing else about a set-aside payment changes.
+     *
+     * @return bool whether money was recorded now
+     *
+     * @throws PaymentBusy
+     */
+    public function recordLateAmount(string $paymentId): bool
+    {
+        $payment = Payment::query()->find($paymentId);
+        $zero = fn () => Refund::query()->where('payment_id', $paymentId)->where('reason_code', 'SERVICE_ISSUE')
+            ->where('reason_note', Payment::AMOUNT_MISMATCH)->where('amount', 0);
+        if ($payment === null || $payment->provider_payment_id === null || $payment->provider !== $this->gateway->key() || ! $zero()->exists()) {
+            return false;
+        }
+        $answer = $this->gateway->verifyPayment($payment->provider_payment_id);
+        if ($answer === null || $answer->status !== PaymentStatus::Paid || ! $answer->hasUsableMoney()) {
+            return false;
+        }
+
+        try {
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($payment, $answer, $zero) {
+                $this->appointments->lock($payment->payable_id);
+                $locked = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
+                $refund = $zero()->lockForUpdate()->first();
+                if ($refund === null) {
+                    return false;
+                }
+                $this->ledger->suspense($locked, $answer->amount, $answer->currency);
+                $refund->forceFill(['status' => 'REQUESTED', 'amount' => $answer->amount, 'currency' => $answer->currency,
+                    'approved_by' => null, 'approved_at' => null, 'needs_review_at' => null])->save();
+                DB::table('refund_actions')->where('refund_id', $refund->id)->where('status', 'PENDING')
+                    ->update(['status' => 'REJECTED', 'decided_at' => now(), 'decision_note' => 'The provider reported an amount.', 'updated_at' => now()]);
+                $this->audit->record('refunds.amount_received', 'refund', $refund->id, ['payment_id' => $locked->id, 'amount' => $answer->amount], system: true);
+                $this->notices->underReview($locked);
+
+                return true;
+            });
         } catch (QueryException $e) {
             if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
                 throw new PaymentBusy;

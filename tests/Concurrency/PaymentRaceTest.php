@@ -10,9 +10,11 @@ use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentNotAllowed;
 use App\Modules\Payments\Exceptions\RefundNotDecidable;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
+use App\Modules\Payments\Services\FinanceActions;
 use App\Modules\Payments\Services\PaymentCheckout;
 use App\Modules\Payments\Services\PaymentSettlement;
 use App\Modules\Payments\Services\RefundDecisions;
+use App\Modules\Payments\Services\SystemRefunds;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Exceptions\SlotBusy;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
@@ -273,6 +275,37 @@ it('returns a wrong amount once when two officers approve at the same moment (D-
         ->and(array_values(array_filter(array_column($results, 'ok'))))->toBe([true])
         ->and(DB::table('audit_logs')->where('action', 'refunds.approved')->count())->toBe(1)
         ->and(DB::table('payment_transactions')->whereNotNull('refund_id')->count())->toBe(1);
+});
+
+it('records a resend approved by two officers once, and sends once (D-10f)', function () {
+    $pid = (string) $this->payment->provider_payment_id;
+    fake_gateway()->settle($pid, PaymentStatus::Paid, 100);
+    app(PaymentSettlement::class)->sync($this->payment->id, ConfirmedVia::Webhook);
+    $refund = (string) DB::table('refunds')->value('id');
+    fake_gateway()->settleRefund($pid, $refund, 'FAILED');
+    [$asker, $first, $second] = [account(Role::FinanceOfficer), account(Role::FinanceOfficer), account(Role::FinanceOfficer)];
+    app(RefundDecisions::class)->approve($refund, $asker, 'Checked the amount');
+    app(SystemRefunds::class)->send($refund);
+    app(FinanceActions::class)->request($refund, $asker, ['action' => 'RESEND', 'reason' => 'Try the provider again'], null);
+    $action = (string) DB::table('refund_actions')->value('id');
+    $approve = function (User $staff) use ($refund, $action) {
+        return function () use ($staff, $refund, $action) {
+            try {
+                app(FinanceActions::class)->approve($refund, $action, $staff, 'Agreed');
+
+                return true;
+            } catch (RefundNotDecidable) {
+                return false;
+            }
+        };
+    };
+
+    $results = wi_race([$approve($first), $approve($second)]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(array_values(array_filter(array_column($results, 'ok'))))->toBe([true])
+        ->and(DB::table('refunds')->value('send_attempt'))->toBe(2)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.action_approved')->count())->toBe(1);
 });
 
 it('keeps the money when the provider takes it after confirming a cancel to another worker', function () {
