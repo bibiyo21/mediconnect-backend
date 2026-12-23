@@ -21,14 +21,19 @@ final class RefundResource extends JsonResource
         $refund = $this->resource['refund'];
         $payment = $this->resource['payment'];
         $facts = $this->resource['cancellation'];
+        $mismatch = $refund->getAttribute('reason_note') === Payment::AMOUNT_MISMATCH;
 
         return [
             'id' => $refund->id,
             'payment_id' => $refund->payment_id,
             'appointment_id' => $this->resource['appointment_id'],
             'amount' => ['amount' => (int) $refund->amount, 'currency' => (string) $refund->currency],
-            /** The amount the payment captured, in minor units, so the approver can check a partial refund against it. */
-            'captured_amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
+            /** The amount the payment captured, in minor units, so the approver can check a partial refund against it. For `AMOUNT_MISMATCH`: what was actually received (0 when the provider reported no usable amount). */
+            'captured_amount' => $mismatch
+                ? ['amount' => (int) $refund->amount, 'currency' => (string) $refund->currency]
+                : ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
+            /** What the payment asked the payer for. Differs from `captured_amount` only for `AMOUNT_MISMATCH`. */
+            'expected_amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
             /** @var int|null The booking's doctor-cancel percentage the refund applies (a doctor cancellation only); null otherwise. */
             'refund_percent' => $this->resource['refund_percent'],
             /** @var 'PATIENT_CANCELLATION'|'DOCTOR_CANCELLATION'|'LATE_PAYMENT_SLOT_LOST'|'CAPTURE_ON_CANCELLED_BOOKING'|'SERVICE_ISSUE'|'ADMIN' */

@@ -451,7 +451,17 @@ final class DocumentsErrorEnvelope
             $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
             $add(403, 'FORBIDDEN: only the patient or an authorized guardian can pay.');
             $add(404, 'NOT_FOUND: no such appointment, or the caller has no standing at it.');
-            $add(409, 'INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired or payment_in_progress), or CONCURRENT_MODIFICATION (retry with the same key: it is released).');
+            $add(409, 'INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired, payment_in_progress or payment_under_review), or CONCURRENT_MODIFICATION (retry with the same key: it is released). A repeat of an old key replays its stored answer, also a payment that was cancelled since (its link is dead): use a new key for a new payment.');
+            $add(503, 'DEPENDENCY_UNAVAILABLE: online payment is not available. Retry with the same key.');
+            $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
+            $parameter->required = true;
+            $operation->addParameters([$parameter]);
+        }
+        if ($key === 'POST payments/{id}/cancel') {
+            $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
+            $add(403, 'FORBIDDEN: the caller lacks appointments.create.');
+            $add(404, 'NOT_FOUND: no such payment, or the caller is not its payer (the patient or a current guardian).');
+            $add(409, 'INVALID_STATE_TRANSITION (reason_code payment_already_paid, payment_not_cancellable or payment_under_review), or CONCURRENT_MODIFICATION (retry with the same key: it is released). A refusal is stored for 48 hours and repeats for its key: try again with a new key.');
             $add(503, 'DEPENDENCY_UNAVAILABLE: online payment is not available. Retry with the same key.');
             $parameter = (new Parameter('Idempotency-Key', 'header'))->setSchema(Schema::fromType((new StringType)->format('uuid')))->description('A new UUID or ULID for each distinct request; the same one when retrying it.');
             $parameter->required = true;

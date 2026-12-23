@@ -6,9 +6,11 @@ use App\Modules\Notifications\Contracts\SendsNotifications;
 use App\Modules\Notifications\Jobs\SendPushNotification;
 use App\Modules\Notifications\Push\FakePushGateway;
 use App\Modules\Notifications\Push\PushConfigGuard;
+use App\Modules\Payouts\Services\PayoutNotices;
 use App\Modules\Users\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 
 /*
  * 6M-6: a push token belongs to the signed-in phone. It goes when the sign-in goes, and the sender only reaches phones
@@ -172,4 +174,18 @@ it('limits how often a token is registered', function () {
     }
 
     register_push($this->headers)->assertStatus(429);
+});
+
+it('still pushes a payout account notice to a phone that was not opened for a week (review 6P-1 s-2)', function () {
+    register_push($this->headers)->assertOk();
+    DB::table('user_devices')->update(['last_seen_at' => now()->subDays(8)]);
+    DB::table('device_tokens')->update(['last_registered_at' => now()->subDays(8)]);
+    $fake = app(PushGateway::class);
+    $doctor = (string) Str::uuid7();
+    DB::table('doctor_profiles')->insert(['id' => $doctor, 'user_id' => $this->patient->id, 'display_name' => 'Dr. Synthetic', 'created_at' => now(), 'updated_at' => now()]);
+
+    app(PayoutNotices::class)->accountChanged($doctor, (string) Str::uuid7(), '1234');
+    (new SendPushNotification((string) DB::table('notifications')->value('id')))->handle($fake);
+
+    expect($fake->sent)->toHaveCount(1);
 });

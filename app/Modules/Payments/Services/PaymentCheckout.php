@@ -21,6 +21,7 @@ use App\Shared\Database\LockTimeoutTransaction;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 /**
@@ -43,6 +44,7 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         abort_if($standing === null, 404, 'Appointment not found.');
         abort_if($standing !== 'PAYER', 403, 'Only the patient or their guardian can pay for this appointment.');
         $this->gateway->assertAvailable();
+        $this->assertReturnAddresses();
 
         try {
             $payment = LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->open($appointmentId, $method, $actor, $idempotencyKey));
@@ -98,12 +100,13 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         }
         try {
             $this->gateway->assertAvailable();
+            $this->assertReturnAddresses();
         } catch (PaymentsUnavailable) {
             return false;
         }
         $appointment = $this->appointments->find($appointmentId);
 
-        return $appointment !== null && $this->refusal($appointment) === null && ! $this->underReview($appointmentId);
+        return $appointment !== null && $this->refusal($appointment) === null && ! Payment::underReview($appointmentId);
     }
 
     /** @return 'PAYER'|'OTHER'|null */
@@ -125,10 +128,22 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         return null;
     }
 
-    /** Money of a wrong amount is with Finance: a second charge must not be started on top of it. */
-    private function underReview(string $appointmentId): bool
+    /**
+     * Outside a developer's machine the payer must come back to a fixed HTTPS address (D-05). A missing setting stops the payment
+     * instead of sending people to the local default.
+     */
+    private function assertReturnAddresses(): void
     {
-        return Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->where('failure_code', Payment::AMOUNT_MISMATCH)->exists();
+        if (app()->environment('local', 'testing')) {
+            return;
+        }
+        foreach (['APP', 'WEB'] as $client) {
+            $url = (string) config("payments.return_urls.{$client}");
+            if (parse_url($url, PHP_URL_SCHEME) !== 'https' || in_array(parse_url($url, PHP_URL_HOST), [null, false, 'localhost', '127.0.0.1'], true)) {
+                Log::critical('A payment return address is missing or is not HTTPS', ['metric' => 'PAYMENT_FAILURES', 'client' => $client]);
+                throw new PaymentsUnavailable;
+            }
+        }
     }
 
     private function open(string $appointmentId, PaymentMethod $method, User $actor, ?string $idempotencyKey): Payment
@@ -139,6 +154,10 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         if ($refusal !== null) {
             throw $refusal;
         }
+        // Before the open payment is handed out again: nothing may be paid on top of money Finance is checking.
+        if (Payment::underReview($appointmentId)) {
+            throw new PaymentNotAllowed('payment_under_review', 'A payment for this booking is being checked by our finance team. Please do not pay again.');
+        }
         $open = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->whereIn('status', PaymentStatus::open())->lockForUpdate()->first();
         if ($open !== null) {
             if ($open->method !== $method->value) {
@@ -146,9 +165,6 @@ final class PaymentCheckout implements AppointmentPaymentOffer
             }
 
             return $open;
-        }
-        if ($this->underReview($appointmentId)) {
-            throw new PaymentNotAllowed('payment_under_review', 'A payment for this booking is being checked by our finance team. Please do not pay again.');
         }
         $expires = $this->appointments->extendHoldForPayment($appointmentId)
             ?? throw new PaymentNotAllowed('hold_expired', 'The time held for you has ended. Please book again.');

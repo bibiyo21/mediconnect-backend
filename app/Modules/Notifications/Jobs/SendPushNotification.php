@@ -69,16 +69,19 @@ final class SendPushNotification implements ShouldQueue
         $deliveryId = DB::table('notification_deliveries')->where('notification_id', $this->notificationId)->where('channel', 'PUSH')->value('id');
 
         try {
+            /** @var array{title?: string, body?: string, push_title?: string, push_body?: string, push_always?: string} $data */
+            $data = json_decode((string) $notification->data, true) ?? [];
             $userId = (string) $notification->notifiable_id;
             $off = DB::table('notification_preferences')->where('user_id', $userId)->where('event_type', $notification->type)->where('channel', 'PUSH')->where('enabled', false)->exists();
             $registered = DB::table('device_tokens as t')->join('user_devices as d', 'd.id', '=', 't.user_device_id')
                 ->where('d.user_id', $userId)->whereNull('t.invalidated_at')
                 // A sign-out the server never heard leaves the phone "signed in" for the life of its refresh token. A phone that has not
                 // been used for a while gets nothing until the app is opened again, which registers the token and refreshes last_seen_at.
-                ->where(function ($q) {
+                // `push_always` (payout account notices) skips this: the push text is generic and the warning must arrive.
+                ->unless(($data['push_always'] ?? null) === '1', fn ($query) => $query->where(function ($q) {
                     $since = now()->subDays(max(1, (int) config('services.push.max_idle_days')));
                     $q->where('d.last_seen_at', '>', $since)->orWhere('t.last_registered_at', '>', $since);
-                })->pluck('t.token', 't.user_device_id');
+                }))->pluck('t.token', 't.user_device_id');
             $signedIn = app(LiveSessions::class)->liveDeviceIds(array_values(array_map('strval', $registered->keys()->all())));
             $tokens = $registered->only($signedIn)->map(fn ($t) => (string) $t)->values()->all();
 
@@ -88,8 +91,6 @@ final class SendPushNotification implements ShouldQueue
                 return;
             }
 
-            /** @var array{title?: string, body?: string, push_title?: string, push_body?: string} $data */
-            $data = json_decode((string) $notification->data, true) ?? [];
             // A notice whose in-app text is more specific than a lock screen may show carries its own generic push text (payout account notices).
             $title = (string) ($data['push_title'] ?? $data['title'] ?? '');
             $body = (string) ($data['push_body'] ?? $data['body'] ?? '');

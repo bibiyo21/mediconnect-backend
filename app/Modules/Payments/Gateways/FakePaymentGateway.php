@@ -120,11 +120,12 @@ final class FakePaymentGateway implements PaymentGatewayInterface
 
     /* Test and local controls: what the payer and the provider would do. */
 
-    public function settle(string $providerPaymentId, PaymentStatus $status, ?int $amount = null): void
+    public function settle(string $providerPaymentId, PaymentStatus $status, ?int $amount = null, ?string $currency = null): void
     {
         $state = $this->state($providerPaymentId) ?? throw new LogicException('Unknown fake payment.');
         $state['status'] = $status->value;
         $state['amount'] = $amount ?? $state['amount'];
+        $state['currency'] = $currency ?? $state['currency'];
         $this->put($providerPaymentId, $state);
     }
 

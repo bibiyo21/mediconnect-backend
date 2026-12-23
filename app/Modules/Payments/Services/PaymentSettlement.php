@@ -64,9 +64,9 @@ final class PaymentSettlement
         $answer = $payment->provider_payment_id !== null
             ? $this->gateway->verifyPayment($payment->provider_payment_id)
             : $this->gateway->getPaymentStatus($payment->id);
-        // A booking that was cancelled, or was paid another way, must not stay payable. EXPIRED is left: a late payment may revive it (D-10).
+        // A booking that was cancelled, was paid another way or has money under review must not stay payable. EXPIRED is left: a late payment may revive it (D-10).
         if ($answer !== null && in_array($answer->status->value, PaymentStatus::open(), true) && in_array($payment->status->value, PaymentStatus::open(), true)
-            && ($close || ! in_array($this->appointments->status($payment->payable_id), [AppointmentStatus::PendingPayment, AppointmentStatus::Expired], true))) {
+            && ($close || Payment::underReview($payment->payable_id) || ! in_array($this->appointments->status($payment->payable_id), [AppointmentStatus::PendingPayment, AppointmentStatus::Expired], true))) {
             $answer = $this->gateway->cancelPayment($answer->providerPaymentId) ?? $answer;
         }
 
@@ -152,28 +152,38 @@ final class PaymentSettlement
             $this->setAsideExtraPayment($payment);
         } else {
             // Paid by this one (for example a payment given up and then completed): any other still-open one must not be paid too.
-            foreach (Payment::query()->where('payable_type', $payment->payable_type)->where('payable_id', $payment->payable_id)
-                ->whereIn('status', PaymentStatus::open())->pluck('id') as $other) {
-                VerifyPayment::dispatch((string) $other, $via);
-            }
+            $this->closeOthers($payment, $via);
+        }
+    }
+
+    /** Asks for the booking's other open payments to be checked, and closed, after this transaction commits. */
+    private function closeOthers(Payment $payment, ConfirmedVia $via): void
+    {
+        foreach (Payment::query()->where('payable_type', $payment->payable_type)->where('payable_id', $payment->payable_id)
+            ->whereKeyNot($payment->id)->whereIn('status', PaymentStatus::open())->pluck('id') as $other) {
+            VerifyPayment::dispatch((string) $other, $via);
         }
     }
 
     /**
      * Money of a different amount or currency (owner: no policy covers it, so Finance decides). Never confirmed, never refunded by itself:
      * the received amount is posted to suspense, a refund waits in Finance's queue, the patient is told and no new payment can start.
+     * A "paid" answer with no usable amount or currency posts nothing and leaves Finance an entry of zero.
      */
     private function setAsideMismatch(Payment $payment, GatewayPayment $answer, ConfirmedVia $via): void
     {
         $from = $payment->status;
         $payment->forceFill(['status' => PaymentStatus::Failed, 'failure_code' => Payment::AMOUNT_MISMATCH, 'version' => $payment->version + 1])->save();
         $this->audit->record('payments.amount_mismatch', 'payment', $payment->id,
-            ['from' => $from->value, 'via' => $via->value, 'received_amount' => $answer->amount, 'received_currency' => $answer->currency], system: true);
-        if ($answer->amount > 0) {
+            ['from' => $from->value, 'via' => $via->value, 'received_amount' => $answer->amount, 'received_currency' => mb_substr($answer->currency, 0, 10)], system: true);
+        if ($answer->hasUsableMoney()) {
             $this->ledger->suspense($payment, $answer->amount, $answer->currency);
             $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', Payment::AMOUNT_MISMATCH, $answer->amount, $answer->currency);
+        } else {
+            $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', Payment::AMOUNT_MISMATCH, 0);
         }
         $this->notices->underReview($payment);
+        $this->closeOthers($payment, $via);
         Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
     }
 

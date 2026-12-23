@@ -21927,7 +21927,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired or payment_in_progress), or CONCURRENT_MODIFICATION (retry with the same key: it is released).",
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired, payment_in_progress or payment_under_review), or CONCURRENT_MODIFICATION (retry with the same key: it is released). A repeat of an old key replays its stored answer, also a payment that was cancelled since (its link is dead): use a new key for a new payment.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -21972,6 +21972,16 @@
                         "required": true,
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
                         }
                     }
                 ],
@@ -22032,7 +22042,54 @@
                         "$ref": "#/components/responses/ValidationException"
                     },
                     "403": {
-                        "$ref": "#/components/responses/AuthorizationException"
+                        "description": "FORBIDDEN: the caller lacks appointments.create.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such payment, or the caller is not its payer (the patient or a current guardian).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code payment_already_paid, payment_not_cancellable or payment_under_review), or CONCURRENT_MODIFICATION (retry with the same key: it is released). A refusal is stored for 48 hours and repeats for its key: try again with a new key.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "DEPENDENCY_UNAVAILABLE: online payment is not available. Retry with the same key.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [
@@ -38158,7 +38215,23 @@
                     },
                     "captured_amount": {
                         "type": "object",
-                        "description": "The amount the payment captured, in minor units, so the approver can check a partial refund against it.",
+                        "description": "The amount the payment captured, in minor units, so the approver can check a partial refund against it. For `AMOUNT_MISMATCH`: what was actually received (0 when the provider reported no usable amount).",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "expected_amount": {
+                        "type": "object",
+                        "description": "What the payment asked the payer for. Differs from `captured_amount` only for `AMOUNT_MISMATCH`.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -38342,6 +38415,7 @@
                     "appointment_id",
                     "amount",
                     "captured_amount",
+                    "expected_amount",
                     "refund_percent",
                     "reason_code",
                     "system_note",

@@ -35,6 +35,12 @@ class Payment extends Model
 
     protected $guarded = ['*'];
 
+    /** Money of a wrong amount is with Finance: no other charge of this booking may be started or stay open. */
+    public static function underReview(string $appointmentId): bool
+    {
+        return self::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->where('failure_code', self::AMOUNT_MISMATCH)->exists();
+    }
+
     /** @return array<string, string> */
     protected function casts(): array
     {

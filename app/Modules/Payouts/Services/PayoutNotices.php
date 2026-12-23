@@ -46,6 +46,8 @@ final class PayoutNotices
             // A savepoint inside the caller's transaction: the notice commits with the change, or, if it fails, only the notice is dropped.
             DB::transaction(fn () => $this->notifications->notify($userId, $type, $title, $body, [
                 'doctor_profile_id' => $doctorProfileId, 'payout_account_id' => $accountId, 'push_title' => self::PUSH_TITLE, 'push_body' => self::PUSH_BODY,
+                // The only warning in time to object to a redirected payout: also sent to a phone that was not opened lately.
+                'push_always' => '1',
             ]));
         } catch (Throwable $e) {
             Log::warning('Payout account notice not sent', ['type' => $type, 'doctor_profile_id' => $doctorProfileId, 'exception' => $e::class]);
