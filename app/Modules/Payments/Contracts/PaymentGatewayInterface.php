@@ -46,7 +46,13 @@ interface PaymentGatewayInterface
      */
     public function handleWebhook(string $rawBody, array $headers): GatewayEvent;
 
-    /** Submits a refund. PENDING until the provider confirms the money left; FAILED when it refuses. */
+    /**
+     * Submits a refund. PENDING until the provider confirms the money left; FAILED when it refuses.
+     *
+     * FAILED must be final: this submission can never send money afterwards, because Finance may then send it again or pay it by
+     * hand. Anything uncertain (a timeout, an unknown or reversible state) is PENDING. Confirm this with the provider before
+     * connecting it: it is the only real prevention of a double return, the checks here only find one.
+     */
     public function refundPayment(string $providerPaymentId, string $refundReference, int $amount, string $currency): GatewayRefund;
 
     /** What became of a refund, by our reference; null when the provider never received it. Asked before ever submitting again. */

@@ -4,6 +4,7 @@ namespace App\Modules\Payments\Jobs;
 
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -46,6 +47,16 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             ->each(function ($id) {
                 VerifyPayment::dispatch((string) $id, ConfirmedVia::Reconciliation);
             });
+        // Review 6P-6 M-2: an entry without an amount, open or closed, is asked about hourly for 30 days, in case the webhook is lost.
+        DB::table('payments as p')->join('refunds as r', 'r.payment_id', '=', 'p.id')
+            ->where('r.reason_code', 'SERVICE_ISSUE')->where('r.reason_note', Payment::AMOUNT_MISMATCH)->where('r.amount', 0)
+            ->whereIn('r.status', ['REQUESTED', 'CLOSED'])->whereNotNull('p.provider_payment_id')
+            ->whereRaw('COALESCE(r.approved_at, r.created_at) > ?', [now()->subDays(30)])
+            ->where(fn ($q) => $q->whereNull('p.last_verified_at')->orWhere('p.last_verified_at', '<=', now()->subHour()))
+            ->orderByRaw('p.last_verified_at NULLS FIRST, p.created_at')->limit(self::BATCH)->pluck('p.id')
+            ->each(function ($id) {
+                VerifyPayment::dispatch((string) $id, ConfirmedVia::Reconciliation);
+            });
         DB::table('payment_webhooks')->where('signature_valid', true)->whereIn('processing_status', ['RECEIVED', 'FAILED'])->where('received_at', '<=', $before)
             ->orderBy('received_at')->limit(self::BATCH)->pluck('id')
             ->each(function ($id) {
@@ -57,9 +68,16 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             ->each(function ($id) {
                 ProcessRefund::dispatch((string) $id);
             });
-        // D-10f: a return recorded as made another way is checked for a month, in case the provider sends its own after all.
-        Refund::query()->where('returned_manually_at', '>', now()->subDays(30))->whereNull('needs_review_at')
+        // D-10f: a settled refund that could still go back twice (sent more than once, or made another way) is checked for a month.
+        Refund::query()->whereIn('status', ['SUCCEEDED', 'FAILED'])->where('watch_until', '>', now())
+            ->where(fn ($q) => $q->whereNull('review_reason')->orWhere('review_reason', '<>', Refund::RETURNED_TWICE))
             ->where('updated_at', '<=', now()->subHour())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
+            ->each(function ($id) {
+                ProcessRefund::dispatch((string) $id);
+            });
+        // A flagged refund the provider still has on its way is asked about daily, so a late confirmation is not lost (review 6P-6 m-2).
+        Refund::query()->sendable()->where('status', 'PROCESSING')->whereNotNull('needs_review_at')
+            ->where('updated_at', '<=', now()->subDay())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
             ->each(function ($id) {
                 ProcessRefund::dispatch((string) $id);
             });

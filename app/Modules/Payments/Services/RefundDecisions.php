@@ -64,7 +64,7 @@ final class RefundDecisions
             if ($this->payouts->refusal($payment->id, $refund) !== null) {
                 throw new RefundNotDecidable(PayoutCoverage::REASON, 'The doctor may already have been paid this money. It cannot be refunded here; Finance handles it by hand.');
             }
-            $refund->forceFill(['status' => 'APPROVED', 'approved_by' => $staff->id, 'approved_at' => CarbonImmutable::now(), 'decision_note' => $note, 'needs_review_at' => null])->save();
+            $refund->forceFill(['status' => 'APPROVED', 'approved_by' => $staff->id, 'approved_at' => CarbonImmutable::now(), 'decision_note' => $note, ...$refund->review(null)])->save();
             if ($mismatch) {
                 $this->ledger->releaseSuspense($refund, (string) $payment->provider_payment_id);
             }
@@ -79,7 +79,7 @@ final class RefundDecisions
     private function flagDoctorAlreadyPaid(string $refundId, User $staff): void
     {
         $paymentId = Refund::query()->whereKey($refundId)->value('payment_id');
-        if (Refund::query()->whereKey($refundId)->whereNull('needs_review_at')->update(['needs_review_at' => now()]) > 0) {
+        if (Refund::query()->whereKey($refundId)->whereNull('needs_review_at')->update(['needs_review_at' => now(), 'review_reason' => 'DOCTOR_ALREADY_PAID']) > 0) {
             $this->audit->record('refunds.blocked', 'refund', $refundId, ['payment_id' => $paymentId, 'why' => 'DOCTOR_ALREADY_PAID', 'decided_by' => $staff->id]);
             Log::warning('A refund was not approved: the doctor may already be paid', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refundId, 'payment_id' => $paymentId]);
         }
@@ -90,7 +90,7 @@ final class RefundDecisions
         return $this->decide($refundId, $staff, function (Refund $refund, Payment $payment) use ($staff, $note) {
             if ($refund->setAside()) {
                 // The first note stays; every one is in the audit log.
-                $refund->forceFill(['decision_note' => $refund->decision_note ?? $note, 'needs_review_at' => CarbonImmutable::now()])->save();
+                $refund->forceFill(['decision_note' => $refund->decision_note ?? $note, ...$refund->review('REJECTION_RECORDED')])->save();
                 $this->audit->record('refunds.rejection_recorded', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $note]);
 
                 return;

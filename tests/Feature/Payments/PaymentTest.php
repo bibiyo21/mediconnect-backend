@@ -442,9 +442,13 @@ it('stops retrying a refund the gateway never confirms and flags it for a person
         ->and(DB::table('refunds')->whereNotNull('needs_review_at')->count())->toBe(1)
         ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->count())->toBe(1);
     Queue::fake([ProcessRefund::class]);
-    $this->travel(1)->days();
+    $this->travel(23)->hours();
     app()->call([new ReconcilePayments, 'handle']);
     Queue::assertNotPushed(ProcessRefund::class);
+    // Review 6P-6 m-2: from then on it is asked about once a day, so a late confirmation is not lost.
+    $this->travel(2)->hours();
+    app()->call([new ReconcilePayments, 'handle']);
+    Queue::assertPushed(ProcessRefund::class, 1);
 });
 
 it('leaves a wrong captured amount to a person, even on a cancelled booking', function () {
@@ -3250,4 +3254,135 @@ it('keeps two different people on an approval in PostgreSQL too', function () {
 
     expect(fn () => DB::transaction(fn () => DB::table('refund_actions')->update(['status' => 'APPROVED', 'decided_by' => DB::raw('requested_by'), 'decided_at' => now()])))
         ->toThrow(QueryException::class);
+});
+
+/* Review 6P-6: M-1 (every submission number is asked about) and M-2 (an amount found without a webhook). */
+
+/** @return array{appointment: string, payment: string, refund: string} refused once, sent again, the second submission answering $second */
+function resent_return(array $headers, string $slotId, array $finance, string $second): array
+{
+    $case = refused_return($headers, $slotId, $finance);
+    fake_gateway()->settleRefund(provider_id($case['payment']), $case['refund'].'-2', $second);
+    ask($finance, $case['refund'], 'RESEND')->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk();
+
+    return $case;
+}
+
+function provider_answers(array $case, int $attempt, string $status): void
+{
+    fake_gateway()->settleRefund(provider_id($case['payment']), $case['refund'].($attempt === 1 ? '' : "-{$attempt}"), $status);
+}
+
+function expect_returned_twice(string $refundId): void
+{
+    expect(refund_row($refundId))->review_reason->toBe('RETURNED_TWICE')->needs_review_at->not->toBeNull()
+        ->and(refund_postings())->toBe(1)->and(ledger_total())->toBe(0)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->get()->filter(fn ($r) => str_contains((string) json_encode($r), 'RETURNED_TWICE'))->count())->toBe(1);
+}
+
+it('flags a second return when the first submission succeeds after the second was confirmed (M-1 a)', function () {
+    $finance = finance();
+    $case = resent_return($this->headers, $this->slots[0], $finance, 'SUCCEEDED');
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->needs_review_at->toBeNull();
+
+    provider_answers($case, 1, 'SUCCEEDED');
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+    app(SystemRefunds::class)->send($case['refund']);
+
+    expect_returned_twice($case['refund']);
+});
+
+it('keeps the highest number when it goes back to an older submission, and flags both held (M-1 b)', function () {
+    $case = resent_return($this->headers, $this->slots[0], finance(), 'PENDING');
+    provider_answers($case, 1, 'SUCCEEDED');
+    app(SystemRefunds::class)->send($case['refund']);
+
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->send_attempt->toBe(2)->followed_attempt->toBe(1);
+    provider_answers($case, 2, 'SUCCEEDED');
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+    expect_returned_twice($case['refund']);
+});
+
+it('refuses a manual return when a newer submission than the followed one succeeded (M-1 c)', function () {
+    proof_store();
+    $finance = finance();
+    $case = resent_return($this->headers, $this->slots[0], $finance, 'PENDING');
+    provider_answers($case, 2, 'FAILED');
+    provider_answers($case, 1, 'PENDING');
+    app(SystemRefunds::class)->send($case['refund']);
+    provider_answers($case, 1, 'FAILED');
+    app(SystemRefunds::class)->send($case['refund']);
+    expect(refund_row($case['refund']))->status->toBe('FAILED')->send_attempt->toBe(2)->followed_attempt->toBe(1);
+
+    provider_answers($case, 2, 'SUCCEEDED');
+    ask($finance, $case['refund'], 'MANUAL_RETURN', manual_proof())->assertStatus(409)->assertJsonPath('reason_code', 'provider_has_refund');
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->returned_manually_at->toBeNull()->and(refund_postings())->toBe(1);
+
+    provider_answers($case, 1, 'SUCCEEDED');
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+    expect_returned_twice($case['refund']);
+});
+
+it('flags a manual return when a submission the system had moved away from succeeds later (M-1 c)', function () {
+    proof_store();
+    $finance = finance();
+    $case = resent_return($this->headers, $this->slots[0], $finance, 'PENDING');
+    provider_answers($case, 2, 'FAILED');
+    app(SystemRefunds::class)->send($case['refund']);
+    ask($finance, $case['refund'], 'MANUAL_RETURN', manual_proof())->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk();
+
+    provider_answers($case, 2, 'SUCCEEDED');
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+
+    expect_returned_twice($case['refund']);
+});
+
+it('finds an amount for an entry of zero without a webhook, open or closed, at most hourly (M-2)', function (bool $closed) {
+    $case = zero_entry($this->headers, $this->slots[0]);
+    if ($closed) {
+        ask(finance(), $case['refund'], 'CLOSE')->assertOk();
+        answer_to(finance(), $case['refund'])->assertOk();
+    }
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+    $verified = DB::table('payments')->where('id', $case['payment'])->value('last_verified_at');
+    expect($verified)->not->toBeNull();
+
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, 500);
+    $this->travel(10)->minutes();
+    app(ReconcilePayments::class)->handle();
+    expect(refund_row($case['refund'])->amount)->toBe(0)->and(DB::table('payments')->where('id', $case['payment'])->value('last_verified_at'))->toBe($verified);
+
+    $this->travel(60)->minutes();
+    app(ReconcilePayments::class)->handle();
+    app(ReconcilePayments::class)->handle();
+
+    expect(refund_row($case['refund']))->status->toBe('REQUESTED')->amount->toBe(500)
+        ->and(app(PaymentLedger::class)->heldInSuspense($case['payment'], 'PHP'))->toBe(500)
+        ->and(DB::table('payment_transactions')->count())->toBe(1);
+})->with(['open' => false, 'closed' => true]);
+
+it('gives a followed return a new deadline and still hears a late confirmation after flagging it (m-2)', function () {
+    $finance = finance();
+    $case = refused_return($this->headers, $this->slots[0], $finance);
+    $this->travel(5)->days();
+    provider_answers($case, 1, 'PENDING');
+    ask(finance(), $case['refund'], 'RESEND')->assertStatus(409)->assertJsonPath('reason_code', 'provider_has_refund');
+    app(SystemRefunds::class)->send($case['refund']);
+    expect(refund_row($case['refund']))->status->toBe('PROCESSING')->needs_review_at->toBeNull();
+
+    $this->travel(4)->days();
+    app(ReconcilePayments::class)->handle();
+    expect(refund_row($case['refund']))->review_reason->toBe('UNCONFIRMED');
+
+    provider_answers($case, 1, 'SUCCEEDED');
+    $this->travel(25)->hours();
+    app(ReconcilePayments::class)->handle();
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->needs_review_at->toBeNull()->and(refund_postings())->toBe(1);
 });

@@ -58,7 +58,7 @@ final class FinanceActions
     public static function possible(Refund $refund): array
     {
         return match (true) {
-            ! $refund->setAside() => [],
+            ! $refund->setAside(), $refund->review_reason === Refund::RETURNED_TWICE => [],
             $refund->amount === 0 && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::CLOSE],
             $refund->amount > 0 && $refund->status === 'FAILED' => [self::RESEND, self::MANUAL_RETURN],
             default => [],
@@ -235,13 +235,15 @@ final class FinanceActions
         if ($this->ledger->heldInSuspense($payment->id, $refund->currency) !== 0) {
             throw new RefundNotDecidable('amount_received', 'Money was received, so this entry cannot be closed. It must be returned.');
         }
-        $refund->forceFill(['status' => 'CLOSED', 'approved_by' => $staff->id, 'approved_at' => now(), 'rejected_by' => null, 'rejected_at' => null, 'needs_review_at' => null])->save();
+        $refund->forceFill(['status' => 'CLOSED', 'approved_by' => $staff->id, 'approved_at' => now(), 'rejected_by' => null, 'rejected_at' => null, ...$refund->review(null)])->save();
         $this->notices->checked($payment);
     }
 
     private function resend(Refund $refund): void
     {
-        $refund->forceFill(['status' => 'APPROVED', 'send_attempt' => $refund->send_attempt + 1, 'resent_at' => now(), 'provider_refund_id' => null, 'needs_review_at' => null])->save();
+        $next = $refund->send_attempt + 1;
+        $refund->forceFill(['status' => 'APPROVED', 'send_attempt' => $next, 'followed_attempt' => $next, 'resent_at' => now(),
+            'watch_until' => now()->addDays(Refund::WATCH_DAYS), 'provider_refund_id' => null, ...$refund->review(null)])->save();
         DB::afterCommit(function () use ($refund) {
             ProcessRefund::dispatch($refund->id);
         });
@@ -252,7 +254,7 @@ final class FinanceActions
         if ($row->proof_scan_status !== 'CLEAN') {
             throw new RefundNotDecidable('proof_not_available', 'The proof has not passed the malware scan.');
         }
-        $refund->forceFill(['status' => 'SUCCEEDED', 'returned_manually_at' => now(), 'needs_review_at' => null])->save();
+        $refund->forceFill(['status' => 'SUCCEEDED', 'returned_manually_at' => now(), 'watch_until' => now()->addDays(Refund::WATCH_DAYS), ...$refund->review(null)])->save();
         // As in SystemRefunds: a wrong amount was never captured, so refunded_amount does not carry it.
         if ($refund->getAttribute('reason_note') !== Payment::AMOUNT_MISMATCH) {
             $total = $payment->refunded_amount + $refund->amount;

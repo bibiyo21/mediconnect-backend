@@ -104,6 +104,8 @@ final class PaymentSettlement
             return false;
         }
         $answer = $this->gateway->verifyPayment($payment->provider_payment_id);
+        // Reconciliation asks again no sooner than an hour from now, and other payments get their turn.
+        Payment::query()->whereKey($paymentId)->update(['last_verified_at' => now()]);
         if ($answer === null || $answer->status !== PaymentStatus::Paid || ! $answer->hasUsableMoney()) {
             return false;
         }
@@ -118,7 +120,7 @@ final class PaymentSettlement
                 }
                 $this->ledger->suspense($locked, $answer->amount, $answer->currency);
                 $refund->forceFill(['status' => 'REQUESTED', 'amount' => $answer->amount, 'currency' => $answer->currency,
-                    'approved_by' => null, 'approved_at' => null, 'needs_review_at' => null])->save();
+                    'approved_by' => null, 'approved_at' => null, ...$refund->review(null)])->save();
                 DB::table('refund_actions')->where('refund_id', $refund->id)->where('status', 'PENDING')
                     ->update(['status' => 'REJECTED', 'decided_at' => now(), 'decision_note' => 'The provider reported an amount.', 'updated_at' => now()]);
                 $this->audit->record('refunds.amount_received', 'refund', $refund->id, ['payment_id' => $locked->id, 'amount' => $answer->amount], system: true);

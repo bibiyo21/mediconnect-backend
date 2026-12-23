@@ -25,7 +25,10 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $decision_note
  * @property CarbonImmutable|null $needs_review_at
  * @property CarbonImmutable $created_at
- * @property int $send_attempt which submission to the provider this is; above 1 only after Finance sent it again (D-10f)
+ * @property int $send_attempt the highest submission number used; above 1 only after Finance sent it again (D-10f). Never lowered
+ * @property int|null $followed_attempt the submission whose answer counts; null means the highest
+ * @property CarbonImmutable|null $watch_until until when a settled refund is checked for a second return
+ * @property string|null $review_reason why needs_review_at is set
  * @property CarbonImmutable|null $resent_at
  * @property CarbonImmutable|null $returned_manually_at set when the money went back another way (D-10f)
  */
@@ -42,7 +45,29 @@ class Refund extends Model
     /** reason_note of the SERVICE_ISSUE refunds Finance settles (D-10d): money of a wrong amount, or a second charge. */
     public const SET_ASIDE = [Payment::AMOUNT_MISMATCH, 'DUPLICATE_PAYMENT'];
 
+    /** Money went back twice (or may): sticky, because nothing built yet settles it. */
+    public const RETURNED_TWICE = 'RETURNED_TWICE';
+
+    /** How long a refund with more than one possible return stays under check. */
+    public const WATCH_DAYS = 30;
+
     protected $guarded = ['*'];
+
+    public function followed(): int
+    {
+        return $this->followed_attempt ?? $this->send_attempt ?? 1;
+    }
+
+    /**
+     * The columns that flag it for a person (or, with null, clear the flag). A second return is never overwritten or cleared.
+     *
+     * @return array<string, mixed>
+     */
+    public function review(?string $why): array
+    {
+        return $this->review_reason === self::RETURNED_TWICE ? []
+            : ['needs_review_at' => $why === null ? null : CarbonImmutable::now(), 'review_reason' => $why];
+    }
 
     public function setAside(): bool
     {
@@ -76,6 +101,6 @@ class Refund extends Model
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'send_attempt' => 'integer', 'resent_at' => 'immutable_datetime', 'returned_manually_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
+        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'send_attempt' => 'integer', 'followed_attempt' => 'integer', 'watch_until' => 'immutable_datetime', 'resent_at' => 'immutable_datetime', 'returned_manually_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
     }
 }
