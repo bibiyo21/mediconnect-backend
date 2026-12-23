@@ -194,6 +194,21 @@ final class OtpService
         return $challenge;
     }
 
+    /** Holds the account's open codes of one purpose until the transaction ends, in id order so two password changes cannot deadlock. */
+    public function lockOpen(string $userId, OtpPurpose $purpose): void
+    {
+        OtpChallenge::where('user_id', $userId)->where('purpose', $purpose)->whereIn('status', [OtpStatus::Pending, OtpStatus::Verified])
+            ->orderBy('id')->lockForUpdate()->pluck('id');
+    }
+
+    /** A code or proof asked for before a password change must not set the password again (review 6P-2 s-2). */
+    public function voidOpen(string $userId, OtpPurpose $purpose): void
+    {
+        $this->lockOpen($userId, $purpose);
+        OtpChallenge::where('user_id', $userId)->where('purpose', $purpose)->whereIn('status', [OtpStatus::Pending, OtpStatus::Verified])
+            ->update(['status' => OtpStatus::Failed]);
+    }
+
     /** Once per lock: the lock row is written under the destination lock, so one request per lock gets here. Best effort. */
     private function sendLockNotice(OtpChallenge $challenge, int $minutes): void
     {

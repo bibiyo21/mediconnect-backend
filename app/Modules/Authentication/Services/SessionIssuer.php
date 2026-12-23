@@ -40,6 +40,22 @@ final class SessionIssuer
             : $this->issueNativeTokens($request, $user, $deviceInfo, $fullAccess);
     }
 
+    /**
+     * Signs in only while the account row, locked, still passes $unchanged: a password change waits for this sign-in and then ends it,
+     * or has already happened and refuses it (review 6P-2 s-2).
+     *
+     * @param  array{platform?: string|null, name?: string|null, app_version?: string|null}  $deviceInfo
+     * @param  callable(string): bool  $unchanged  given the stored password hash
+     */
+    public function signInUnlessChanged(callable $unchanged, Request $request, User $user, array $deviceInfo, bool $fullAccess, ?bool $web = null): ?IssuedSession
+    {
+        return DB::transaction(function () use ($unchanged, $request, $user, $deviceInfo, $fullAccess, $web) {
+            $hash = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail()->password;
+
+            return $unchanged($hash) ? $this->signIn($request, $user, $deviceInfo, $fullAccess, $web) : null;
+        });
+    }
+
     public function isWebClient(Request $request): bool
     {
         return EnsureFrontendRequestsAreStateful::fromFrontend($request);

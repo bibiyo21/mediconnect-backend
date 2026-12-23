@@ -2451,3 +2451,18 @@ it('starts no payment outside local and testing until both return addresses are 
     'app scheme' => ['mediconnect://payments/return', 'https://web.example.test/return', 503],
     'both https' => ['https://app.example.test/return', 'https://web.example.test/return', 201],
 ]);
+
+it('hands out no payment link when money is set aside while the provider is answering (review 6P-2 n-6)', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $flagged = false;
+    // The gateway answer is stored in the attempt row, after the first "under review" check.
+    DB::listen(function ($query) use (&$flagged) {
+        if (! $flagged && str_contains($query->sql, 'payment_attempts')) {
+            $flagged = true;
+            DB::table('payments')->update(['failure_code' => Payment::AMOUNT_MISMATCH]);
+        }
+    });
+
+    pay($this->headers, $booking['appointment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
+    expect($flagged)->toBeTrue();
+});

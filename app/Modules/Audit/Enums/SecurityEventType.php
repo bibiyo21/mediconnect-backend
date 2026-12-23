@@ -13,6 +13,7 @@ enum SecurityEventType: string
     case OtpLocked = 'OTP_LOCKED';
     case PasswordReset = 'PASSWORD_RESET';
     case PasswordChanged = 'PASSWORD_CHANGED';
+    case PasswordCheckFailed = 'PASSWORD_CHECK_FAILED';
     case DeviceRevoked = 'DEVICE_REVOKED';
     case SuspendedAccountLogin = 'SUSPENDED_ACCOUNT_LOGIN';
     case ContactChanged = 'CONTACT_CHANGED';
@@ -32,7 +33,7 @@ enum SecurityEventType: string
     {
         return match ($this) {
             self::RefreshTokenReuse, self::MalwareDetected, self::RealtimeTerminationFailed, self::RealtimeReconcileFailed, self::RealtimeChannelAnomaly => Severity::High,
-            self::PaymentWebhookRejected, self::LoginFailed, self::MfaFailed, self::OtpLocked, self::SuspendedAccountLogin, self::RecoveryCodeUsed, self::RealtimeSubscriptionDenied, self::RealtimeReconcileRevoked, self::RealtimeManualTerminate => Severity::Warning,
+            self::PaymentWebhookRejected, self::LoginFailed, self::PasswordCheckFailed, self::MfaFailed, self::OtpLocked, self::SuspendedAccountLogin, self::RecoveryCodeUsed, self::RealtimeSubscriptionDenied, self::RealtimeReconcileRevoked, self::RealtimeManualTerminate => Severity::Warning,
             default => Severity::Info,
         };
     }

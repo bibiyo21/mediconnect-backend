@@ -15,6 +15,6 @@ final class DeletionStatusRequest extends FormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
-        return ['receipt' => ['required', 'uuid']];
+        return ['receipt' => ['required', 'uuid:4']];
     }
 }

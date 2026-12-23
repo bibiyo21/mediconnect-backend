@@ -10,6 +10,7 @@ use App\Modules\Authentication\Http\Requests\ConfirmContactChangeRequest;
 use App\Modules\Authentication\Http\Requests\RequestContactChangeCodeRequest;
 use App\Modules\Authentication\Http\Resources\AccountResource;
 use App\Modules\Authentication\Models\PersonalAccessToken;
+use App\Modules\Authentication\Services\CurrentPassword;
 use App\Modules\Authentication\Services\Destination;
 use App\Modules\Authentication\Services\DeviceRevocation;
 use App\Modules\Authentication\Services\OtpService;
@@ -22,7 +23,6 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -37,6 +37,7 @@ final class ContactChangeController
         private readonly OtpService $otp,
         private readonly Accounts $accounts,
         private readonly SendsOneTimeMessages $messages,
+        private readonly CurrentPassword $currentPassword,
     ) {}
 
     public function requestCode(RequestContactChangeCodeRequest $request): JsonResponse
@@ -44,9 +45,7 @@ final class ContactChangeController
         /** @var User $user */
         $user = $request->user();
 
-        if (! Hash::check((string) $request->input('current_password'), $user->password)) {
-            throw ValidationException::withMessages(['current_password' => ['The password is incorrect.']]);
-        }
+        $this->currentPassword->confirm($user, (string) $request->input('current_password'));
 
         $destination = $request->destination();
         $field = $destination->channel === DeliveryChannel::Email ? 'email' : 'mobile';

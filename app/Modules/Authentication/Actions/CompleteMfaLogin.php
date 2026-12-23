@@ -29,7 +29,7 @@ final class CompleteMfaLogin
         $pending = $this->pending->find($challengeId);
         $user = $pending ? User::find($pending['user_id']) : null;
 
-        if ($pending === null || $user === null || ! $user->isActive()) {
+        if ($pending === null || $user === null || ! $user->isActive() || ! $this->pending->samePassword($pending, $user->password)) {
             throw AuthFailure::invalidCode();
         }
 
@@ -48,7 +48,8 @@ final class CompleteMfaLogin
 
         $this->pending->finish($challengeId);
 
-        $session = $this->issuer->signIn($request, $user, $pending['device'], fullAccess: true, web: $web);
+        $session = $this->issuer->signInUnlessChanged(fn (string $hash) => $this->pending->samePassword($pending, $hash),
+            $request, $user, $pending['device'], fullAccess: true, web: $web) ?? throw AuthFailure::invalidCode();
         $this->accounts->recordLogin($user);
         $this->securityEvents->record(SecurityEventType::LoginSucceeded, $user->id, ['device_id' => $session->device->id, 'mfa' => true]);
 

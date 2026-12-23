@@ -55,10 +55,16 @@ final class AttemptLogin
         }
 
         if ($this->mfa->isEnrolled($user)) {
-            return $this->pending->start($user->id, $deviceInfo, web: $this->issuer->isWebClient($request));
+            return $this->pending->start($user->id, $user->password, $deviceInfo, web: $this->issuer->isWebClient($request));
         }
 
-        $session = $this->issuer->signIn($request, $user, $deviceInfo, $this->mfa->accessIsFull($user, mfaJustVerified: false));
+        $session = $this->issuer->signInUnlessChanged(fn (string $hash) => $hash === $user->password, $request, $user, $deviceInfo,
+            $this->mfa->accessIsFull($user, mfaJustVerified: false));
+        if ($session === null) {
+            $this->securityEvents->record(SecurityEventType::LoginFailed, $user->id);
+
+            throw AuthFailure::invalidCredentials();
+        }
         $this->accounts->recordLogin($user);
         $this->securityEvents->record(SecurityEventType::LoginSucceeded, $user->id, ['device_id' => $session->device->id]);
 

@@ -18,7 +18,7 @@ final class AccountDeletionRequest extends FormRequest
         return [
             'current_password' => ['required', 'string', 'max:128'],
             // A new random UUID per request. Only its hash is kept: it answers POST /auth/account/deletion-status.
-            'receipt' => ['sometimes', 'uuid'],
+            'receipt' => ['sometimes', 'uuid:4'],
         ];
     }
 }

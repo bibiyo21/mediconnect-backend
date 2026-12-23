@@ -58,7 +58,17 @@ final class PaymentCheckout implements AppointmentPaymentOffer
             throw $e;
         }
 
+        // Money set aside while the provider was answering: the link is not handed out. Reconciliation closes the payment (review 6P-2 n-6).
+        if (Payment::underReview($appointmentId)) {
+            throw $this->underReview();
+        }
+
         return $payment->refresh();
+    }
+
+    private function underReview(): PaymentNotAllowed
+    {
+        return new PaymentNotAllowed('payment_under_review', 'A payment for this booking is being checked by our finance team. Please do not pay again.');
     }
 
     /**
@@ -156,7 +166,7 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         }
         // Before the open payment is handed out again: nothing may be paid on top of money Finance is checking.
         if (Payment::underReview($appointmentId)) {
-            throw new PaymentNotAllowed('payment_under_review', 'A payment for this booking is being checked by our finance team. Please do not pay again.');
+            throw $this->underReview();
         }
         $open = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->whereIn('status', PaymentStatus::open())->lockForUpdate()->first();
         if ($open !== null) {

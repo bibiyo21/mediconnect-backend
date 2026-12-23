@@ -48,6 +48,17 @@ function native_login(User $user, string $platform = 'IOS'): TestResponse
     ]);
 }
 
+/** A browser (cookie) sign-in: send the returned Origin with each request. */
+function cookie_session(User $user, string $password = TEST_PASSWORD): array
+{
+    app('auth')->forgetGuards();
+    test()->postJson('/api/v1/auth/login', ['identifier' => $user->email, 'password' => $password], ['Origin' => WEB_ORIGIN])
+        ->assertOk()->assertJsonMissingPath('data.tokens');
+    app('auth')->forgetGuards();
+
+    return ['Origin' => WEB_ORIGIN];
+}
+
 function bearer(string $token): array
 {
     return ['Authorization' => 'Bearer '.$token];

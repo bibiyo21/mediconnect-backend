@@ -5,6 +5,7 @@ namespace App\Modules\Authentication\Http\Controllers;
 use App\Modules\Audit\Contracts\RecordsSecurityEvents;
 use App\Modules\Audit\Enums\SecurityEventType;
 use App\Modules\Authentication\Http\Requests\AccountDeletionRequest;
+use App\Modules\Authentication\Services\CurrentPassword;
 use App\Modules\Authentication\Services\DeviceRevocation;
 use App\Modules\Notifications\Contracts\SendsOneTimeMessages;
 use App\Modules\Rbac\Enums\Role;
@@ -14,7 +15,6 @@ use App\Shared\Enums\DeliveryChannel;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -26,14 +26,12 @@ use Illuminate\Validation\ValidationException;
  */
 final class AccountDeletionController
 {
-    public function __invoke(AccountDeletionRequest $request, Accounts $accounts, DeviceRevocation $revocation, RecordsSecurityEvents $events, SendsOneTimeMessages $messages): JsonResponse
+    public function __invoke(AccountDeletionRequest $request, Accounts $accounts, DeviceRevocation $revocation, RecordsSecurityEvents $events, SendsOneTimeMessages $messages, CurrentPassword $currentPassword): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
 
-        if (! Hash::check((string) $request->input('current_password'), $user->password)) {
-            throw ValidationException::withMessages(['current_password' => ['The password is incorrect.']]);
-        }
+        $currentPassword->confirm($user, (string) $request->input('current_password'));
 
         // Staff and clinician accounts carry operational responsibilities; an administrator closes them.
         if ($user->getRoleNames()->contains(fn (string $role) => $role !== Role::Patient->value)) {

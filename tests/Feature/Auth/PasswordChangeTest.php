@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Rbac\Enums\Role;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
@@ -10,6 +11,7 @@ beforeEach(function () {
     seed_roles();
     $this->messages = fake_messages();
     $this->patient = patient_account();
+    $this->patient->forceFill(['mobile_e164' => '+639171234567', 'mobile_verified_at' => now()])->save();
 });
 
 function new_password(string $current, string $new = 'Another-pass-2027'): array
@@ -19,13 +21,20 @@ function new_password(string $current, string $new = 'Another-pass-2027'): array
 
 it('changes the password, keeps this sign-in and ends every other one, with an event and a notice', function (string $how) {
     $other = native_login($this->patient)->json('data.tokens');
-    $headers = $how === 'bearer' ? bearer(native_login($this->patient)->json('data.tokens.access_token')) : session_for($this->patient);
+    $headers = $how === 'bearer' ? bearer(native_login($this->patient)->json('data.tokens.access_token')) : cookie_session($this->patient);
     app('auth')->forgetGuards();
+    $sessionId = session()->getId();
 
     $this->postJson('/api/v1/auth/change-password', new_password(TEST_PASSWORD), $headers)->assertOk();
 
     expect(Hash::check('Another-pass-2027', $this->patient->fresh()->password))->toBeTrue()
         ->and(DB::table('security_events')->where('event_type', 'PASSWORD_CHANGED')->count())->toBe(1);
+    if ($how === 'cookie') {
+        // A new session id, and the browser that made the change stays signed in.
+        expect(session()->getId())->not->toBe($sessionId);
+    }
+    $sent = collect($this->messages->notices)->filter(fn (array $n) => str_contains($n['notice'], 'password was changed'))->pluck('destination');
+    expect($sent->all())->toEqualCanonicalizing([$this->patient->email, $this->patient->mobile_e164]);
     app('auth')->forgetGuards();
     $this->getJson('/api/v1/auth/me', $headers)->assertOk();
     fresh_session();
@@ -79,3 +88,68 @@ it('tells the holder of the receipt that the deletion was received, without canc
 it('refuses a receipt that is not a UUID', function () {
     $this->postJson('/api/v1/auth/account/deletion-status', ['receipt' => 'guess'])->assertStatus(422);
 });
+
+/* Review 6P-2 s-2: what was opened before a password change stops working. */
+
+it('voids a reset code and a reset proof opened before the change', function (bool $verified) {
+    $challenge = $this->postJson('/api/v1/auth/forgot-password', ['email' => $this->patient->email])->assertStatus(202)->json('data.challenge_id');
+    $code = $this->messages->lastCodeFor($this->patient->email);
+    $token = $verified ? $this->postJson('/api/v1/auth/otp/verify', ['challenge_id' => $challenge, 'code' => $code])->assertOk()->json('data.verification_token') : null;
+    $headers = session_for($this->patient);
+    $this->postJson('/api/v1/auth/change-password', new_password(TEST_PASSWORD), $headers)->assertOk();
+    fresh_session();
+
+    if ($token === null) {
+        $this->postJson('/api/v1/auth/otp/verify', ['challenge_id' => $challenge, 'code' => $code])->assertStatus(422);
+    } else {
+        $this->postJson('/api/v1/auth/reset-password', ['email' => $this->patient->email, 'verification_token' => $token,
+            'password' => 'Attacker-pass-2027', 'password_confirmation' => 'Attacker-pass-2027'])->assertStatus(422);
+    }
+    expect(Hash::check('Another-pass-2027', $this->patient->fresh()->password))->toBeTrue();
+})->with(['code' => false, 'proof' => true]);
+
+it('refuses to finish a sign-in that used the old password and waits for the authenticator', function () {
+    $admin = account(Role::Admin);
+    [$secret, , $access] = enroll_mfa($admin);
+    $waiting = native_login($admin)->json('data.mfa_challenge_id');
+    fresh_session();
+    $this->postJson('/api/v1/auth/change-password', new_password(TEST_PASSWORD), bearer($access))->assertOk();
+    fresh_session();
+    $devices = DB::table('user_devices')->where('user_id', $admin->id)->count();
+    $this->travel(31)->seconds();
+
+    $this->postJson('/api/v1/auth/mfa/verify', ['mfa_challenge_id' => $waiting, 'code' => current_totp($secret)])->assertStatus(422);
+
+    expect(DB::table('user_devices')->where('user_id', $admin->id)->count())->toBe($devices);
+});
+
+it('refuses a sign-in whose password changed between the check and the session', function () {
+    $changed = false;
+    // The second-factor lookup runs after the password check and before the sign-in.
+    DB::listen(function ($query) use (&$changed) {
+        if (! $changed && str_contains($query->sql, 'mfa')) {
+            $changed = true;
+            DB::table('users')->where('id', $this->patient->id)->update(['password' => Hash::make('Another-pass-2027')]);
+        }
+    });
+
+    native_login($this->patient)->assertStatus(401);
+
+    expect($changed)->toBeTrue()->and(DB::table('user_devices')->where('user_id', $this->patient->id)->count())->toBe(0);
+});
+
+it('leaves a security event for a wrong current password, wherever it is asked (review 6P-2 s-3)', function (string $method, string $uri, array $body) {
+    $headers = session_for($this->patient);
+
+    $this->json($method, $uri, [...$body, 'current_password' => 'not-it-at-all-1'], $headers)->assertStatus(422)->assertJsonValidationErrorFor('current_password', 'errors');
+
+    expect(DB::table('security_events')->where('event_type', 'PASSWORD_CHECK_FAILED')->where('user_id', $this->patient->id)->value('severity'))->toBe('WARNING');
+})->with([
+    'change password' => ['POST', '/api/v1/auth/change-password', ['password' => 'Another-pass-2027', 'password_confirmation' => 'Another-pass-2027']],
+    'account deletion' => ['POST', '/api/v1/auth/account/deletion-request', []],
+    'contact change' => ['POST', '/api/v1/auth/contact/otp', ['email' => 'new@example.test']],
+]);
+
+it('accepts only a random (version 4) receipt (review 6P-2 n-4)', function (string $receipt) {
+    $this->postJson('/api/v1/auth/account/deletion-status', ['receipt' => $receipt])->assertStatus(422);
+})->with(['00000000-0000-0000-0000-000000000000', '019f0000-0000-7000-8000-000000000000']);

@@ -1,5 +1,7 @@
 <?php
 
+use App\Shared\Http\Middleware\EnsureExpectedAccount;
+use Illuminate\Auth\Middleware\Authenticate;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -23,7 +25,7 @@ function child_form(): array
 }
 
 it('refuses a write meant for another account, before anything is stored, for tokens and cookie sessions', function (string $how) {
-    $headers = $how === 'bearer' ? bearer(native_login($this->ben)->json('data.tokens.access_token')) : session_for($this->ben);
+    $headers = $how === 'bearer' ? bearer(native_login($this->ben)->json('data.tokens.access_token')) : cookie_session($this->ben);
     app('auth')->forgetGuards();
     $before = [DB::table('dependents')->count(), DB::table('patient_profiles')->count(), DB::table('idempotency_keys')->count()];
 
@@ -88,4 +90,20 @@ it('is in the contract on signed-in operations only', function () {
     expect($names($contract['paths']['/patients/me']['patch']))->toContain('X-Account-Id')
         ->and($contract['paths']['/patients/me']['patch']['responses'])->toHaveKey('409')
         ->and($names($contract['paths']['/auth/login']['post']))->not->toContain('X-Account-Id');
+});
+
+it('sits directly after sign-in on every route that needs one (review 6P-2 n-3)', function () {
+    $router = app('router');
+    $wrong = [];
+    foreach ($router->getRoutes() as $route) {
+        $middleware = array_values($router->gatherRouteMiddleware($route));
+        foreach ($middleware as $i => $name) {
+            if (is_string($name) && str_starts_with($name, Authenticate::class.':')
+                && str_starts_with($route->uri(), 'api/') && ($middleware[$i + 1] ?? null) !== EnsureExpectedAccount::class) {
+                $wrong[] = $route->uri();
+            }
+        }
+    }
+
+    expect($wrong)->toBe([]);
 });

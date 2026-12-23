@@ -29,11 +29,15 @@ final class ResetPassword
     public function handle(Destination $destination, string $verificationToken, string $password): void
     {
         $userId = DB::transaction(function () use ($destination, $verificationToken, $password) {
-            $this->otp->consume($verificationToken, OtpPurpose::ResetPassword, $destination);
-
             $user = $destination->channel === DeliveryChannel::Email
                 ? $this->accounts->findByEmail($destination->value)
                 : $this->accounts->findByMobile($destination->phoneNumber() ?? throw AuthFailure::invalidVerificationToken());
+
+            // All of the account's open codes first: two resets (email and mobile) then wait for each other instead of deadlocking.
+            if ($user !== null) {
+                $this->otp->lockOpen($user->id, OtpPurpose::ResetPassword);
+            }
+            $this->otp->consume($verificationToken, OtpPurpose::ResetPassword, $destination);
 
             if ($user === null || ! $user->isActive()) {
                 throw AuthFailure::invalidVerificationToken();
@@ -41,6 +45,7 @@ final class ResetPassword
 
             $this->accounts->changePassword($user, $password);
             $this->revocation->revokeEverything($user);
+            $this->otp->voidOpen($user->id, OtpPurpose::ResetPassword);
 
             return $user->id;
         });
