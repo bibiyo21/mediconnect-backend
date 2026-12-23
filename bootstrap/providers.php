@@ -20,6 +20,7 @@ use App\Modules\Reporting\Providers\ReportingServiceProvider;
 use App\Modules\Scheduling\Providers\SchedulingServiceProvider;
 use App\Modules\Specialties\Providers\SpecialtiesServiceProvider;
 use App\Modules\Users\Providers\UsersServiceProvider;
+use App\Modules\Video\Providers\VideoServiceProvider;
 use App\Modules\WalkIns\Providers\WalkInsServiceProvider;
 use App\Providers\AppServiceProvider;
 
@@ -45,6 +46,7 @@ return [
     AppointmentsServiceProvider::class,
     PaymentsServiceProvider::class,
     PayoutsServiceProvider::class,
+    VideoServiceProvider::class,
     HmoServiceProvider::class,
     AccreditationServiceProvider::class,
     ReportingServiceProvider::class,
