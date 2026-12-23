@@ -87,7 +87,7 @@ it('lets a SUPER_ADMIN reset a staff member, ends their sessions and makes them 
     $refresh = second_factor($target, ['recovery_code' => $codes[0]])->assertOk()->json('data.tokens.refresh_token');
     $key = (string) Str::uuid7();
 
-    mfa_reset($headers, $target, $key)->assertOk()->assertExactJson(['success' => true, 'data' => ['status' => 'RESET', 'request_id' => null],
+    mfa_reset($headers, $target, $key)->assertOk()->assertExactJson(['success' => true, 'data' => ['status' => 'RESET', 'request_id' => null, 'setup_url' => null],
         'message' => 'Two-step verification was reset. The person sets it up again at the next sign-in.', 'meta' => []]);
     mfa_reset($headers, $target, $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
 
