@@ -22,7 +22,8 @@ final readonly class IssuedSession
     {
         $data = [
             'device_id' => $this->device->id,
-            'mfa' => ['setup_required' => ! $this->fullAccess],
+            // `setup_url`: where to set two-step sign-in up, when it is required and the address is configured.
+            'mfa' => ['setup_required' => ! $this->fullAccess, 'setup_url' => $this->fullAccess ? null : config('authentication.mfa.setup_url')],
         ];
 
         if (! $this->web) {

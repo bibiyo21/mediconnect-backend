@@ -121,6 +121,12 @@ return [
         'limits' => ['write_per_minute' => 20, 'read_per_minute' => 60],
     ],
 
+    /*
+     | Review 6P-4 m-2: an account that lost FINANCE_OFFICER or SUPER_ADMIN this many days ago or less still needs a second SUPER_ADMIN to
+     | reset its two-step sign-in, so removing the role first is not a one-person way around.
+     */
+    'mfa_reset' => ['lost_role_days' => 30],
+
     'grants' => [
         'ADMIN' => [
             'users.view' => 'G',

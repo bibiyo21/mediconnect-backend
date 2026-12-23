@@ -37,6 +37,9 @@ return [
         'max_attempts' => 5,
         'step_up_minutes' => 5,
         'recovery_codes' => 10,
+        // The page where staff, doctors too, set up two-step sign-in (the administration console). Sent in the sign-in answer and the
+        // reset notice; empty leaves it out (review 6P-4 m-3).
+        'setup_url' => env('MFA_SETUP_URL') ?: null,
     ],
 
     'password' => [

@@ -207,3 +207,100 @@ it('limits password guesses at two-step setup per account, without spending the 
     app('auth')->forgetGuards();
     native_login(account(Role::Admin))->assertOk();
 });
+
+/* Review 6P-4 m-2 to m-5 and nits n-1, n-3, n-4. */
+
+function set_roles(array $headers, User $target, array $roles): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->putJson("/api/v1/admin/users/{$target->id}/roles", ['roles' => $roles, 'reason' => 'Team change'], $headers);
+}
+
+it('still needs two people to reset an account that lost FINANCE_OFFICER in the last 30 days', function (array $kept) {
+    [, $headers] = admin_session(Role::SuperAdmin);
+    [, $others] = admin_session(Role::SuperAdmin);
+    $target = account(Role::FinanceOfficer);
+    enroll_mfa($target);
+    set_roles($headers, $target, $kept)->assertOk();
+
+    $id = mfa_reset($headers, $target)->assertStatus(202)->json('data.request_id');
+    expect(DB::table('mfa_factors')->where('user_id', $target->id)->value('confirmed_at'))->not->toBeNull()
+        ->and(DB::table('role_grant_requests')->where('id', $id)->value('role'))->toBe('FINANCE_OFFICER');
+    approve_reset($id, $headers)->assertForbidden();
+    approve_reset($id, $others)->assertOk();
+    expect(DB::table('mfa_factors')->where('user_id', $target->id)->value('confirmed_at'))->toBeNull();
+})->with([
+    'no role left' => [[]],
+    'another staff role' => [['SUPPORT_AGENT']],
+]);
+
+it('resets in one step again 30 days after the role was removed, and tells whoever approves the grant about it', function () {
+    [, $headers] = admin_session(Role::SuperAdmin);
+    $target = account(Role::FinanceOfficer);
+    enroll_mfa($target);
+    set_roles($headers, $target, ['SUPPORT_AGENT'])->assertOk();
+    $this->travel(31)->days();
+    [, $headers] = admin_session(Role::SuperAdmin);
+    [, $approver] = admin_session(Role::SuperAdmin);
+
+    mfa_reset($headers, $target)->assertOk();
+    app('auth')->forgetGuards();
+    $id = $this->postJson('/api/v1/admin/role-grant-requests', ['user_id' => $target->id, 'role' => 'FINANCE_OFFICER', 'reason' => 'Back in finance'], [...$headers, 'Idempotency-Key' => (string) Str::uuid7()])
+        ->assertCreated()->json('data.id');
+    $resetAt = now()->utc()->toIso8601ZuluString();
+    app('auth')->forgetGuards();
+
+    $this->getJson("/api/v1/admin/role-grant-requests/{$id}", $approver)->assertOk()->assertJsonPath('data.target_mfa_reset_at', $resetAt);
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/role-grant-requests', $approver)->assertOk()->assertJsonPath('data.0.target_mfa_reset_at', $resetAt);
+});
+
+it('tells the owner of a Finance or SUPER_ADMIN account when a reset is requested', function () {
+    [, $headers] = admin_session(Role::SuperAdmin);
+    $target = account(Role::FinanceOfficer);
+    enroll_mfa($target);
+
+    mfa_reset($headers, $target)->assertStatus(202);
+
+    expect(DB::table('notifications')->where('type', 'rbac.mfa_reset_requested')->pluck('notifiable_id')->all())->toBe([$target->id]);
+});
+
+it('tells the owner when new recovery codes are made, without any code', function () {
+    $user = account(Role::Admin);
+    [$secret, , $access] = enroll_mfa($user);
+    $this->travel(31)->seconds();
+    app('auth')->forgetGuards();
+    $this->postJson('/api/v1/auth/mfa/step-up', ['code' => current_totp($secret)], bearer($access))->assertOk();
+    $codes = new_codes(bearer($access))->assertOk()->json('data.recovery_codes');
+
+    $notices = collect($this->messages->notices)->filter(fn (array $n) => str_contains($n['notice'], 'New recovery codes'));
+    expect($notices->pluck('destination')->all())->toContain($user->email)->and((string) json_encode($notices->values()))->not->toContain($codes[0]);
+});
+
+it('says where to set two-step verification up again: sign-in answer, reset answer and notice', function () {
+    config(['authentication.mfa.setup_url' => 'https://admin.example.test']);
+    [, $headers] = admin_session(Role::SuperAdmin);
+    $doctor = account(Role::Doctor);
+    enroll_mfa($doctor);
+
+    mfa_reset($headers, $doctor)->assertOk()->assertJsonPath('data.setup_url', 'https://admin.example.test');
+    app('auth')->forgetGuards();
+    native_login($doctor)->assertOk()->assertJsonPath('data.mfa', ['setup_required' => true, 'setup_url' => 'https://admin.example.test']);
+    app('auth')->forgetGuards();
+    native_login(patient_account())->assertOk()->assertJsonPath('data.mfa', ['setup_required' => false, 'setup_url' => null]);
+
+    expect(collect($this->messages->notices)->pluck('notice')->implode(' '))->toContain('Set it up here: https://admin.example.test');
+});
+
+it('refuses a code confirmed right after a reset, before any new setup, without a server error', function () {
+    [, $headers] = admin_session(Role::SuperAdmin);
+    $target = account(Role::Admin);
+    enroll_mfa($target);
+    mfa_reset($headers, $target)->assertOk();
+    app('auth')->forgetGuards();
+    $limited = bearer(native_login($target)->json('data.tokens.access_token'));
+    app('auth')->forgetGuards();
+
+    $this->postJson('/api/v1/auth/mfa/totp/confirm', ['code' => '123456'], $limited)->assertStatus(422);
+});

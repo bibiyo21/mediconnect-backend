@@ -39,6 +39,12 @@ final class RoleGrantRequestResource extends JsonResource
             'status' => $status,
             /** The account whose role changes if the request is approved. */
             'target' => ['id' => $r->target_user_id, 'email' => (string) $r->getAttribute('target_email')],
+            /**
+             * When the two-step sign-in of this account was last reset; null when never. Ask why before approving a role after a recent reset.
+             *
+             * @var string|null
+             */
+            'target_mfa_reset_at' => $r->getAttribute('target_mfa_reset_at'),
             /** The person who made the request. */
             'requested_by' => ['id' => $r->requested_by, 'email' => (string) $r->getAttribute('requester_email')],
             'request_reason' => $r->request_reason,

@@ -10,7 +10,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A payment as its payer sees it. No provider ids and nothing about cards.
  *
- * @property array{payment: Payment, appointment_status: string, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} $resource
+ * @property array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} $resource
  */
 final class PaymentResource extends JsonResource
 {
@@ -37,11 +37,13 @@ final class PaymentResource extends JsonResource
             'under_review' => $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH && $refund?->status !== 'SUCCEEDED',
             /** True when a new payment of this appointment can be started now: it waits for payment, its time is held, no payment is open and none is being checked. */
             'can_start_payment' => (bool) $this->resource['can_start_payment'],
+            /** True while the payment is open but you asked to cancel it: no link is given. `POST /payments` with the same method goes on with it. */
+            'cancel_requested' => (bool) $this->resource['cancel_requested'],
             /** @var string */
             'expires_at' => $payment->expires_at->utc()->toIso8601ZuluString(),
             /** @var string|null */
             'paid_at' => $payment->paid_at?->utc()->toIso8601ZuluString(),
-            /** @var array{type: 'REDIRECT'|'DEEP_LINK'|'NONE', url: string|null}|null Where to send the payer while the payment is open. Coming back from it proves nothing: poll the payment. */
+            /** @var array{type: 'REDIRECT'|'DEEP_LINK'|'NONE', url: string|null}|null Where to send the payer while the payment is open; null while `cancel_requested`. Coming back from it proves nothing: poll the payment. */
             'next_action' => $next === null ? null : ['type' => (string) $next->next_action_type, 'url' => $next->next_action_url],
             /** @var array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED', reason_code: string, amount: array{amount: int, currency: string}}|null */
             'refund' => $refund === null ? null : ['status' => $refund->status, 'reason_code' => $refund->reason_code, 'amount' => ['amount' => $refund->amount, 'currency' => $refund->currency]],

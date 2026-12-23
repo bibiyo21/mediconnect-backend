@@ -33,6 +33,8 @@ final class RoleGrantNotices
 
     public const ADMIN_RESET_BODY = 'A two-step verification reset was carried out. Open MediConnect to review it. Tell the other SUPER_ADMINs if you did not expect this.';
 
+    public const RESET_REQUESTED_BODY = 'A reset of your two-step verification was requested. Contact your administrator now if you did not ask for it.';
+
     public function __construct(private readonly SendsNotifications $notifications) {}
 
     /** @param list<string> $userIds every other active SUPER_ADMIN */
@@ -54,6 +56,11 @@ final class RoleGrantNotices
         foreach ($userIds as $userId) {
             $this->send($userId, 'rbac.role_grant_approved_admin', self::ADMIN_APPROVED_TITLE, self::ADMIN_APPROVED_BODY, $requestId);
         }
+    }
+
+    public function mfaResetRequested(string $userId): void
+    {
+        $this->send($userId, 'rbac.mfa_reset_requested', self::RESET_TITLE, self::RESET_REQUESTED_BODY, null);
     }
 
     /** @param list<string> $adminIds every active SUPER_ADMIN except the person */

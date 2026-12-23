@@ -2,6 +2,7 @@
 
 namespace App\Modules\Rbac\Services;
 
+use App\Modules\Audit\Contracts\ReadsAudit;
 use App\Modules\Rbac\Exceptions\RoleGrantRefused;
 use App\Modules\Rbac\Models\RoleGrantRequest;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -13,21 +14,34 @@ use Illuminate\Database\Eloquent\Builder;
  */
 final class RoleGrantReader
 {
+    public function __construct(private readonly ReadsAudit $history) {}
+
     /** @return LengthAwarePaginator<int, RoleGrantRequest> */
     public function list(?string $status, int $perPage): LengthAwarePaginator
     {
-        return $this->query()
+        $page = $this->query()
             ->when($status === 'PENDING', fn (Builder $q) => $q->where('role_grant_requests.status', 'PENDING')->where('role_grant_requests.expires_at', '>', now()))
             ->when($status === 'EXPIRED', fn (Builder $q) => $q->where(fn (Builder $w) => $w->where('role_grant_requests.status', 'EXPIRED')
                 ->orWhere(fn (Builder $p) => $p->where('role_grant_requests.status', 'PENDING')->where('role_grant_requests.expires_at', '<=', now()))))
             ->when($status !== null && ! in_array($status, ['PENDING', 'EXPIRED'], true), fn (Builder $q) => $q->where('role_grant_requests.status', $status))
             ->orderByDesc('role_grant_requests.created_at')->orderByDesc('role_grant_requests.id')
             ->paginate($perPage);
+        foreach ($page->items() as $item) {
+            $this->withLastReset($item);
+        }
+
+        return $page;
     }
 
     public function find(string $id): RoleGrantRequest
     {
-        return $this->query()->where('role_grant_requests.id', $id)->first() ?? throw RoleGrantRefused::notFound();
+        return $this->withLastReset($this->query()->where('role_grant_requests.id', $id)->first() ?? throw RoleGrantRefused::notFound());
+    }
+
+    /** Whoever approves sees that the account's two-step sign-in was reset, and when (review 6P-4 m-2). */
+    private function withLastReset(RoleGrantRequest $request): RoleGrantRequest
+    {
+        return $request->setAttribute('target_mfa_reset_at', $this->history->lastAt('user.mfa_reset', 'user', $request->target_user_id)?->toIso8601ZuluString());
     }
 
     /** @return Builder<RoleGrantRequest> */

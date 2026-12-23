@@ -16,6 +16,7 @@ use App\Modules\Payments\DTOs\GatewayRefund;
 use App\Modules\Payments\DTOs\PaymentOrder;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Exceptions\PaymentBusy;
 use App\Modules\Payments\Exceptions\PaymentsUnavailable;
 use App\Modules\Payments\Gateways\DisabledPaymentGateway;
 use App\Modules\Payments\Gateways\FakePaymentGateway;
@@ -2768,6 +2769,8 @@ function scripted_cancel(): object
     {
         public ?Closure $cancel = null;
 
+        public ?Closure $verify = null;
+
         public function __construct(public FakePaymentGateway $real) {}
 
         public function key(): string
@@ -2784,7 +2787,7 @@ function scripted_cancel(): object
 
         public function verifyPayment(string $providerPaymentId): ?GatewayPayment
         {
-            return $this->real->verifyPayment($providerPaymentId);
+            return $this->verify === null ? $this->real->verifyPayment($providerPaymentId) : ($this->verify)($providerPaymentId);
         }
 
         public function cancelPayment(string $providerPaymentId): ?GatewayPayment
@@ -2949,3 +2952,31 @@ it('keeps the first note when set-aside money is rejected twice', function () {
     $this->postJson("/api/v1/admin/refunds/{$refund}/reject", ['reason' => 'A second look'], [...$staff, 'Idempotency-Key' => (string) Str::uuid7()])
         ->assertOk()->assertJsonPath('data.decision_note', 'Checked the cancellation');
 });
+
+/* Review 6P-4 m-1: a payment the payer asked to cancel hands out no link in any read, however the cancel ended. */
+
+it('gives no payment link while the cancel stands, until the payer asks for the payment again', function (string $way) {
+    $gateway = scripted_cancel();
+    $case = open_payment($this->headers, $this->slots[0]);
+    pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.cancel_requested', false)->assertJsonPath('data.next_action.type', 'REDIRECT');
+    $gateway->cancel = match ($way) {
+        'no answer' => fn () => throw new PaymentsUnavailable,
+        'our lock timed out' => fn () => throw new PaymentBusy,
+        'the provider does not know it' => null,
+    };
+    $gateway->verify = $way === 'the provider does not know it' ? fn () => null : null;
+    cancel_payment($this->headers, $case['payment'])->assertStatus(['no answer' => 503, 'our lock timed out' => 409, 'the provider does not know it' => 409][$way]);
+
+    foreach (["payments/{$case['payment']}", "appointments/{$case['appointment']}/payment", 'payments/latest'] as $path) {
+        pay_read($this->headers, $path)->assertOk()->assertJsonPath('data.id', $case['payment'])->assertJsonPath('data.cancel_requested', true)
+            ->assertJsonPath('data.next_action', null)->assertJsonPath('data.can_start_payment', false);
+    }
+
+    pay($this->headers, $case['appointment'])->assertCreated()->assertJsonPath('data.id', $case['payment'])
+        ->assertJsonPath('data.cancel_requested', false)->assertJsonPath('data.next_action.type', 'REDIRECT');
+    pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.cancel_requested', false)->assertJsonPath('data.next_action.type', 'REDIRECT');
+    money_arrives($gateway, $case['payment']);
+
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('refunds')->count())->toBe(0);
+    pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.cancel_requested', false);
+})->with(['no answer', 'our lock timed out', 'the provider does not know it']);

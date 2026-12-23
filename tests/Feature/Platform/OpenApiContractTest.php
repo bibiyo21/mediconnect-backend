@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Route;
 
 /*
  * The committed openapi/openapi.json is the API contract (C-4, D-33):
@@ -28,4 +29,22 @@ it('publishes an environment-independent contract with the auth schemes', functi
     expect($doc['servers'])->toBe([['url' => '/api/v1']])
         ->and(array_keys($doc['components']['securitySchemes']))->toBe(['bearer', 'session'])
         ->and($doc['paths'])->toHaveKeys(['/auth/login', '/auth/register', '/auth/refresh', '/health']);
+});
+
+it('lists the Idempotency-Key header on every route behind the idempotent middleware', function () {
+    $paths = json_decode((string) file_get_contents(base_path('openapi/openapi.json')), true)['paths'];
+    $missing = [];
+    foreach (Route::getRoutes()->getRoutes() as $route) {
+        if (! str_starts_with($route->uri(), 'api/v1/') || ! in_array('idempotent', $route->gatherMiddleware(), true)) {
+            continue;
+        }
+        foreach (array_diff($route->methods(), ['HEAD']) as $method) {
+            $operation = $paths[substr($route->uri(), 6)][strtolower($method)] ?? [];
+            if (! in_array('Idempotency-Key', array_column($operation['parameters'] ?? [], 'name'), true)) {
+                $missing[] = $method.' '.$route->uri();
+            }
+        }
+    }
+
+    expect($missing)->toBe([]);
 });

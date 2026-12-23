@@ -59,16 +59,23 @@ final class PaymentReader
         return $this->refreshed($payment);
     }
 
-    /** @return array{payment: Payment, appointment_status: string, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} */
+    /**
+     * An open payment the payer asked to cancel hands out no link (review 6P-4 m-1): paying it would only send the money back. Asking for
+     * the payment again (`POST /payments`) clears the mark and gives the link again.
+     *
+     * @return array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} */
     public function present(User $user, Payment $payment): array
     {
-        $attempt = in_array($payment->status->value, PaymentStatus::open(), true) && $payment->expires_at->gt(CarbonImmutable::now())
+        $open = in_array($payment->status->value, PaymentStatus::open(), true);
+        $cancelRequested = $open && $payment->givenUpByPayer();
+        $attempt = $open && ! $cancelRequested && $payment->expires_at->gt(CarbonImmutable::now())
             ? DB::table('payment_attempts')->where('payment_id', $payment->id)->orderByDesc('attempt_no')->first(['next_action_type', 'next_action_url'])
             : null;
 
         return [
             'payment' => $payment,
             'appointment_status' => (string) $this->appointments->status($payment->payable_id)?->value,
+            'cancel_requested' => $cancelRequested,
             'next_action' => $attempt,
             'refund' => Refund::query()->where('payment_id', $payment->id)->latest('id')->first(),
             'can_start_payment' => $this->checkout->offered($user, $payment->payable_id)

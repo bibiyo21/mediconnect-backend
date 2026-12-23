@@ -2,6 +2,7 @@
 
 namespace App\Modules\Rbac\Services;
 
+use App\Modules\Audit\Contracts\ReadsAudit;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Authentication\Contracts\ResetsMfa;
 use App\Modules\Notifications\Contracts\TerminatesRealtimeSessions;
@@ -47,6 +48,7 @@ final class RoleGrantRequests
     public function __construct(
         private readonly RoleAssignment $roles,
         private readonly RecordsAudit $audit,
+        private readonly ReadsAudit $history,
         private readonly RoleGrantNotices $notices,
         private readonly TerminatesRealtimeSessions $realtime,
         private readonly DatabaseClock $clock,
@@ -54,8 +56,8 @@ final class RoleGrantRequests
     ) {}
 
     /**
-     * A staff member lost their two-step sign-in (6P-4). Reset at once, except for an account holding a role that needs a second
-     * SUPER_ADMIN: then this only makes the request, and the approval resets.
+     * A staff member lost their two-step sign-in (6P-4). Reset at once, except for an account holding, or recently holding, a role that
+     * needs a second SUPER_ADMIN: then this only makes the request, and the approval resets.
      *
      * @return RoleGrantRequest|null the waiting request; null when the reset was done now
      */
@@ -69,10 +71,12 @@ final class RoleGrantRequests
             // Locked: a role grant for this account takes the same row, so the account cannot become gated while it is reset.
             $target = User::query()->whereKey($targetUserId)->lock(self::ACCOUNT_LOCK)->first() ?? throw RoleGrantRefused::notFound('user');
             $roles = $target->getRoleNames()->map(fn (string $name) => Role::from($name));
-            if ($roles->reject(fn (Role $role) => $role === Role::Patient)->isEmpty()) {
+            // Roles are read before the audit log: a removal and its audit row commit together, so one of the two always shows it.
+            $gated = $roles->first(fn (Role $role) => $role->needsSecondApproval())
+                ?? collect(Role::cases())->first(fn (Role $role) => $role->needsSecondApproval() && $this->lostRecently($target, $role));
+            if ($gated === null && $roles->reject(fn (Role $role) => $role === Role::Patient)->isEmpty()) {
                 throw RoleGrantRefused::field('user_id', 'not_staff', 'Only a staff account can be reset here.');
             }
-            $gated = $roles->first(fn (Role $role) => $role->needsSecondApproval());
             if ($gated !== null) {
                 return $this->request($actor, $targetUserId, $gated, $reason, self::MFA_RESET);
             }
@@ -118,7 +122,7 @@ final class RoleGrantRequests
                     throw RoleGrantRefused::field('user_id', 'already_holds_role', 'This account already holds the role.');
                 }
                 $this->assertCombinable($target, $role); // M-2: refused now, not only at approval
-            } elseif (! $target->hasRole($role->value)) {
+            } elseif (! $target->hasRole($role->value) && ! ($action === self::MFA_RESET && $this->lostRecently($target, $role))) {
                 throw RoleGrantRefused::field('user_id', 'does_not_hold_role', 'This account does not hold the role.');
             } elseif ($action === self::MFA_RESET && ! $this->mfa->isEnrolled($target)) {
                 throw new RoleGrantRefused('mfa_not_enrolled', 'This account has no two-step verification to reset.', ErrorCode::InvalidStateTransition);
@@ -137,6 +141,9 @@ final class RoleGrantRequests
             $this->audit->record('rbac.role_grant_requested', 'role_grant_request', $id, ['target_user_id' => $target->id, 'role' => $role->value, 'action' => $action, 'reason' => $reason]);
 
             $this->notices->requested($this->activeSuperAdmins(except: [$actor->id]), $id);
+            if ($action === self::MFA_RESET) {
+                $this->notices->mfaResetRequested($target->id); // the owner of the account can object before it happens (6P-4 n-4)
+            }
         });
 
         return RoleGrantRequest::query()->findOrFail($id);
@@ -171,7 +178,12 @@ final class RoleGrantRequests
             $role = Role::from($request->role);
             $revoke = $request->action === self::REVOKE;
             $reset = $request->action === self::MFA_RESET;
-            if (! $target instanceof User || ($revoke || $reset ? ! $target->hasRole($role->value) : $target->status !== UserStatus::Active)) {
+            $eligible = $target instanceof User && match (true) {
+                $revoke => $target->hasRole($role->value),
+                $reset => $target->hasRole($role->value) || $this->lostRecently($target, $role),
+                default => $target->status === UserStatus::Active,
+            };
+            if (! $eligible) {
                 throw new RoleGrantRefused('target_not_eligible', $revoke || $reset ? 'The account no longer holds the role. Reject this request.' : 'The account is no longer active. Reject this request.', ErrorCode::InvalidStateTransition);
             }
 
@@ -271,6 +283,14 @@ final class RoleGrantRequests
         if ($request->status !== 'PENDING') {
             throw RoleGrantRefused::decided($request->status);
         }
+    }
+
+    /** The role was removed from this account so recently that resetting its two-step sign-in still needs two people (6P-4 m-2). */
+    private function lostRecently(User $target, Role $role): bool
+    {
+        $at = $this->history->lastAt('rbac.role_revoked', 'user', $target->id, $role->value);
+
+        return $at !== null && $at->greaterThan($this->clock->now()->subDays((int) config('rbac.mfa_reset.lost_role_days')));
     }
 
     /** Expires the request when its time is up (at the expiry instant itself it is already expired). */

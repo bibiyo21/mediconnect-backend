@@ -18332,6 +18332,16 @@
                             "type": "string",
                             "format": "uuid"
                         }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
                     }
                 ],
                 "requestBody": {
@@ -18380,6 +18390,16 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     },
                     "409": {
                         "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
@@ -29200,6 +29220,16 @@
                             "type": "string",
                             "format": "uuid"
                         }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
                     }
                 ],
                 "requestBody": {
@@ -29271,6 +29301,26 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such account or request.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     },
                     "409": {
                         "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
@@ -29421,6 +29471,16 @@
                             "type": "string",
                             "format": "uuid"
                         }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
                     }
                 ],
                 "requestBody": {
@@ -29492,6 +29552,26 @@
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
                     },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such account or request.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
                     "409": {
                         "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
@@ -29533,6 +29613,16 @@
                         "name": "X-Account-Id",
                         "in": "header",
                         "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
                         "schema": {
                             "type": "string",
                             "format": "uuid"
@@ -29609,6 +29699,26 @@
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
                     },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such account or request.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
                     "409": {
                         "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
@@ -29650,6 +29760,16 @@
                         "name": "X-Account-Id",
                         "in": "header",
                         "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
                         "schema": {
                             "type": "string",
                             "format": "uuid"
@@ -29725,6 +29845,26 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such account or request.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     },
                     "409": {
                         "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
@@ -31660,13 +31800,21 @@
                                                         },
                                                         "mfa": {
                                                             "type": "object",
+                                                            "description": "`setup_url`: where to set two-step sign-in up, when it is required and the address is configured.",
                                                             "properties": {
                                                                 "setup_required": {
                                                                     "type": "boolean"
+                                                                },
+                                                                "setup_url": {
+                                                                    "type": [
+                                                                        "string",
+                                                                        "null"
+                                                                    ]
                                                                 }
                                                             },
                                                             "required": [
-                                                                "setup_required"
+                                                                "setup_required",
+                                                                "setup_url"
                                                             ]
                                                         },
                                                         "tokens": {
@@ -31839,13 +31987,21 @@
                                                 },
                                                 "mfa": {
                                                     "type": "object",
+                                                    "description": "`setup_url`: where to set two-step sign-in up, when it is required and the address is configured.",
                                                     "properties": {
                                                         "setup_required": {
                                                             "type": "boolean"
+                                                        },
+                                                        "setup_url": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
                                                         }
                                                     },
                                                     "required": [
-                                                        "setup_required"
+                                                        "setup_required",
+                                                        "setup_url"
                                                     ]
                                                 },
                                                 "tokens": {
@@ -31973,13 +32129,21 @@
                                                 },
                                                 "mfa": {
                                                     "type": "object",
+                                                    "description": "`setup_url`: where to set two-step sign-in up, when it is required and the address is configured.",
                                                     "properties": {
                                                         "setup_required": {
                                                             "type": "boolean"
+                                                        },
+                                                        "setup_url": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
                                                         }
                                                     },
                                                     "required": [
-                                                        "setup_required"
+                                                        "setup_required",
+                                                        "setup_url"
                                                     ]
                                                 },
                                                 "tokens": {
@@ -32349,6 +32513,16 @@
                             "type": "string",
                             "format": "uuid"
                         }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
                     }
                 ],
                 "requestBody": {
@@ -32399,6 +32573,26 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such account or request.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
                     },
                     "409": {
                         "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
@@ -41122,6 +41316,10 @@
                         "type": "boolean",
                         "description": "True when a new payment of this appointment can be started now: it waits for payment, its time is held, no payment is open and none is being checked."
                     },
+                    "cancel_requested": {
+                        "type": "boolean",
+                        "description": "True while the payment is open but you asked to cancel it: no link is given. `POST /payments` with the same method goes on with it."
+                    },
                     "expires_at": {
                         "type": "string"
                     },
@@ -41136,7 +41334,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "Where to send the payer while the payment is open. Coming back from it proves nothing: poll the payment.",
+                        "description": "Where to send the payer while the payment is open; null while `cancel_requested`. Coming back from it proves nothing: poll the payment.",
                         "properties": {
                             "type": {
                                 "type": "string",
@@ -41211,6 +41409,7 @@
                     "appointment_status",
                     "under_review",
                     "can_start_payment",
+                    "cancel_requested",
                     "expires_at",
                     "paid_at",
                     "next_action",
@@ -43460,6 +43659,13 @@
                             "email"
                         ]
                     },
+                    "target_mfa_reset_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "When the two-step sign-in of this account was last reset; null when never. Ask why before approving a role after a recent reset."
+                    },
                     "requested_by": {
                         "type": "object",
                         "description": "The person who made the request.",
@@ -43522,6 +43728,7 @@
                     "action",
                     "status",
                     "target",
+                    "target_mfa_reset_at",
                     "requested_by",
                     "request_reason",
                     "expires_at",
