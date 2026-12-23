@@ -32,6 +32,9 @@ final class RbacServiceProvider extends ServiceProvider
         // on purpose: if roles.manage is ever given to another role, that role still cannot ask for or approve a finance grant.
         Gate::define('manage-role-grants', fn (User $user) => $user->hasRole(Role::SuperAdmin->value) && $user->can('roles.manage'));
 
+        // 6P-4: resetting another person's two-step sign-in.
+        Gate::define('reset-staff-mfa', fn (User $user) => $user->hasRole(Role::SuperAdmin->value) && $user->can('security.manage_sessions'));
+
         $who = fn (Request $request): string => (string) ($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()));
         RateLimiter::for('role-grant-write', fn (Request $request) => Limit::perMinute((int) config('rbac.grant_requests.limits.write_per_minute'))->by('role-grant-write:'.$who($request)));
         RateLimiter::for('role-grant-read', fn (Request $request) => Limit::perMinute((int) config('rbac.grant_requests.limits.read_per_minute'))->by('role-grant-read:'.$who($request)));

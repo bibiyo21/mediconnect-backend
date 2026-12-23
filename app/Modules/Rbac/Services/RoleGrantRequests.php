@@ -3,6 +3,7 @@
 namespace App\Modules\Rbac\Services;
 
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Authentication\Contracts\ResetsMfa;
 use App\Modules\Notifications\Contracts\TerminatesRealtimeSessions;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Exceptions\RoleCombinationNotAllowed;
@@ -34,17 +35,67 @@ final class RoleGrantRequests
 
     public const REVOKE = 'REVOKE';
 
+    /** Reset of the two-step sign-in of a FINANCE_OFFICER or SUPER_ADMIN account; `role` names the role that makes it two-person. */
+    public const MFA_RESET = 'MFA_RESET';
+
+    /**
+     * Takes turns with other locks of the account (a sign-in too), but lets rows that only point at it be written: a second factor being
+     * checked holds the factor row and writes its security event, and a reset then wants that factor row (deadlock with FOR UPDATE).
+     */
+    private const ACCOUNT_LOCK = 'for no key update';
+
     public function __construct(
         private readonly RoleAssignment $roles,
         private readonly RecordsAudit $audit,
         private readonly RoleGrantNotices $notices,
         private readonly TerminatesRealtimeSessions $realtime,
         private readonly DatabaseClock $clock,
+        private readonly ResetsMfa $mfa,
     ) {}
+
+    /**
+     * A staff member lost their two-step sign-in (6P-4). Reset at once, except for an account holding a role that needs a second
+     * SUPER_ADMIN: then this only makes the request, and the approval resets.
+     *
+     * @return RoleGrantRequest|null the waiting request; null when the reset was done now
+     */
+    public function resetMfa(User $actor, string $targetUserId, string $reason): ?RoleGrantRequest
+    {
+        if ($actor->id === $targetUserId) {
+            throw RoleGrantRefused::field('user_id', 'own_account', 'You cannot reset your own two-step verification.');
+        }
+
+        return DB::transaction(function () use ($actor, $targetUserId, $reason) {
+            // Locked: a role grant for this account takes the same row, so the account cannot become gated while it is reset.
+            $target = User::query()->whereKey($targetUserId)->lock(self::ACCOUNT_LOCK)->first() ?? throw RoleGrantRefused::notFound('user');
+            $roles = $target->getRoleNames()->map(fn (string $name) => Role::from($name));
+            if ($roles->reject(fn (Role $role) => $role === Role::Patient)->isEmpty()) {
+                throw RoleGrantRefused::field('user_id', 'not_staff', 'Only a staff account can be reset here.');
+            }
+            $gated = $roles->first(fn (Role $role) => $role->needsSecondApproval());
+            if ($gated !== null) {
+                return $this->request($actor, $targetUserId, $gated, $reason, self::MFA_RESET);
+            }
+            $this->applyMfaReset($target, ['requested_by' => $actor->id, 'reason' => $reason]);
+
+            return null;
+        });
+    }
+
+    /** @param array<string, mixed> $audit */
+    private function applyMfaReset(User $target, array $audit): void
+    {
+        if (! $this->mfa->isEnrolled($target)) {
+            throw new RoleGrantRefused('mfa_not_enrolled', 'This account has no two-step verification to reset.', ErrorCode::InvalidStateTransition);
+        }
+        $this->mfa->reset($target);
+        $this->audit->record('user.mfa_reset', 'user', $target->id, $audit);
+        $this->notices->mfaReset($target->id, $this->activeSuperAdmins(except: [$target->id]));
+    }
 
     public function request(User $actor, string $targetUserId, Role $role, string $reason, string $action = self::GRANT): RoleGrantRequest
     {
-        if ($action === self::GRANT && ! $role->needsSecondApproval()) {
+        if ($action !== self::REVOKE && ! $role->needsSecondApproval()) {
             throw RoleGrantRefused::field('role', 'role_not_gated', 'This role is granted directly, not by request.');
         }
         if ($action === self::REVOKE && ! $role->needsSecondApprovalToRevoke()) {
@@ -57,7 +108,7 @@ final class RoleGrantRequests
         $id = (string) Str::uuid7();
         DB::transaction(function () use ($actor, $targetUserId, $role, $reason, $action, $id) {
             // The grantee's row is the lock for requests about them: two requests for one person take turns.
-            $target = User::query()->whereKey($targetUserId)->lockForUpdate()->first() ?? throw RoleGrantRefused::notFound('user');
+            $target = User::query()->whereKey($targetUserId)->lock(self::ACCOUNT_LOCK)->first() ?? throw RoleGrantRefused::notFound('user');
             $now = $this->clock->now();
             if ($action === self::GRANT) {
                 if ($target->status !== UserStatus::Active) {
@@ -69,11 +120,13 @@ final class RoleGrantRequests
                 $this->assertCombinable($target, $role); // M-2: refused now, not only at approval
             } elseif (! $target->hasRole($role->value)) {
                 throw RoleGrantRefused::field('user_id', 'does_not_hold_role', 'This account does not hold the role.');
+            } elseif ($action === self::MFA_RESET && ! $this->mfa->isEnrolled($target)) {
+                throw new RoleGrantRefused('mfa_not_enrolled', 'This account has no two-step verification to reset.', ErrorCode::InvalidStateTransition);
             }
             // An old request that nobody decided is closed first, so it does not block a new one. The user row is already locked (L-1 order).
-            RoleGrantRequest::query()->where('target_user_id', $target->id)->where('role', $role->value)->where('status', 'PENDING')
+            RoleGrantRequest::query()->where('target_user_id', $target->id)->where('role', $role->value)->where('action', $action)->where('status', 'PENDING')
                 ->where('expires_at', '<=', $now)->lockForUpdate()->get()->each(fn (RoleGrantRequest $old) => $this->markExpired($old, $now));
-            if (RoleGrantRequest::query()->where('target_user_id', $target->id)->where('role', $role->value)->where('status', 'PENDING')->exists()) {
+            if (RoleGrantRequest::query()->where('target_user_id', $target->id)->where('role', $role->value)->where('action', $action)->where('status', 'PENDING')->exists()) {
                 throw new RoleGrantRefused('request_already_pending', 'A request for this account and role is already waiting for a second SUPER_ADMIN.', ErrorCode::InvalidStateTransition);
             }
 
@@ -96,7 +149,7 @@ final class RoleGrantRequests
         $targetId = RoleGrantRequest::query()->whereKey($id)->value('target_user_id') ?? throw RoleGrantRefused::notFound();
 
         $request = DB::transaction(function () use ($id, $targetId, $actor, $reason) {
-            $target = User::query()->whereKey($targetId)->lockForUpdate()->first();
+            $target = User::query()->whereKey($targetId)->lock(self::ACCOUNT_LOCK)->first();
             $request = $this->lock($id);
             if ($request->requested_by === $actor->id) {
                 throw RoleGrantRefused::forbidden('self_approval', 'You cannot approve a request you made. A different SUPER_ADMIN must approve it.');
@@ -117,14 +170,17 @@ final class RoleGrantRequests
             }
             $role = Role::from($request->role);
             $revoke = $request->action === self::REVOKE;
-            if (! $target instanceof User || ($revoke ? ! $target->hasRole($role->value) : $target->status !== UserStatus::Active)) {
-                throw new RoleGrantRefused('target_not_eligible', $revoke ? 'The account no longer holds the role. Reject this request.' : 'The account is no longer active. Reject this request.', ErrorCode::InvalidStateTransition);
+            $reset = $request->action === self::MFA_RESET;
+            if (! $target instanceof User || ($revoke || $reset ? ! $target->hasRole($role->value) : $target->status !== UserStatus::Active)) {
+                throw new RoleGrantRefused('target_not_eligible', $revoke || $reset ? 'The account no longer holds the role. Reject this request.' : 'The account is no longer active. Reject this request.', ErrorCode::InvalidStateTransition);
             }
 
             DB::table('role_grant_requests')->where('id', $request->id)->update([
                 'status' => 'APPROVED', 'decided_by' => $actor->id, 'decided_at' => $now, 'decision_reason' => $reason, 'updated_at' => $now,
             ]);
-            if ($revoke) {
+            if ($reset) {
+                $this->applyMfaReset($target, ['requested_by' => $request->requested_by, 'approved_by' => $actor->id, 'reason' => $request->request_reason]);
+            } elseif ($revoke) {
                 $this->roles->revokeApproved($target, $role); // writes rbac.role_revoked
                 $this->realtime->terminateForUser($target->id, 'role_removed'); // a lost role must not keep its channels
             } else {
@@ -134,8 +190,10 @@ final class RoleGrantRequests
                 'target_user_id' => $target->id, 'role' => $role->value, 'action' => $request->action, 'requested_by' => $request->requested_by, 'reason' => $reason,
             ]);
             // M-1: the grantee and every active SUPER_ADMIN learn that a privileged change was approved, so silent collusion becomes visible.
-            $this->notices->approved($target->id, $request->id);
-            $this->notices->approvedToAdmins($this->activeSuperAdmins(except: [$target->id]), $request->id);
+            if (! $reset) { // a reset sends its own notices
+                $this->notices->approved($target->id, $request->id);
+                $this->notices->approvedToAdmins($this->activeSuperAdmins(except: [$target->id]), $request->id);
+            }
 
             return $request;
         });

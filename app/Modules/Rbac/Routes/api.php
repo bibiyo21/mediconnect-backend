@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Rbac\Http\Controllers\RoleGrantRequestsController;
+use App\Modules\Rbac\Http\Controllers\StaffMfaResetController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -16,3 +17,7 @@ Route::prefix('admin/role-grant-requests')->middleware(['auth:sanctum', 'signin.
         Route::post("{id}/{$action}", [RoleGrantRequestsController::class, $action])->whereUuid('id')->middleware(['can:manage-role-grants', 'step-up', 'throttle:role-grant-write', 'idempotent']);
     }
 });
+
+// 6P-4: staff two-step reset. Permission and step-up run before `idempotent`, so a replay is judged again.
+Route::post('admin/users/{userId}/mfa-reset', StaffMfaResetController::class)->whereUuid('userId')
+    ->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:reset-staff-mfa', 'step-up', 'throttle:role-grant-write', 'idempotent']);

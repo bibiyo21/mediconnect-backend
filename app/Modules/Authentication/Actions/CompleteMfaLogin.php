@@ -48,7 +48,7 @@ final class CompleteMfaLogin
 
         $this->pending->finish($challengeId);
 
-        $session = $this->issuer->signInUnlessChanged(fn (string $hash) => $this->pending->samePassword($pending, $hash),
+        $session = $this->issuer->signInUnlessChanged(fn (string $hash) => $this->pending->samePassword($pending, $hash) && $this->mfa->isEnrolled($user),
             $request, $user, $pending['device'], fullAccess: true, web: $web) ?? throw AuthFailure::invalidCode();
         $this->accounts->recordLogin($user);
         $this->securityEvents->record(SecurityEventType::LoginSucceeded, $user->id, ['device_id' => $session->device->id, 'mfa' => true]);

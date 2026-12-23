@@ -115,7 +115,7 @@ it('lets a suspended account end its own session and nothing more', function (st
     $this->getJson('/api/v1/auth/me', $headers)->assertStatus(403);
     $this->getJson('/api/v1/auth/devices', $headers)->assertStatus(403);
     // They share the logout route's middleware group, so they are the likeliest to be opened by mistake.
-    $this->postJson('/api/v1/auth/mfa/totp/setup', [], $headers)->assertStatus(403);
+    $this->postJson('/api/v1/auth/mfa/totp/setup', ['current_password' => TEST_PASSWORD], $headers)->assertStatus(403);
     $this->postJson('/api/v1/auth/mfa/totp/confirm', ['code' => '000000'], $headers)->assertStatus(403);
     $this->postJson('/api/v1/auth/logout', [], $headers)->assertOk();
     app('auth')->forgetGuards();

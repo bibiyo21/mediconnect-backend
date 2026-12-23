@@ -44,7 +44,7 @@ it('ends the refresh tokens issued before MFA was turned on (finding 3)', functi
     $patient = account(Role::Patient);
     $before = native_login($patient)->json('data.tokens');
 
-    $secret = $this->postJson('/api/v1/auth/mfa/totp/setup', [], bearer($before['access_token']))->json('data.secret');
+    $secret = $this->postJson('/api/v1/auth/mfa/totp/setup', ['current_password' => TEST_PASSWORD], bearer($before['access_token']))->json('data.secret');
     $after = $this->postJson('/api/v1/auth/mfa/totp/confirm', ['code' => current_totp($secret)], bearer($before['access_token']))
         ->assertOk()->json('data.tokens');
 

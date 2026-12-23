@@ -28,6 +28,7 @@ class MfaFactor extends Model
             'secret_encrypted' => 'encrypted',
             'recovery_codes_hashed' => 'array',
             'confirmed_at' => 'immutable_datetime',
+            'reset_at' => 'immutable_datetime',
             'last_used_at' => 'immutable_datetime',
             'last_used_timestep' => 'integer',
         ];

@@ -19,7 +19,7 @@ it('gives a privileged user without MFA a sign-in that can only set up MFA', fun
         ->and($login['tokens']['refresh_token'])->toBeNull();
 
     $this->getJson('/api/v1/auth/me', bearer($login['tokens']['access_token']))->assertStatus(401)->assertJsonPath('code', 'MFA_REQUIRED');
-    $this->postJson('/api/v1/auth/mfa/totp/setup', [], bearer($login['tokens']['access_token']))->assertOk();
+    $this->postJson('/api/v1/auth/mfa/totp/setup', ['current_password' => TEST_PASSWORD], bearer($login['tokens']['access_token']))->assertOk();
 });
 
 it('lets patients in without MFA', function () {

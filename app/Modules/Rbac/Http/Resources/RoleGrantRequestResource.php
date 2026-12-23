@@ -29,9 +29,10 @@ final class RoleGrantRequestResource extends JsonResource
             /** @var 'FINANCE_OFFICER'|'SUPER_ADMIN' */
             'role' => $r->role,
             /**
-             * GRANT gives the role on approval; REVOKE removes it (SUPER_ADMIN only).
+             * GRANT gives the role on approval; REVOKE removes it (SUPER_ADMIN only); MFA_RESET resets the two-step sign-in of an account
+             * holding the role (made by POST /admin/users/{id}/mfa-reset).
              *
-             * @var 'GRANT'|'REVOKE'
+             * @var 'GRANT'|'REVOKE'|'MFA_RESET'
              */
             'action' => $r->action,
             /** @var 'PENDING'|'APPROVED'|'REJECTED'|'CANCELLED'|'EXPIRED' */

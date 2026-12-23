@@ -62,6 +62,11 @@ final class AuthFailure extends DomainException
         return new self('Multi-factor authentication is already enabled.', ErrorCode::InvalidStateTransition);
     }
 
+    public static function mfaNotEnabled(): self
+    {
+        return new self('Multi-factor authentication is not enabled.', ErrorCode::InvalidStateTransition);
+    }
+
     public function errorCode(): ErrorCode
     {
         return $this->errorCode;

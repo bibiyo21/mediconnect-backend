@@ -3,8 +3,10 @@
 namespace App\Modules\Authentication\Http\Controllers;
 
 use App\Modules\Authentication\Exceptions\AuthFailure;
+use App\Modules\Authentication\Http\Requests\CurrentPasswordRequest;
 use App\Modules\Authentication\Http\Requests\MfaCodeRequest;
 use App\Modules\Authentication\Models\PersonalAccessToken;
+use App\Modules\Authentication\Services\CurrentPassword;
 use App\Modules\Authentication\Services\DeviceRevocation;
 use App\Modules\Authentication\Services\MfaService;
 use App\Modules\Authentication\Services\SessionIssuer;
@@ -12,20 +14,26 @@ use App\Modules\Authentication\Services\StepUp;
 use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
- * POST /auth/mfa/totp/setup, /auth/mfa/totp/confirm, /auth/mfa/step-up.
+ * POST /auth/mfa/totp/setup, /auth/mfa/totp/confirm, /auth/mfa/step-up, /auth/mfa/recovery-codes.
  */
 final class MfaController
 {
     public function __construct(private readonly MfaService $mfa) {}
 
-    public function setup(Request $request): JsonResponse
+    /**
+     * Start setting up two-step verification.
+     *
+     * Needs the current password (422 `current_password`). Refused with 409 while it is already on.
+     */
+    public function setup(CurrentPasswordRequest $request, CurrentPassword $password): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
+        $password->confirm($user, (string) $request->input('current_password'));
 
         return ApiResponse::success($this->mfa->startEnrollment($user), message: 'Add this account to your authenticator app, then confirm with a code.');
     }
@@ -44,15 +52,39 @@ final class MfaController
         $token = $user->currentAccessToken();
 
         if ($token instanceof PersonalAccessToken && $token->device) {
-            // Earlier refresh tokens of this device were issued before MFA: end them.
-            $revocation->revokeRefreshTokens($token->device);
-            $data += $issuer->rotateTokens($token->device, $user, (string) Str::uuid7(), fullAccess: true)->toArray();
+            $device = $token->device;
+            $data += DB::transaction(function () use ($user, $device, $issuer, $revocation) {
+                // An administrator's reset holds this lock while it ends every session: never hand one out after it.
+                User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if (! $this->mfa->isEnrolled($user)) {
+                    throw AuthFailure::invalidCode();
+                }
+                // Earlier refresh tokens of this device were issued before MFA: end them.
+                $revocation->revokeRefreshTokens($device);
+
+                return $issuer->rotateTokens($device, $user, (string) Str::uuid7(), fullAccess: true)->toArray();
+            });
         } elseif ($request->hasSession()) {
             $request->session()->put('auth.mfa_satisfied', true);
             $request->session()->regenerate();
         }
 
         return ApiResponse::success($data, message: 'Multi-factor authentication is on. Store the recovery codes somewhere safe.');
+    }
+
+    /**
+     * Make new recovery codes.
+     *
+     * Needs the current password and a fresh step-up. The old codes stop working. The new ones are in this answer only: if it is lost,
+     * make another set.
+     */
+    public function recoveryCodes(CurrentPasswordRequest $request, CurrentPassword $password): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $password->confirm($user, (string) $request->input('current_password'));
+
+        return ApiResponse::success(['recovery_codes' => $this->mfa->regenerateRecoveryCodes($user)], message: 'Store the new recovery codes somewhere safe. The old ones no longer work.');
     }
 
     public function stepUp(MfaCodeRequest $request, StepUp $stepUp): JsonResponse

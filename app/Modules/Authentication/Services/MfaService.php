@@ -53,7 +53,7 @@ final class MfaService
             return $mfaJustVerified || $wasFull;
         }
 
-        return ! $this->isRequiredByRole($user);
+        return ! $this->isRequiredByRole($user) && ! MfaFactor::where('user_id', $user->id)->whereNotNull('reset_at')->exists();
     }
 
     /** @return array{secret: string, otpauth_uri: string} */
@@ -91,10 +91,28 @@ final class MfaService
             $codes = $this->newRecoveryCodes();
             $factor->forceFill([
                 'confirmed_at' => now(),
+                'reset_at' => null,
                 'recovery_codes_hashed' => array_map(fn (string $c) => Hash::make($c), $codes),
             ])->save();
 
             $this->securityEvents->record(SecurityEventType::MfaEnrolled, $user->id);
+
+            return $codes;
+        });
+    }
+
+    /**
+     * New recovery codes; the old ones stop working. The caller has checked the password and a fresh step-up.
+     *
+     * @return list<string> plain codes, shown once
+     */
+    public function regenerateRecoveryCodes(User $user): array
+    {
+        return DB::transaction(function () use ($user) {
+            $factor = MfaFactor::where('user_id', $user->id)->whereNotNull('confirmed_at')->lockForUpdate()->first() ?? throw AuthFailure::mfaNotEnabled();
+            $codes = $this->newRecoveryCodes();
+            $factor->forceFill(['recovery_codes_hashed' => array_map(fn (string $c) => Hash::make($c), $codes)])->save();
+            $this->securityEvents->record(SecurityEventType::RecoveryCodesRegenerated, $user->id);
 
             return $codes;
         });
