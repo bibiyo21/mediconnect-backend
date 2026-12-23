@@ -2714,3 +2714,46 @@ it('lets only Finance with a fresh step-up, and never the payer, approve set-asi
 
     expect(refund_row($case['refund'])->status)->toBe('REQUESTED')->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
 });
+
+/* GET /payments/latest (review 6W-8 m-2): what the return page reads. */
+
+it('gives the payer the payment they started last, with the visit and its state, and nobody else\'s', function () {
+    pay_read($this->headers, 'payments/latest')->assertNotFound();
+    $old = open_payment($this->headers, $this->slots[0]);
+    gateway_says($old['payment'], PaymentStatus::Paid)->assertOk();
+    $this->travel(1)->seconds();
+    $new = open_payment($this->headers, $this->slots[1]);
+    $stranger = session_for(patient_account());
+
+    pay_read($this->headers, 'payments/latest')->assertOk()->assertJsonPath('data.id', $new['payment'])
+        ->assertJsonPath('data.payable_id', $new['appointment'])->assertJsonPath('data.appointment_status', 'PENDING_PAYMENT')->assertJsonPath('data.status', 'PENDING');
+    pay_read($stranger, 'payments/latest')->assertNotFound();
+    pay_read($this->doctorHeaders, 'payments/latest')->assertNotFound(); // no visit of their own
+    pay_read($this->managerHeaders, 'payments/latest')->assertNotFound();
+
+    // It asks the provider about an unfinished one, so a lost webhook does not keep the page waiting.
+    fake_gateway()->settle(provider_id($new['payment']), PaymentStatus::Paid);
+    $this->travel(11)->seconds();
+    pay_read($this->headers, 'payments/latest')->assertOk()->assertJsonPath('data.status', 'PAID')->assertJsonPath('data.appointment_status', 'CONFIRMED');
+});
+
+it('includes a dependant\'s payment in the latest one, only while the guardian is authorized', function () {
+    app('auth')->forgetGuards();
+    $child = $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Cruz', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+        'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.id');
+    app('auth')->forgetGuards();
+    $hold = $this->postJson('/api/v1/availability/holds', ['slot_id' => $this->slots[0], 'patient_profile_id' => $child], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.reservation_id');
+    app('auth')->forgetGuards();
+    $id = $this->postJson('/api/v1/appointments', ['reservation_id' => $hold, 'payer_type' => 'SELF_PAY'], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.id');
+    $payment = pay($this->headers, $id)->assertCreated()->json('data.id');
+
+    pay_read($this->headers, 'payments/latest')->assertOk()->assertJsonPath('data.id', $payment);
+
+    Dependent::query()->where('dependent_patient_profile_id', $child)->update(['authorization_status' => 'REVOKED', 'revoked_at' => now()]);
+    pay_read($this->headers, 'payments/latest')->assertNotFound();
+});
+
+it('asks for a sign-in for the latest payment', function () {
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/payments/latest')->assertUnauthorized();
+});

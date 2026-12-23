@@ -499,6 +499,10 @@ final class DocumentsErrorEnvelope
                 : 'FORBIDDEN: the caller lacks payments.view, or may see the appointment but is not its payer.');
             $add(404, 'NOT_FOUND: no such payment or appointment for this caller, or no payment was started.');
         }
+        if ($key === 'GET payments/latest') {
+            $add(403, 'FORBIDDEN: the caller lacks payments.view.');
+            $add(404, 'NOT_FOUND: no payment was ever started for the caller or their dependants.');
+        }
         if ($key === 'POST payments/webhooks/{provider}') {
             $add(401, 'UNAUTHENTICATED: the signature is missing, wrong or too old.');
             $add(404, 'NOT_FOUND: unknown or disabled provider.');

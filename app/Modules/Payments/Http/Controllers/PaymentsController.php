@@ -46,6 +46,20 @@ final class PaymentsController
         return $this->respond($this->checkout->cancel($id, $this->user($request)));
     }
 
+    /**
+     * Your newest payment, for the page the payment provider sends you back to.
+     *
+     * The payment started last for your visits or your dependants'. `payable_id` is the appointment and `appointment_status` its state.
+     * An unfinished payment is checked with the gateway first. Coming back proves nothing: read this until it is settled. 404 when no
+     * payment was ever started.
+     */
+    public function latest(Request $request): JsonResponse
+    {
+        abort_unless($this->user($request)->can('payments.view'), 403);
+
+        return $this->respond($this->reader->latest($this->user($request)));
+    }
+
     /** One of your payments. An unfinished payment is checked with the gateway first (not more often than every few seconds). */
     public function show(Request $request, string $id): JsonResponse
     {

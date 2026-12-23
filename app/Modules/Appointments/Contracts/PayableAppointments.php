@@ -43,6 +43,9 @@ interface PayableAppointments
     /** @return 'PAYER'|'OTHER'|null PAYER: the patient or an authorized guardian; OTHER: may see the appointment; null: no standing */
     public function standing(User $user, string $appointmentId, string $permission): ?string;
 
+    /** A query of the ids of the appointments whose patient the user is, or is an authorized guardian of. */
+    public function payerAppointmentIds(User $user): Builder;
+
     /** @return list<string> accounts to tell about the patient's payment */
     public function patientUserIds(string $appointmentId): array;
 

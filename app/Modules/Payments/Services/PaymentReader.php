@@ -29,6 +29,16 @@ final class PaymentReader
         return $this->refreshed($payment);
     }
 
+    /** The newest payment the user may pay for: their own visits and their dependants', whoever pressed "pay" (review 6W-8 m-2). */
+    public function latest(User $user): Payment
+    {
+        $payment = Payment::query()->where('payable_type', 'APPOINTMENT')->whereIn('payable_id', $this->appointments->payerAppointmentIds($user))
+            ->orderByDesc('created_at')->orderByDesc('id')->first();
+        abort_if($payment === null, 404, 'No payment has been started.');
+
+        return $this->refreshed($payment);
+    }
+
     public function latestForAppointment(User $user, string $appointmentId): Payment
     {
         $standing = $this->appointments->standing($user, $appointmentId, 'payments.view');

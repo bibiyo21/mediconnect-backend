@@ -185,6 +185,11 @@ final class PayableAppointmentsService implements PayableAppointments
         return $this->access->party($user, $appointment, 'appointments.view') !== null ? 'OTHER' : null;
     }
 
+    public function payerAppointmentIds(User $user): Builder
+    {
+        return DB::table('appointments')->select('id')->whereIn('patient_profile_id', $this->access->patientProfileIds($user));
+    }
+
     public function patientUserIds(string $appointmentId): array
     {
         $profile = Appointment::query()->whereKey($appointmentId)->value('patient_profile_id');
