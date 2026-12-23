@@ -132,7 +132,12 @@ final class PaymentSettlement
         $duplicate = Payment::query()->where('payable_type', $payment->payable_type)->where('payable_id', $payment->payable_id)
             ->whereKeyNot($payment->id)->whereNotNull('paid_at')
             ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id')->whereNotIn('reason_code', Refund::CANCELLATION_REASONS))->exists();
-        $outcome = $duplicate ? PaidOutcome::AlreadyConfirmed : $this->appointments->confirmPaid($payment->payable_id);
+        // D-10c: a payment its payer cancelled never confirms a booking. Read before the status changes. A second charge is Finance's (D-10d).
+        $outcome = match (true) {
+            $duplicate => PaidOutcome::AlreadyConfirmed,
+            $payment->givenUpByPayer() => null,
+            default => $this->appointments->confirmPaid($payment->payable_id),
+        };
 
         $from = $payment->status;
         $payment->forceFill(['status' => PaymentStatus::Paid, 'paid_at' => CarbonImmutable::now(), 'confirmed_via' => $via->value, 'failure_code' => null, 'version' => $payment->version + 1])->save();
@@ -142,9 +147,11 @@ final class PaymentSettlement
             $this->ledger->commission($payment, $appointment->doctorProfileId, $this->commissions->snapshot($payment, $appointment));
         }
         $this->audit->record('payments.captured', 'payment', $payment->id,
-            ['from' => $from->value, 'via' => $via->value, 'amount' => $payment->amount, 'currency' => $payment->currency, 'outcome' => $outcome->value], system: true);
+            ['from' => $from->value, 'via' => $via->value, 'amount' => $payment->amount, 'currency' => $payment->currency, 'outcome' => $outcome->value ?? 'CANCELLED_BY_PAYER'], system: true);
 
-        if ($outcome === PaidOutcome::SlotLost) {
+        if ($outcome === null) {
+            $this->returnInFull($payment, 'PAYMENT_CANCELLED_BY_PAYER');
+        } elseif ($outcome === PaidOutcome::SlotLost) {
             $this->returnInFull($payment, 'LATE_PAYMENT_SLOT_LOST');
         } elseif ($outcome === PaidOutcome::BookingCancelled) {
             $this->returnInFull($payment, 'CAPTURE_ON_CANCELLED_BOOKING');
@@ -187,11 +194,11 @@ final class PaymentSettlement
         Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
     }
 
-    /** D-10 and D-10a: no approval needed. The captured amount, system actor, sent after commit (and again by reconciliation). */
+    /** D-10, D-10a and D-10c: no approval needed. The captured amount, system actor, sent after commit (and again by reconciliation). */
     private function returnInFull(Payment $payment, string $reason): void
     {
         $refund = $this->openRefund($payment, $reason, 'APPROVED');
-        $this->notices->returning($payment);
+        $reason === 'PAYMENT_CANCELLED_BY_PAYER' ? $this->notices->returningCancelled($payment) : $this->notices->returning($payment);
         DB::afterCommit(function () use ($refund) {
             ProcessRefund::dispatch($refund->id);
         });

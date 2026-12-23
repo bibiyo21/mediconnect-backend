@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Money going back. System refunds (SYSTEM_REASONS, architecture.md D-10 and D-10a) are born APPROVED; cancellation refunds are sent only
+ * Money going back. System refunds (SYSTEM_REASONS, architecture.md D-10, D-10a and D-10c) are born APPROVED; cancellation refunds are sent only
  * after a person approves them. PROCESSING means not yet confirmed by the gateway; needs_review_at marks the ones a person must reconcile.
  *
  * @property string $id
@@ -31,7 +31,7 @@ class Refund extends Model
     use HasUuids;
 
     /** Refunds the platform sends by itself, without maker-checker. */
-    public const SYSTEM_REASONS = ['LATE_PAYMENT_SLOT_LOST', 'CAPTURE_ON_CANCELLED_BOOKING'];
+    public const SYSTEM_REASONS = ['LATE_PAYMENT_SLOT_LOST', 'CAPTURE_ON_CANCELLED_BOOKING', 'PAYMENT_CANCELLED_BY_PAYER'];
 
     /** Refunds of a cancelled booking: requested by the cancel, decided by someone else (RefundDecisions). */
     public const CANCELLATION_REASONS = ['PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION'];

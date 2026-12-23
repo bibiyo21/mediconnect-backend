@@ -39,7 +39,7 @@ final class PaymentsController
      *
      * Needs an `Idempotency-Key`. Only the payer. The payment is CANCELLED only when the payment provider confirms it can no longer be
      * paid; it may also answer EXPIRED or FAILED, which is as final. The booking and its held time are not changed. Repeating it changes
-     * nothing. 409 `payment_already_paid`, `payment_not_cancellable` (read the payment and try again) or `payment_under_review`.
+     * nothing. Money that still arrives on a payment you cancelled is refunded in full and confirms nothing. 409 `payment_already_paid`, `payment_not_cancellable` (read the payment and try again) or `payment_under_review`.
      */
     public function cancel(CancelPaymentRequest $request, string $id): JsonResponse
     {

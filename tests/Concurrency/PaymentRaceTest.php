@@ -305,7 +305,8 @@ it('leaves at most one open payment when a cancel and a retry run at once', func
 
 it('confirms once and queues the other charge when two payments of one hold are both paid at once', function () {
     fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Pending);
-    app(PaymentCheckout::class)->cancel($this->payment->id, $this->user);
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Failed); // closed, but not by the payer
+    app(PaymentSettlement::class)->sync($this->payment->id, ConfirmedVia::Webhook);
     $second = app(PaymentCheckout::class)->start($this->appointment, PaymentMethod::Maya, $this->user, null);
     fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Paid);
     fake_gateway()->settle((string) $second->provider_payment_id, PaymentStatus::Paid);
@@ -320,4 +321,33 @@ it('confirms once and queues the other charge when two payments of one hold are 
         ->and(DB::table('payments')->where('status', 'PAID')->count())->toBe(2)
         ->and(DB::table('refunds')->get(['reason_note', 'status'])->all())->toEqual([(object) ['reason_note' => 'DUPLICATE_PAYMENT', 'status' => 'REQUESTED']])
         ->and(DB::table('appointment_status_history')->where('to_status', 'CONFIRMED')->count())->toBe(1);
+});
+
+it('keeps one outcome when the payer cancels while the money is being captured (D-10c)', function () {
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Pending);
+    $id = $this->payment->id;
+    $provider = (string) $this->payment->provider_payment_id;
+    $userId = $this->user->id;
+
+    $results = wi_race([
+        function () use ($id, $provider) {
+            fake_gateway()->settle($provider, PaymentStatus::Paid);
+            app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+            return true;
+        },
+        fn () => app(PaymentCheckout::class)->cancel($id, User::findOrFail($userId))->status->value,
+    ]);
+
+    expect($results[0])->toHaveKey('ok')
+        ->and($results[1]['error'] ?? 'ok')->toBeIn(['ok', PaymentNotAllowed::class])
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'PAYMENT_CAPTURE')->count())->toBeLessThanOrEqual(1);
+    // Paid and confirmed, or given up: never both, never money kept for a booking that was not confirmed.
+    $payment = DB::table('payments')->first(['status', 'paid_at']);
+    $confirmed = DB::table('appointments')->value('status') === 'CONFIRMED';
+    if ($confirmed) {
+        expect($payment->status)->toBe('PAID')->and(DB::table('refunds')->count())->toBe(0);
+    } elseif ($payment->paid_at !== null) {
+        expect(DB::table('refunds')->pluck('reason_code')->all())->toBe(['PAYMENT_CANCELLED_BY_PAYER']);
+    }
 });

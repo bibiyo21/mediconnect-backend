@@ -2239,19 +2239,20 @@ it('finds money paid on a cancelled payment when its webhook is lost', function 
     $this->travel(61)->minutes();
     app()->call([new ReconcilePayments, 'handle']);
 
-    // The booking still had no other payment, but its hold has ended by now: it is revived on the same free time (D-10).
-    expect(DB::table('payments')->value('status'))->toBe('PAID')->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+    // The payer had cancelled it, so it goes back and the booking is not revived (D-10c).
+    expect(DB::table('appointments')->value('status'))->not->toBe('CONFIRMED');
+    returned_in_full($case['payment'], 'PAYMENT_CANCELLED_BY_PAYER');
 });
 
 it('confirms once and closes the other payment when a given-up payment is paid after all, and queues a second charge for Finance', function (bool $secondPaidToo) {
     $case = open_payment($this->headers, $this->slots[0]);
-    cancel_payment($this->headers, $case['payment'])->assertOk();
+    gateway_says($case['payment'], PaymentStatus::Failed)->assertOk(); // given up without the payer cancelling it
     $second = pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertCreated()->json('data.id');
     if ($secondPaidToo) {
         fake_gateway()->settle(provider_id($second), PaymentStatus::Paid);
     }
 
-    gateway_says($case['payment'], PaymentStatus::Paid)->assertOk();
+    gateway_says($case['payment'], PaymentStatus::Paid, 'evt_2')->assertOk();
 
     expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
     if (! $secondPaidToo) {
@@ -2466,3 +2467,87 @@ it('hands out no payment link when money is set aside while the provider is answ
     pay($this->headers, $booking['appointment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
     expect($flagged)->toBeTrue();
 });
+
+/* D-10c: money on a payment its payer cancelled goes back in full and never confirms a booking. */
+
+/** The payer cancels; afterwards the provider reports the money as taken, found by the webhook or by reconciliation. */
+function late_money(string $paymentId, string $how, string $eventId = 'evt_late'): void
+{
+    if ($how === 'webhook') {
+        gateway_took($paymentId, eventId: $eventId)->assertOk();
+
+        return;
+    }
+    fake_gateway()->settle(provider_id($paymentId), PaymentStatus::Paid);
+    test()->travel(61)->minutes();
+    app()->call([new ReconcilePayments, 'handle']);
+}
+
+it('returns money on a payment the payer cancelled, although the time is still free', function (string $how) {
+    $case = open_payment($this->headers, $this->slots[0]);
+    cancel_payment($this->headers, $case['payment'])->assertOk()->assertJsonPath('data.status', 'CANCELLED');
+
+    late_money($case['payment'], $how);
+    // Told again, and checked again.
+    post_webhook(...fake_gateway()->webhook(provider_id($case['payment']), 'payment.paid', 'evt_again'))->assertOk();
+    app(PaymentSettlement::class)->sync($case['payment'], ConfirmedVia::Reconciliation);
+    $this->travel(61)->minutes();
+    app()->call([new ReconcilePayments, 'handle']);
+
+    expect(DB::table('appointments')->value('status'))->not->toBe('CONFIRMED');
+    returned_in_full($case['payment'], 'PAYMENT_CANCELLED_BY_PAYER');
+    expect((string) DB::table('notifications')->where('type', 'payments.refund_started')->value('data'))->toContain('you had cancelled');
+})->with(['webhook', 'reconciliation']);
+
+it('leaves one confirmed booking and one refund when the payer cancels, books and pays another time, and the old money arrives', function () {
+    $first = open_payment($this->headers, $this->slots[0]);
+    cancel_payment($this->headers, $first['payment'])->assertOk();
+    lose_hold();
+    $this->headers = session_for($this->patient); // the clock moved past the access token
+    $second = open_payment($this->headers, $this->slots[1]);
+    gateway_says($second['payment'], PaymentStatus::Paid)->assertOk();
+
+    late_money($first['payment'], 'webhook');
+
+    expect(DB::table('appointments')->where('status', 'CONFIRMED')->pluck('id')->all())->toBe([$second['appointment']])
+        ->and(DB::table('refunds')->get(['payment_id', 'reason_code', 'status', 'amount'])->all())
+        ->toEqual([(object) ['payment_id' => $first['payment'], 'reason_code' => 'PAYMENT_CANCELLED_BY_PAYER', 'status' => 'SUCCEEDED', 'amount' => 65000]])
+        ->and(fake_gateway()->refundsOf(provider_id($second['payment'])))->toBe([]);
+});
+
+it('still confirms when the provider refused the cancel, because the payer had not given the payment up', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Authorized);
+    cancel_payment($this->headers, $case['payment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_not_cancellable');
+
+    gateway_says($case['payment'], PaymentStatus::Paid)->assertOk();
+
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('refunds')->count())->toBe(0)
+        ->and(DB::table('payments')->value('payer_cancel_requested_at'))->toBeNull();
+});
+
+it('remembers the cancel when the provider closed the page but the answer was never applied', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    DB::table('payments')->update(['payer_cancel_requested_at' => now()]);
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Cancelled);
+    app(PaymentSettlement::class)->sync($case['payment'], ConfirmedVia::Reconciliation);
+
+    late_money($case['payment'], 'webhook');
+
+    returned_in_full($case['payment'], 'PAYMENT_CANCELLED_BY_PAYER');
+});
+
+it('leaves a wrong amount or a second charge on a cancelled payment with Finance', function (string $case) {
+    $first = open_payment($this->headers, $this->slots[0]);
+    cancel_payment($this->headers, $first['payment'])->assertOk();
+    if ($case === 'second charge') {
+        $second = pay($this->headers, $first['appointment'])->assertCreated()->json('data.id');
+        gateway_says($second, PaymentStatus::Paid)->assertOk();
+    }
+
+    gateway_took($first['payment'], $case === 'wrong amount' ? 100 : null)->assertOk();
+
+    expect(DB::table('refunds')->get(['reason_code', 'reason_note', 'status'])->all())
+        ->toEqual([(object) ['reason_code' => 'SERVICE_ISSUE', 'reason_note' => $case === 'wrong amount' ? 'AMOUNT_MISMATCH' : 'DUPLICATE_PAYMENT', 'status' => 'REQUESTED']])
+        ->and(fake_gateway()->refundsOf(provider_id($first['payment'])))->toBe([]);
+})->with(['wrong amount', 'second charge']);

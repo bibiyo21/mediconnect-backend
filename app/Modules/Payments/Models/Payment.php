@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property CarbonImmutable|null $paid_at
  * @property CarbonImmutable|null $last_verified_at
  * @property int $version
+ * @property CarbonImmutable|null $payer_cancel_requested_at set when the payer asks to cancel, cleared when the provider refuses (D-10c)
  */
 class Payment extends Model
 {
@@ -41,6 +42,12 @@ class Payment extends Model
         return self::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->where('failure_code', self::AMOUNT_MISMATCH)->exists();
     }
 
+    /** The payer asked to cancel this payment and it is closed: money that still arrives goes back in full (D-10c). */
+    public function givenUpByPayer(): bool
+    {
+        return $this->payer_cancel_requested_at !== null && ! in_array($this->status->value, PaymentStatus::open(), true);
+    }
+
     /** @return array<string, string> */
     protected function casts(): array
     {
@@ -52,6 +59,7 @@ class Payment extends Model
             'expires_at' => 'immutable_datetime',
             'paid_at' => 'immutable_datetime',
             'last_verified_at' => 'immutable_datetime',
+            'payer_cancel_requested_at' => 'immutable_datetime',
         ];
     }
 }

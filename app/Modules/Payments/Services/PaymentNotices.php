@@ -21,6 +21,11 @@ final class PaymentNotices
         $this->send($payment, 'payments.refund_started', 'Your payment will be returned', 'Your payment arrived but the booking could not be confirmed. The full amount will be refunded.');
     }
 
+    public function returningCancelled(Payment $payment): void
+    {
+        $this->send($payment, 'payments.refund_started', 'Your payment will be returned', 'A payment you had cancelled still arrived. The full amount will be refunded.');
+    }
+
     /** A second payment, or one of the wrong amount: Finance decides, so no outcome is promised. */
     public function underReview(Payment $payment): void
     {

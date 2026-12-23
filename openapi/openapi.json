@@ -25242,7 +25242,7 @@
         "/payments/{id}/cancel": {
             "post": {
                 "operationId": "payments.cancel",
-                "description": "Needs an `Idempotency-Key`. Only the payer. The payment is CANCELLED only when the payment provider confirms it can no longer be\npaid; it may also answer EXPIRED or FAILED, which is as final. The booking and its held time are not changed. Repeating it changes\nnothing. 409 `payment_already_paid`, `payment_not_cancellable` (read the payment and try again) or `payment_under_review`.",
+                "description": "Needs an `Idempotency-Key`. Only the payer. The payment is CANCELLED only when the payment provider confirms it can no longer be\npaid; it may also answer EXPIRED or FAILED, which is as final. The booking and its held time are not changed. Repeating it changes\nnothing. Money that still arrives on a payment you cancelled is refunded in full and confirms nothing. 409 `payment_already_paid`, `payment_not_cancellable` (read the payment and try again) or `payment_under_review`.",
                 "summary": "Cancel an open payment, for example to pay with another method",
                 "tags": [
                     "Payments"
@@ -42343,6 +42343,7 @@
                             "DOCTOR_CANCELLATION",
                             "LATE_PAYMENT_SLOT_LOST",
                             "CAPTURE_ON_CANCELLED_BOOKING",
+                            "PAYMENT_CANCELLED_BY_PAYER",
                             "SERVICE_ISSUE",
                             "ADMIN"
                         ]

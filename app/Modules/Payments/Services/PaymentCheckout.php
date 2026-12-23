@@ -86,7 +86,12 @@ final class PaymentCheckout implements AppointmentPaymentOffer
                 throw new PaymentsUnavailable;
             }
             $this->audit->record('payments.cancel_requested', 'payment', $payment->id, ['appointment_id' => $payment->payable_id]);
+            // Stored before the provider is asked (D-10c): its answer may be lost, and later money must still be known as given up.
+            $stillOpen = fn () => Payment::query()->whereKey($payment->id)->whereIn('status', PaymentStatus::open());
+            $stillOpen()->whereNull('payer_cancel_requested_at')->update(['payer_cancel_requested_at' => now()]);
             $this->settlement->cancel($payment->id, ConfirmedVia::ServerVerify);
+            // Refused: the payment can still be paid, so the payer has not given it up.
+            $stillOpen()->update(['payer_cancel_requested_at' => null]);
             $payment->refresh();
         }
         if ($payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH) {
