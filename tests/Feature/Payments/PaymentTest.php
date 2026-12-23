@@ -22,6 +22,7 @@ use App\Modules\Payments\Gateways\FakePaymentGateway;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
 use App\Modules\Payments\Jobs\ProcessRefund;
 use App\Modules\Payments\Jobs\ReconcilePayments;
+use App\Modules\Payments\Jobs\VerifyPayment;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
 use App\Modules\Payments\Services\CommissionRules;
@@ -2756,4 +2757,195 @@ it('includes a dependant\'s payment in the latest one, only while the guardian i
 it('asks for a sign-in for the latest payment', function () {
     app('auth')->forgetGuards();
     $this->getJson('/api/v1/payments/latest')->assertUnauthorized();
+});
+
+/* Review 6P-3 m-1 to m-6. */
+
+/** A gateway whose cancel does what $cancel says (the real fake when null). Install before the first request of a route. */
+function scripted_cancel(): object
+{
+    $gateway = new class(fake_gateway()) implements PaymentGatewayInterface
+    {
+        public ?Closure $cancel = null;
+
+        public function __construct(public FakePaymentGateway $real) {}
+
+        public function key(): string
+        {
+            return 'fake';
+        }
+
+        public function assertAvailable(): void {}
+
+        public function createPayment(PaymentOrder $order): GatewayCheckout
+        {
+            return $this->real->createPayment($order);
+        }
+
+        public function verifyPayment(string $providerPaymentId): ?GatewayPayment
+        {
+            return $this->real->verifyPayment($providerPaymentId);
+        }
+
+        public function cancelPayment(string $providerPaymentId): ?GatewayPayment
+        {
+            return $this->cancel === null ? $this->real->cancelPayment($providerPaymentId) : ($this->cancel)($providerPaymentId);
+        }
+
+        public function getPaymentStatus(string $reference): ?GatewayPayment
+        {
+            return $this->real->getPaymentStatus($reference);
+        }
+
+        public function handleWebhook(string $rawBody, array $headers): GatewayEvent
+        {
+            return $this->real->handleWebhook($rawBody, $headers);
+        }
+
+        public function refundPayment(string $providerPaymentId, string $refundReference, int $amount, string $currency): GatewayRefund
+        {
+            return $this->real->refundPayment($providerPaymentId, $refundReference, $amount, $currency);
+        }
+
+        public function refundStatus(string $providerPaymentId, string $refundReference): ?GatewayRefund
+        {
+            return $this->real->refundStatus($providerPaymentId, $refundReference);
+        }
+    };
+    app()->instance(PaymentGatewayInterface::class, $gateway);
+
+    return $gateway;
+}
+
+/** Money arrives by webhook with the real fake back in place. */
+function money_arrives(object $gateway, string $paymentId): void
+{
+    app()->instance(PaymentGatewayInterface::class, $gateway->real);
+    gateway_took($paymentId, eventId: 'evt_after')->assertOk();
+}
+
+it('reads the open payment, not the returned one, and says whether a new one can be started', function () {
+    $first = open_payment($this->headers, $this->slots[0]);
+    $path = "appointments/{$first['appointment']}/payment";
+    cancel_payment($this->headers, $first['payment'])->assertOk()->assertJsonPath('data.can_start_payment', true);
+    $second = pay($this->headers, $first['appointment'], ['method' => 'MAYA'])->assertCreated()->assertJsonPath('data.can_start_payment', false)->json('data.id');
+
+    gateway_took($first['payment'])->assertOk();
+
+    pay_read($this->headers, $path)->assertOk()->assertJsonPath('data.id', $second)->assertJsonPath('data.can_start_payment', false)
+        ->assertJsonPath('data.next_action.type', 'REDIRECT');
+
+    cancel_payment($this->headers, $second)->assertOk();
+    pay_read($this->headers, $path)->assertOk()->assertJsonPath('data.id', $first['payment'])->assertJsonPath('data.status', 'REFUNDED')
+        ->assertJsonPath('data.can_start_payment', true);
+    lose_hold();
+    pay_read(session_for($this->patient), $path)->assertOk()->assertJsonPath('data.can_start_payment', false);
+});
+
+it('takes the cancel back when the payer goes on with the payment whose cancel failed', function () {
+    $gateway = scripted_cancel();
+    $case = open_payment($this->headers, $this->slots[0]);
+    $gateway->cancel = fn () => throw new PaymentsUnavailable; // never reached the provider
+    cancel_payment($this->headers, $case['payment'])->assertStatus(503);
+
+    pay($this->headers, $case['appointment'])->assertCreated()->assertJsonPath('data.id', $case['payment']);
+    $this->travel(21)->minutes();
+    money_arrives($gateway, $case['payment']);
+
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('refunds')->count())->toBe(0)
+        ->and(DB::table('audit_logs')->where('action', 'payments.cancel_withdrawn')->count())->toBe(1);
+});
+
+it('keeps the mark when one of two overlapping cancels is refused and the other accepted', function () {
+    $gateway = scripted_cancel();
+    $case = open_payment($this->headers, $this->slots[0]);
+    $inner = false;
+    $gateway->cancel = function (string $id) use ($gateway, $case, &$inner) {
+        if (! $inner) {
+            $inner = true;
+            // The second cancel runs, and is refused, while the first one waits for the provider.
+            cancel_payment($this->headers, $case['payment'])->assertStatus(409);
+
+            return $gateway->real->cancelPayment($id);
+        }
+
+        return $gateway->real->verifyPayment($id);
+    };
+    cancel_payment($this->headers, $case['payment'])->assertOk()->assertJsonPath('data.status', 'CANCELLED');
+
+    money_arrives($gateway, $case['payment']);
+
+    returned_in_full($case['payment'], 'PAYMENT_CANCELLED_BY_PAYER');
+});
+
+it('remembers a cancel accepted on a payment that had just expired', function (PaymentStatus $closed) {
+    $case = open_payment($this->headers, $this->slots[0]);
+    gateway_says($case['payment'], $closed)->assertOk();
+
+    cancel_payment($this->headers, $case['payment'])->assertOk()->assertJsonPath('data.status', $closed->value);
+    cancel_payment($this->headers, $case['payment'])->assertOk();
+    gateway_took($case['payment'])->assertOk();
+
+    expect(DB::table('appointments')->value('status'))->not->toBe('CONFIRMED')
+        ->and(DB::table('audit_logs')->where('action', 'payments.cancel_requested')->count())->toBe(1);
+    returned_in_full($case['payment'], 'PAYMENT_CANCELLED_BY_PAYER');
+})->with([PaymentStatus::Expired, PaymentStatus::Failed]);
+
+it('returns money after a cancel whose answer was lost, and checks the payment at once', function (bool $providerClosed) {
+    $gateway = scripted_cancel();
+    $case = open_payment($this->headers, $this->slots[0]);
+    Queue::fake([VerifyPayment::class]);
+    $gateway->cancel = function (string $id) use ($gateway, $providerClosed) {
+        if ($providerClosed) {
+            $gateway->real->cancelPayment($id);
+        }
+        throw new PaymentsUnavailable;
+    };
+
+    cancel_payment($this->headers, $case['payment'])->assertStatus(503);
+    Queue::assertPushed(VerifyPayment::class, fn (VerifyPayment $job) => $job->paymentId === $case['payment']);
+    money_arrives($gateway, $case['payment']);
+
+    expect(DB::table('appointments')->value('status'))->not->toBe('CONFIRMED');
+    returned_in_full($case['payment'], 'PAYMENT_CANCELLED_BY_PAYER');
+})->with(['the provider closed it' => true, 'it never got there' => false]);
+
+it('returns money that arrived between a lost cancel and a second press of cancel', function () {
+    $gateway = scripted_cancel();
+    $case = open_payment($this->headers, $this->slots[0]);
+    $gateway->cancel = fn () => throw new PaymentsUnavailable;
+    Queue::fake([VerifyPayment::class]);
+    cancel_payment($this->headers, $case['payment'])->assertStatus(503);
+    $gateway->real->settle(provider_id($case['payment']), PaymentStatus::Paid);
+    $gateway->cancel = null;
+
+    cancel_payment($this->headers, $case['payment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_already_paid');
+    app()->instance(PaymentGatewayInterface::class, $gateway->real);
+
+    returned_in_full($case['payment'], 'PAYMENT_CANCELLED_BY_PAYER');
+});
+
+it('keeps the backfilled mark only of a cancel that closed its payment', function () {
+    $refused = open_payment($this->headers, $this->slots[0]);
+    fake_gateway()->settle(provider_id($refused['payment']), PaymentStatus::Authorized);
+    cancel_payment($this->headers, $refused['payment'])->assertStatus(409);
+    gateway_says($refused['payment'], PaymentStatus::Expired)->assertOk();
+    $accepted = open_payment($this->headers, $this->slots[1]);
+    cancel_payment($this->headers, $accepted['payment'])->assertOk();
+    DB::table('payments')->update(['payer_cancel_requested_at' => now()]); // what the old backfill did to both
+
+    (require database_path('migrations/2027_01_01_060000_unmark_cancels_the_provider_refused.php'))->up();
+
+    expect(DB::table('payments')->whereNotNull('payer_cancel_requested_at')->pluck('id')->all())->toBe([$accepted['payment']]);
+});
+
+it('keeps the first note when set-aside money is rejected twice', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    gateway_took($case['payment'], 100)->assertOk();
+    $refund = (string) DB::table('refunds')->value('id');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    decide($staff, $refund, 'reject')->assertOk();
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/admin/refunds/{$refund}/reject", ['reason' => 'A second look'], [...$staff, 'Idempotency-Key' => (string) Str::uuid7()])
+        ->assertOk()->assertJsonPath('data.decision_note', 'Checked the cancellation');
 });

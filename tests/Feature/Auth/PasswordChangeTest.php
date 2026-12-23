@@ -1,9 +1,12 @@
 <?php
 
+use App\Modules\Authentication\Actions\ChangePassword;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Users\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 /* 6P-2: a signed-in change of password, and asking after a lost account-deletion answer (review 6W-7 m-2). */
 
@@ -153,3 +156,12 @@ it('leaves a security event for a wrong current password, wherever it is asked (
 it('accepts only a random (version 4) receipt (review 6P-2 n-4)', function (string $receipt) {
     $this->postJson('/api/v1/auth/account/deletion-status', ['receipt' => $receipt])->assertStatus(422);
 })->with(['00000000-0000-0000-0000-000000000000', '019f0000-0000-7000-8000-000000000000']);
+
+it('records the wrong guess of the slower of two password changes', function () {
+    $user = patient_account();
+    $stale = User::findOrFail($user->id); // read before the other change committed
+    DB::table('users')->where('id', $user->id)->update(['password' => Hash::make('Another-Pass-9911!')]);
+
+    expect(fn () => app(ChangePassword::class)->handle($stale, TEST_PASSWORD, 'Third-Pass-7788!', null))->toThrow(ValidationException::class)
+        ->and(DB::table('security_events')->where('user_id', $user->id)->where('event_type', 'PASSWORD_CHECK_FAILED')->count())->toBe(1);
+});

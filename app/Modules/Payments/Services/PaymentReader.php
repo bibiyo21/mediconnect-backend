@@ -19,7 +19,11 @@ use Throwable;
  */
 final class PaymentReader
 {
-    public function __construct(private readonly PayableAppointments $appointments, private readonly PaymentSettlement $settlement) {}
+    public function __construct(
+        private readonly PayableAppointments $appointments,
+        private readonly PaymentSettlement $settlement,
+        private readonly PaymentCheckout $checkout,
+    ) {}
 
     public function find(User $user, string $paymentId): Payment
     {
@@ -44,16 +48,19 @@ final class PaymentReader
         $standing = $this->appointments->standing($user, $appointmentId, 'payments.view');
         abort_if($standing === null, 404, 'Appointment not found.');
         abort_if($standing !== 'PAYER', 403, 'Only the patient or their guardian can see this payment.');
-        // A captured payment is the one that matters (the one not being returned first), then one Finance is still holding; otherwise the newest try.
+        // The payment that counts: captured money that stays, then money Finance is holding, then an open payment, then money that is
+        // going or has gone back; otherwise the newest try (review 6P-3 m-1).
+        $returned = "EXISTS (SELECT 1 FROM refunds WHERE refunds.payment_id = payments.id AND refunds.reason_code NOT IN ('PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION'))";
         $payment = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)
-            ->orderByRaw('(paid_at IS NULL), '.Payment::HELD_FOR_FINANCE_SQL.' DESC, EXISTS (SELECT 1 FROM refunds WHERE refunds.payment_id = payments.id AND refunds.reason_code NOT IN (\'PATIENT_CANCELLATION\', \'DOCTOR_CANCELLATION\')), created_at DESC, id DESC')->first();
+            ->orderByRaw('CASE WHEN paid_at IS NOT NULL AND NOT '.$returned.' THEN 0 WHEN '.Payment::HELD_FOR_FINANCE_SQL." THEN 1
+                WHEN status IN ('INITIATED', 'PENDING', 'AUTHORIZED') THEN 2 WHEN paid_at IS NOT NULL THEN 3 ELSE 4 END, ".$returned.', created_at DESC, id DESC')->first();
         abort_if($payment === null, 404, 'No payment has been started for this appointment.');
 
         return $this->refreshed($payment);
     }
 
-    /** @return array{payment: Payment, appointment_status: string, next_action: \stdClass|null, refund: Refund|null} */
-    public function present(Payment $payment): array
+    /** @return array{payment: Payment, appointment_status: string, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} */
+    public function present(User $user, Payment $payment): array
     {
         $attempt = in_array($payment->status->value, PaymentStatus::open(), true) && $payment->expires_at->gt(CarbonImmutable::now())
             ? DB::table('payment_attempts')->where('payment_id', $payment->id)->orderByDesc('attempt_no')->first(['next_action_type', 'next_action_url'])
@@ -64,6 +71,8 @@ final class PaymentReader
             'appointment_status' => (string) $this->appointments->status($payment->payable_id)?->value,
             'next_action' => $attempt,
             'refund' => Refund::query()->where('payment_id', $payment->id)->latest('id')->first(),
+            'can_start_payment' => $this->checkout->offered($user, $payment->payable_id)
+                && ! Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $payment->payable_id)->whereIn('status', PaymentStatus::open())->exists(),
         ];
     }
 

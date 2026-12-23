@@ -89,7 +89,8 @@ final class RefundDecisions
     {
         return $this->decide($refundId, $staff, function (Refund $refund, Payment $payment) use ($staff, $note) {
             if ($refund->setAside()) {
-                $refund->forceFill(['decision_note' => $note, 'needs_review_at' => CarbonImmutable::now()])->save();
+                // The first note stays; every one is in the audit log.
+                $refund->forceFill(['decision_note' => $refund->decision_note ?? $note, 'needs_review_at' => CarbonImmutable::now()])->save();
                 $this->audit->record('refunds.rejection_recorded', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $note]);
 
                 return;

@@ -15,6 +15,7 @@ use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentBusy;
 use App\Modules\Payments\Exceptions\PaymentNotAllowed;
 use App\Modules\Payments\Exceptions\PaymentsUnavailable;
+use App\Modules\Payments\Jobs\VerifyPayment;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
@@ -23,6 +24,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Throwable;
 
 /**
  * Starts the payment of a PENDING_PAYMENT appointment. The amount is the fee the server stored at booking. The payment row is committed
@@ -87,13 +89,22 @@ final class PaymentCheckout implements AppointmentPaymentOffer
             }
             $this->audit->record('payments.cancel_requested', 'payment', $payment->id, ['appointment_id' => $payment->payable_id]);
             // Stored before the provider is asked (D-10c): its answer may be lost, and later money must still be known as given up.
-            $stillOpen = fn () => Payment::query()->whereKey($payment->id)->whereIn('status', PaymentStatus::open());
-            $stillOpen()->whereNull('payer_cancel_requested_at')->update(['payer_cancel_requested_at' => now()]);
-            $this->settlement->cancel($payment->id, ConfirmedVia::ServerVerify);
-            // Refused: the payment can still be paid, so the payer has not given it up.
-            $stillOpen()->update(['payer_cancel_requested_at' => null]);
-            $payment->refresh();
+            // The settlement clears it again when the provider refuses.
+            $marked = Payment::query()->whereKey($payment->id)->whereIn('status', PaymentStatus::open())->whereNull('payer_cancel_requested_at')
+                ->update(['payer_cancel_requested_at' => now()]) === 1;
+            try {
+                $this->settlement->cancel($payment->id, ConfirmedVia::ServerVerify, $marked);
+            } catch (Throwable $e) {
+                // Check at once what the provider did with it, instead of waiting for reconciliation.
+                rescue(function () use ($payment) {
+                    VerifyPayment::dispatch($payment->id, ConfirmedVia::ServerVerify);
+                });
+                throw $e;
+            }
+        } else {
+            $this->rememberCancelOfClosed($payment);
         }
+        $payment->refresh();
         if (Payment::query()->whereKey($payment->id)->heldForFinance()->exists()) {
             throw new PaymentNotAllowed('payment_under_review', 'This payment is being checked by our finance team.');
         }
@@ -105,6 +116,19 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         }
 
         return $payment;
+    }
+
+    /** A payment that closed unpaid just before the payer pressed cancel is given up too: money that still arrives goes back (D-10c). */
+    private function rememberCancelOfClosed(Payment $payment): void
+    {
+        DB::transaction(function () use ($payment) {
+            $marked = Payment::query()->whereKey($payment->id)
+                ->whereIn('status', [PaymentStatus::Failed, PaymentStatus::Expired, PaymentStatus::Cancelled])
+                ->whereNull('failure_code')->whereNull('payer_cancel_requested_at')->update(['payer_cancel_requested_at' => now()]);
+            if ($marked === 1) {
+                $this->audit->record('payments.cancel_requested', 'payment', $payment->id, ['appointment_id' => $payment->payable_id]);
+            }
+        });
     }
 
     /** An open payment of another method does not count: paying again with its own method is still accepted. */
@@ -177,6 +201,11 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         if ($open !== null) {
             if ($open->method !== $method->value) {
                 throw new PaymentNotAllowed('payment_in_progress', 'A payment with another method is already in progress.');
+            }
+            // Going on with it takes back an earlier cancel of it (D-10c).
+            if ($open->payer_cancel_requested_at !== null) {
+                $open->forceFill(['payer_cancel_requested_at' => null])->save();
+                $this->audit->record('payments.cancel_withdrawn', 'payment', $open->id, ['appointment_id' => $appointmentId]);
             }
 
             return $open;

@@ -10,7 +10,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A payment as its payer sees it. No provider ids and nothing about cards.
  *
- * @property array{payment: Payment, appointment_status: string, next_action: \stdClass|null, refund: Refund|null} $resource
+ * @property array{payment: Payment, appointment_status: string, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} $resource
  */
 final class PaymentResource extends JsonResource
 {
@@ -35,6 +35,8 @@ final class PaymentResource extends JsonResource
             'appointment_status' => $this->resource['appointment_status'],
             /** True while money of a different amount than this payment is with Finance: no new payment can be started. False once it was returned. */
             'under_review' => $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH && $refund?->status !== 'SUCCEEDED',
+            /** True when a new payment of this appointment can be started now: it waits for payment, its time is held, no payment is open and none is being checked. */
+            'can_start_payment' => (bool) $this->resource['can_start_payment'],
             /** @var string */
             'expires_at' => $payment->expires_at->utc()->toIso8601ZuluString(),
             /** @var string|null */

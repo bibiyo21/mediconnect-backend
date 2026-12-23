@@ -25087,7 +25087,7 @@
         "/payments": {
             "post": {
                 "operationId": "payments.store",
-                "description": "Needs an `Idempotency-Key`. For your own or your dependant's PENDING_PAYMENT appointment. The amount is the booked fee. The time is\nheld a little longer, once, while the payment is open. Send the payer to `next_action.url`, then poll the payment. Starting again\nwith the same method returns the open payment.",
+                "description": "Needs an `Idempotency-Key`. For your own or your dependant's PENDING_PAYMENT appointment. The amount is the booked fee. The time is\nheld a little longer, once, while the payment is open. Send the payer to `next_action.url`, then poll the payment. Starting again\nwith the same method returns the open payment\nand takes back an earlier cancel of it.",
                 "summary": "Pay for an appointment",
                 "tags": [
                     "Payments"
@@ -25630,7 +25630,8 @@
         "/appointments/{id}/payment": {
             "get": {
                 "operationId": "payments.forAppointment",
-                "summary": "The current payment of an appointment, for polling after the redirect. 404 when no payment was started",
+                "description": "Money that was taken and stays, else money Finance is checking, else the open payment, else money that is going back, else the\nnewest try. `can_start_payment` says whether `POST /payments` can start a new one now. 404 when no payment was started.",
+                "summary": "The payment that counts for an appointment, for polling after the redirect",
                 "tags": [
                     "Payments"
                 ],
@@ -40852,6 +40853,10 @@
                         "type": "boolean",
                         "description": "True while money of a different amount than this payment is with Finance: no new payment can be started. False once it was returned."
                     },
+                    "can_start_payment": {
+                        "type": "boolean",
+                        "description": "True when a new payment of this appointment can be started now: it waits for payment, its time is held, no payment is open and none is being checked."
+                    },
                     "expires_at": {
                         "type": "string"
                     },
@@ -40940,6 +40945,7 @@
                     "status",
                     "appointment_status",
                     "under_review",
+                    "can_start_payment",
                     "expires_at",
                     "paid_at",
                     "next_action",

@@ -26,7 +26,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property CarbonImmutable|null $paid_at
  * @property CarbonImmutable|null $last_verified_at
  * @property int $version
- * @property CarbonImmutable|null $payer_cancel_requested_at set when the payer asks to cancel, cleared when the provider refuses (D-10c)
+ * @property CarbonImmutable|null $payer_cancel_requested_at set when the payer asks to cancel; cleared when the provider refuses or the payer goes on with it (D-10c)
  */
 class Payment extends Model
 {
@@ -53,10 +53,13 @@ class Payment extends Model
         $query->whereRaw(self::HELD_FOR_FINANCE_SQL);
     }
 
-    /** The payer asked to cancel this payment and it is closed: money that still arrives goes back in full (D-10c). */
+    /**
+     * The payer asked to cancel this payment and nothing took it back: money that arrives goes back in full (D-10c). That includes a
+     * payment still open here because the provider's answer was lost.
+     */
     public function givenUpByPayer(): bool
     {
-        return $this->payer_cancel_requested_at !== null && ! in_array($this->status->value, PaymentStatus::open(), true);
+        return $this->payer_cancel_requested_at !== null;
     }
 
     /** @return array<string, string> */

@@ -32,17 +32,23 @@ final class ChangePassword
     {
         $this->currentPassword->confirm($user, $current);
 
-        DB::transaction(function () use ($user, $current, $password, $keepDeviceId) {
-            // Codes before the account row, the order a reset takes them in.
-            $this->otp->voidOpen($user->id, OtpPurpose::ResetPassword);
-            // Locked: of two changes at once, the second is checked against the password the first one set.
-            $locked = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
-            if (! Hash::check($current, $locked->password)) {
-                throw ValidationException::withMessages(['current_password' => ['The password is incorrect.']]);
-            }
-            $this->accounts->changePassword($user, $password);
-            $this->revocation->revokeOtherDevices($user, $keepDeviceId);
-        });
+        try {
+            DB::transaction(function () use ($user, $current, $password, $keepDeviceId) {
+                // Codes before the account row, the order a reset takes them in.
+                $this->otp->voidOpen($user->id, OtpPurpose::ResetPassword);
+                // Locked: of two changes at once, the second is checked against the password the first one set.
+                $locked = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if (! Hash::check($current, $locked->password)) {
+                    throw ValidationException::withMessages(['current_password' => ['The password is incorrect.']]);
+                }
+                $this->accounts->changePassword($user, $password);
+                $this->revocation->revokeOtherDevices($user, $keepDeviceId);
+            });
+        } catch (ValidationException $e) {
+            // Outside the transaction, so the wrong guess of the slower of two changes is recorded too.
+            $this->securityEvents->record(SecurityEventType::PasswordCheckFailed, $user->id);
+            throw $e;
+        }
 
         $this->securityEvents->record(SecurityEventType::PasswordChanged, $user->id);
         $notice = 'Your MediConnect password was changed and your other devices were signed out. If you did not do this, reset your password now and contact support.';

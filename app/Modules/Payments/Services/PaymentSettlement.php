@@ -41,20 +41,23 @@ final class PaymentSettlement
     /** @throws PaymentBusy on a lock wait or deadlock: try again */
     public function sync(string $paymentId, ConfirmedVia $via): void
     {
-        $this->settle($paymentId, $via, close: false);
+        $this->settle($paymentId, $via);
     }
 
     /**
-     * Like sync(), but first asks the gateway to close a payment that is still unpaid.
+     * The payer's cancel: like sync(), but first asks the gateway to close a payment that is still unpaid.
+     *
+     * @param  bool  $markedNow  whether this cancel set the payment's cancel mark; false when an earlier one had
      *
      * @throws PaymentBusy
      */
-    public function cancel(string $paymentId, ConfirmedVia $via): void
+    public function cancel(string $paymentId, ConfirmedVia $via, bool $markedNow): void
     {
-        $this->settle($paymentId, $via, close: true);
+        $this->settle($paymentId, $via, $markedNow);
     }
 
-    private function settle(string $paymentId, ConfirmedVia $via, bool $close): void
+    /** @param bool|null $payerCancel null when nobody asked to cancel; otherwise cancel()'s $markedNow */
+    private function settle(string $paymentId, ConfirmedVia $via, ?bool $payerCancel = null): void
     {
         $payment = Payment::query()->find($paymentId);
         if ($payment === null || $payment->status->isCaptured() || $payment->provider !== $this->gateway->key()
@@ -66,12 +69,12 @@ final class PaymentSettlement
             : $this->gateway->getPaymentStatus($payment->id);
         // A booking that was cancelled, was paid another way or has money under review must not stay payable. EXPIRED is left: a late payment may revive it (D-10).
         if ($answer !== null && in_array($answer->status->value, PaymentStatus::open(), true) && in_array($payment->status->value, PaymentStatus::open(), true)
-            && ($close || Payment::underReview($payment->payable_id) || ! in_array($this->appointments->status($payment->payable_id), [AppointmentStatus::PendingPayment, AppointmentStatus::Expired], true))) {
+            && ($payerCancel !== null || Payment::underReview($payment->payable_id) || ! in_array($this->appointments->status($payment->payable_id), [AppointmentStatus::PendingPayment, AppointmentStatus::Expired], true))) {
             $answer = $this->gateway->cancelPayment($answer->providerPaymentId) ?? $answer;
         }
 
         try {
-            LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->apply($payment->id, $payment->payable_id, $answer, $via));
+            LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->apply($payment->id, $payment->payable_id, $answer, $via, $payerCancel));
         } catch (QueryException $e) {
             if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
                 throw new PaymentBusy;
@@ -80,7 +83,7 @@ final class PaymentSettlement
         }
     }
 
-    private function apply(string $paymentId, string $appointmentId, ?GatewayPayment $answer, ConfirmedVia $via): void
+    private function apply(string $paymentId, string $appointmentId, ?GatewayPayment $answer, ConfirmedVia $via, ?bool $payerCancel): void
     {
         $appointment = $this->appointments->lock($appointmentId);
         $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
@@ -92,6 +95,9 @@ final class PaymentSettlement
             $payment->forceFill(['provider_payment_id' => $answer->providerPaymentId]);
         }
         $open = in_array($payment->status->value, PaymentStatus::open(), true);
+        if ($payerCancel !== null && $answer !== null) {
+            $this->noteCancelAnswer($payment, $answer->status, $open, $payerCancel);
+        }
 
         if ($answer === null) {
             // The gateway never heard of it: after its expiry nobody can pay it any more. One it once accepted gets a day longer.
@@ -107,6 +113,20 @@ final class PaymentSettlement
             $this->move($payment, $answer->status, $via);
         } else {
             $payment->save();
+        }
+    }
+
+    /**
+     * What the gateway's answer to a payer cancel says about the cancel mark, under the lock (D-10c). Closed: given up, also when an
+     * overlapping refused cancel had cleared the mark. Still payable: the provider refused, so not given up. Already paid: refused
+     * too, unless an earlier cancel is still unanswered, whose money goes back.
+     */
+    private function noteCancelAnswer(Payment $payment, PaymentStatus $answer, bool $open, bool $markedNow): void
+    {
+        if (in_array($answer, [PaymentStatus::Failed, PaymentStatus::Expired, PaymentStatus::Cancelled], true)) {
+            $payment->forceFill(['payer_cancel_requested_at' => $payment->payer_cancel_requested_at ?? CarbonImmutable::now()]);
+        } elseif ($open && ($answer !== PaymentStatus::Paid || $markedNow)) {
+            $payment->forceFill(['payer_cancel_requested_at' => null]);
         }
     }
 
