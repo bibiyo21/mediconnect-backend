@@ -184,3 +184,26 @@ it('refuses a second factor that was waiting when the reset happened', function 
 
     $this->postJson('/api/v1/auth/mfa/verify', ['mfa_challenge_id' => $challenge, 'recovery_code' => $codes[0]])->assertStatus(422);
 });
+
+it('limits password guesses at two-step setup per account, without spending the address\'s sign-in budget', function () {
+    $user = account(Role::Admin);
+    $limited = bearer(native_login($user)->json('data.tokens.access_token'));
+    app('auth')->forgetGuards();
+
+    foreach (range(1, 5) as $try) {
+        $this->postJson('/api/v1/auth/mfa/totp/setup', ['current_password' => 'wrong-password'], $limited)->assertStatus(422);
+    }
+    $this->postJson('/api/v1/auth/mfa/totp/setup', ['current_password' => TEST_PASSWORD], $limited)->assertStatus(429);
+
+    // 25 setups from one address, more than its sign-in limit of 20 a minute, and another person there still signs in.
+    foreach (range(1, 5) as $person) {
+        app('auth')->forgetGuards();
+        $other = bearer(native_login(account(Role::Admin))->assertOk()->json('data.tokens.access_token'));
+        app('auth')->forgetGuards();
+        foreach (range(1, 5) as $try) {
+            $this->postJson('/api/v1/auth/mfa/totp/setup', ['current_password' => TEST_PASSWORD], $other)->assertOk();
+        }
+    }
+    app('auth')->forgetGuards();
+    native_login(account(Role::Admin))->assertOk();
+});

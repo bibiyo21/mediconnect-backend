@@ -35,7 +35,7 @@ Route::prefix('auth')->group(function () {
     // Signed in, even if MFA enrollment is still owed.
     Route::middleware(['auth:sanctum', 'signin.valid'])->group(function () {
         Route::post('logout', [SessionController::class, 'logout']);
-        Route::post('mfa/totp/setup', [MfaController::class, 'setup'])->middleware('throttle:auth-strict');
+        Route::post('mfa/totp/setup', [MfaController::class, 'setup'])->middleware('throttle:mfa-manage');
         Route::post('mfa/totp/confirm', [MfaController::class, 'confirm']);
 
         // Fully signed in.
@@ -44,7 +44,7 @@ Route::prefix('auth')->group(function () {
             Route::get('devices', [DeviceController::class, 'index']);
             Route::delete('devices/{deviceId}', [DeviceController::class, 'destroy'])->whereUuid('deviceId');
             Route::post('mfa/step-up', [MfaController::class, 'stepUp'])->middleware('throttle:auth-strict');
-            Route::post('mfa/recovery-codes', [MfaController::class, 'recoveryCodes'])->middleware(['step-up', 'throttle:auth-strict']);
+            Route::post('mfa/recovery-codes', [MfaController::class, 'recoveryCodes'])->middleware(['step-up', 'throttle:mfa-manage']);
             Route::post('verify-email', [ContactVerificationController::class, 'email']);
             Route::post('verify-mobile', [ContactVerificationController::class, 'mobile']);
             Route::post('contact/otp', [ContactChangeController::class, 'requestCode'])->middleware('throttle:auth-strict');

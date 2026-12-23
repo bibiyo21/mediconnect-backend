@@ -74,6 +74,10 @@ final class AuthenticationServiceProvider extends ServiceProvider
             ];
         });
 
+        // Own two-step settings check the password, so guesses are limited per account. Not per address: that budget is the sign-in's,
+        // and an office behind one address would use it up enrolling.
+        RateLimiter::for('mfa-manage', fn (Request $request) => Limit::perMinute(5)->by('mfa-manage:'.($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()))));
+
         RateLimiter::for('otp-verify', fn (Request $request) => Limit::perMinute(10)->by('otp-ip:'.Fingerprint::ip($request->ip())));
 
         RateLimiter::for('auth-refresh', fn (Request $request) => Limit::perMinute(30)->by('refresh-ip:'.Fingerprint::ip($request->ip())));
