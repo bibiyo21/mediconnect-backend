@@ -45,7 +45,7 @@ final class PaymentResource extends JsonResource
             'paid_at' => $payment->paid_at?->utc()->toIso8601ZuluString(),
             /** @var array{type: 'REDIRECT'|'DEEP_LINK'|'NONE', url: string|null}|null Where to send the payer while the payment is open; null while `cancel_requested`. Coming back from it proves nothing: poll the payment. */
             'next_action' => $next === null ? null : ['type' => (string) $next->next_action_type, 'url' => $next->next_action_url],
-            /** @var array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED', reason_code: string, amount: array{amount: int, currency: string}}|null */
+            /** @var array{status: 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED'|'CLOSED', reason_code: string, amount: array{amount: int, currency: string}}|null */
             'refund' => $refund === null ? null : ['status' => $refund->status, 'reason_code' => $refund->reason_code, 'amount' => ['amount' => $refund->amount, 'currency' => $refund->currency]],
         ];
     }

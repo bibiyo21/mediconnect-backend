@@ -41909,7 +41909,8 @@
                                     "PROCESSING",
                                     "SUCCEEDED",
                                     "FAILED",
-                                    "REJECTED"
+                                    "REJECTED",
+                                    "CLOSED"
                                 ]
                             },
                             "reason_code": {
