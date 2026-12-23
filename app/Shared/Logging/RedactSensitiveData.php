@@ -31,6 +31,8 @@ final class RedactSensitiveData implements ProcessorInterface
         'card_number', 'cvv', 'cvc', 'tin',
         'chief_complaint', 'diagnosis', 'assessment', 'treatment_plan', 'medical_notes', 'notes',
         'body', 'message_body',
+        // The account a window believes is signed in (X-Account-Id), and the value that answers for a deletion request (6P-2).
+        'x_account_id', 'receipt', 'deletion_receipt_hash',
         // Walk-in guests and registration (increment 5.5a): a guest's name and phone, the HMO name as typed, and priority or triage notes.
         'guest', 'guest_name', 'guest_phone', 'guest_name_encrypted', 'guest_phone_encrypted', 'guest_phone_hash',
         'hmo_card_name_text', 'hmo_card_name_encrypted', 'priority_note', 'triage_note', 'triage_note_encrypted',

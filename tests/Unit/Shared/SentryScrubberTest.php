@@ -133,3 +133,14 @@ it('keeps typed text out of application logs', function () {
 it('writes stderr logs as JSON', function () {
     expect(config('logging.channels.stderr.formatter'))->toBe(JsonFormatter::class);
 });
+
+it('keeps the signed-in account header and the deletion receipt away from Sentry (review 6P-2 s-1)', function () {
+    $event = Event::createEvent();
+    $event->setRequest(['url' => 'https://api.example.test/api/v1/auth/me', 'headers' => ['X-Account-Id' => ['01900000-0000-7000-8000-000000000001'], 'x-account-id' => ['01900000-0000-7000-8000-000000000001']]]);
+    $event->setExtra(['receipt' => '5f0c1b52-5d9a-4a0e-9b1e-2f2d6f1a7c11']);
+
+    $sent = SentryScrubber::beforeSend($event);
+
+    expect($sent->getRequest()['headers'])->toBe(['X-Account-Id' => '[REDACTED]', 'x-account-id' => '[REDACTED]'])
+        ->and($sent->getExtra())->toBe(['receipt' => '[REDACTED]']);
+});
