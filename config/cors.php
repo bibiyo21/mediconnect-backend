@@ -19,7 +19,7 @@ return [
 
     'allowed_origins_patterns' => [],
 
-    'allowed_headers' => ['Accept', 'Content-Type', 'Authorization', 'X-Requested-With', 'X-XSRF-TOKEN', 'X-Request-Id', 'Idempotency-Key', 'Accept-Language', 'X-Client'],
+    'allowed_headers' => ['Accept', 'Content-Type', 'Authorization', 'X-Requested-With', 'X-XSRF-TOKEN', 'X-Request-Id', 'Idempotency-Key', 'Accept-Language', 'X-Client', 'X-Account-Id'],
 
     // Readable by browser code: correlation id, replay marker, rate-limit wait, the server's clock.
     'exposed_headers' => ['X-Request-Id', 'Idempotency-Replayed', 'Retry-After', 'Date'],

@@ -237,6 +237,32 @@ final class DocumentsErrorEnvelope
                 }
             }
         }
+
+        $this->documentAccountCheck($openApi, $ref);
+    }
+
+    /** Every signed-in operation can answer 409 ACCOUNT_CHANGED (the X-Account-Id check); it joins the operation's own 409 text. */
+    private function documentAccountCheck(OpenApi $openApi, Reference $ref): void
+    {
+        $text = 'ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.';
+        foreach ($openApi->paths as $path) {
+            foreach ($path->operations as $operation) {
+                if (($operation->security ?? []) === []) {
+                    continue;
+                }
+                $own = null;
+                foreach ($operation->responses ?? [] as $response) {
+                    if ($response instanceof Response && (int) $response->code === 409) {
+                        $own = $response;
+                    }
+                }
+                if ($own !== null) {
+                    $own->setDescription(rtrim($own->description).' '.$text);
+                } else {
+                    $operation->addResponse(Response::make(409)->setContent('application/json', $ref)->setDescription($text));
+                }
+            }
+        }
     }
 
     /** Answers beyond 403, 404 and 409 that the HMO rules add to an operation. */

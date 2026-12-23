@@ -20,6 +20,7 @@ enum ErrorCode: string
     case ConcurrentModification = 'CONCURRENT_MODIFICATION';
     case IdempotencyInProgress = 'IDEMPOTENCY_IN_PROGRESS';
     case IdempotencyAuthorityChanged = 'IDEMPOTENCY_AUTHORITY_CHANGED';
+    case AccountChanged = 'ACCOUNT_CHANGED';
     case ActiveConsultation = 'ACTIVE_CONSULTATION';
     case QueueClosed = 'QUEUE_CLOSED';
     case QueueFull = 'QUEUE_FULL';
@@ -53,7 +54,7 @@ enum ErrorCode: string
             self::NotFound => 404,
             self::MethodNotAllowed => 405,
             self::SlotUnavailable, self::InvalidStateTransition, self::ConcurrentModification,
-            self::IdempotencyInProgress, self::ActiveConsultation, self::QueueClosed, self::QueueFull,
+            self::IdempotencyInProgress, self::AccountChanged, self::ActiveConsultation, self::QueueClosed, self::QueueFull,
             self::QueueNotStarted, self::RegistrationNotAllowed, self::CapacityOverrideRequired, self::EntryAlreadyLive,
             self::DailyLimitReached, self::LateRiskAckRequired, self::AppointmentWindowProtected, self::DoctorNotAvailable,
             self::EntryAlreadyCalled, self::DoctorAlreadyCalling, self::NotNextInOrder, self::RecallLimitReached, self::QueueEmpty => 409,
@@ -84,6 +85,7 @@ enum ErrorCode: string
             self::ConcurrentModification => 'This record was changed by someone else. Reload and try again.',
             self::IdempotencyInProgress => 'An identical request is still being processed.',
             self::IdempotencyAuthorityChanged => 'Your access changed since this request was made. Read the current state instead.',
+            self::AccountChanged => 'A different account is now signed in here. Nothing was changed. Reload and try again.',
             self::ActiveConsultation => 'End the active consultation first.',
             self::QueueClosed => 'This queue is closed.',
             self::QueueFull => 'This queue is full.',
