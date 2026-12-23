@@ -27,12 +27,18 @@ final class AdminRefundsController
 {
     public function __construct(private readonly RefundDecisions $decisions, private readonly PayableAppointments $appointments, private readonly FinanceActions $actions) {}
 
-    /** List refunds of one status (default REQUESTED), oldest first, or with `needs_review` those waiting for a look. `meta.needs_review_count` counts all of them. */
+    /**
+     * List refunds of one status (default REQUESTED), oldest first, or with `needs_review` those waiting for a look. `meta.needs_review_count`
+     * counts all of them. `outside_books` lists those that explain a difference to the provider's statement, handled or not (D-10g).
+     */
     public function index(ListRefundsRequest $request): JsonResponse
     {
         $review = $request->boolean('needs_review');
-        $status = $request->validated('status') ?? ($review ? null : 'REQUESTED');
+        $outside = $request->boolean('outside_books');
+        $status = $request->validated('status') ?? ($review || $outside ? null : 'REQUESTED');
         $page = Refund::query()->when($status !== null, fn (Builder $q) => $q->where('status', $status))
+            ->when($outside, fn (Builder $q) => $q->where(fn (Builder $o) => $o->whereNotNull('handled_outside_at')->orWhere('review_reason', Refund::RETURNED_TWICE)
+                ->orWhere(fn (Builder $z) => $z->where('amount', 0)->whereNotNull('reported_amount'))))
             ->when($review, fn (Builder $q) => $q->whereNotNull('needs_review_at')->orderBy('needs_review_at'))
             ->orderBy('created_at')->orderBy('id')->paginate((int) ($request->validated('per_page') ?? 25));
         $payments = Payment::query()->whereIn('id', array_map(fn (Refund $r) => $r->payment_id, $page->items()))->get()->keyBy('id');
@@ -76,7 +82,8 @@ final class AdminRefundsController
      *
      * `CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider
      * refused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`
-     * and `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:
+     * and `proof`; `HANDLED_OUTSIDE` for a refund flagged `RETURNED_TWICE` or `REPORTED_AFTER_HANDLED`, or an entry
+     * whose named amount cannot be booked, with the outside `reference` and `returned_on` (nothing is posted or sent). Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:
      * `not_applicable`, `action_pending`, `amount_received`, `amount_reported`, `provider_has_refund` or `payment_not_refundable`.
      *
      * @throws NotFoundHttpException
@@ -95,7 +102,8 @@ final class AdminRefundsController
      * Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a
      * `reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,
      * `amount_received`, `amount_reported`, `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was
-     * suspended, lost the permission or got a part in the money: reject the request and ask again).
+     * suspended, lost the permission or got a part in the money: reject the request and ask again) or `new_return` (another return appeared
+     * since a `HANDLED_OUTSIDE` request: reject it and ask again).
      *
      * @throws NotFoundHttpException
      */

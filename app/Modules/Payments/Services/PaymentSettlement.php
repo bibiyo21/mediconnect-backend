@@ -109,6 +109,13 @@ final class PaymentSettlement
         if ($answer === null || $answer->status !== PaymentStatus::Paid) {
             return false;
         }
+        // D-10g: an entry handled outside is never booked or returned from here; anything new the provider says only flags it again.
+        $handled = $zero()->whereNotNull('handled_outside_at')->first();
+        if ($handled !== null) {
+            $this->noteAfterHandled($handled, $answer);
+
+            return false;
+        }
         if (! $answer->hasUsableMoney()) {
             if ($answer->amount > 0) {
                 $zero()->update($this->reported($answer));
@@ -275,6 +282,21 @@ final class PaymentSettlement
         $this->notices->underReview($payment);
         $this->closeOthers($payment, $via);
         Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+    }
+
+    private function noteAfterHandled(Refund $refund, GatewayPayment $answer): void
+    {
+        if ($answer->amount <= 0) {
+            return;
+        }
+        $reported = $this->reported($answer);
+        $changed = Refund::query()->whereKey($refund->id)
+            ->where(fn ($q) => $q->where('reported_amount', '<>', $reported['reported_amount'])->orWhere('reported_currency', '<>', $reported['reported_currency']))
+            ->update($reported + ['needs_review_at' => now(), 'review_reason' => Refund::REPORTED_AFTER_HANDLED]);
+        if ($changed === 1) {
+            $this->audit->record('refunds.needs_review', 'refund', $refund->id, ['why' => Refund::REPORTED_AFTER_HANDLED], system: true);
+            $this->notices->needsReview($refund->id);
+        }
     }
 
     /** @return array{reported_amount: int, reported_currency: string} money the provider names but that cannot be booked, for Finance to see */

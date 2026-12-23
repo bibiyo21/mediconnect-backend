@@ -3480,3 +3480,114 @@ it('leaves no proof file behind when the request cannot be saved (n-5)', functio
     expect(Storage::disk((string) config('mediconnect.credentials.disk'))->allFiles('refund-proofs'))->toBe([])
         ->and(DB::table('refund_actions')->count())->toBe(0);
 });
+
+// D-10g: handled outside.
+function outside_fields(): array
+{
+    return ['reference' => 'SYN-OUT-001', 'returned_on' => '2027-03-03'];
+}
+
+function returned_twice(object $test): array
+{
+    $finance = finance();
+    $case = resent_return($test->headers, $test->slots[0], $finance, 'SUCCEEDED');
+    provider_answers($case, 1, 'SUCCEEDED');
+    $test->travel(61)->minutes();
+    app(SystemRefunds::class)->send($case['refund']);
+
+    return $case;
+}
+
+/** A third submission that left: the fake only knows what was submitted. */
+function third_return(array $case): void
+{
+    $row = refund_row($case['refund']);
+    DB::table('refunds')->where('id', $case['refund'])->update(['send_attempt' => 3, 'followed_attempt' => 1]);
+    fake_gateway()->refundPayment(provider_id($case['payment']), "{$case['refund']}-3", (int) $row->amount, $row->currency);
+    provider_answers($case, 3, 'SUCCEEDED');
+}
+
+it('handles a second return outside the books: the flag clears, nothing is posted or sent, and it stays listed (D-10g)', function () {
+    $case = returned_twice($this);
+    [$maker, $checker] = [finance(), finance()];
+    $amount = (int) refund_row($case['refund'])->amount;
+    $ledger = ledger_lines();
+    $payment = DB::table('payments')->orderBy('id')->get()->toArray();
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds?needs_review=1', $maker)->assertJsonPath('data.0.available_actions', ['HANDLED_OUTSIDE'])->assertJsonPath('data.0.outside_books.amount', $amount);
+
+    ask($maker, $case['refund'], 'HANDLED_OUTSIDE')->assertStatus(422)->assertJsonValidationErrors(['reference', 'returned_on']);
+    ask($maker, $case['refund'], 'HANDLED_OUTSIDE', [...outside_fields(), 'method' => 'CASH'])->assertStatus(422)->assertJsonValidationErrors(['method']);
+    ask($maker, $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk()->assertJsonPath('data.actions.1.reference', 'SYN-OUT-001');
+    answer_to($maker, $case['refund'])->assertForbidden();
+    answer_to($checker, $case['refund'])->assertOk()->assertJsonPath('data.review_reason', null)->assertJsonPath('data.needs_review_at', null)
+        ->assertJsonPath('data.status', 'SUCCEEDED')->assertJsonPath('data.available_actions', [])->assertJsonPath('data.outside_books.amount', $amount);
+
+    expect(ledger_lines())->toBe($ledger)->and(DB::table('payments')->orderBy('id')->get()->toArray())->toEqual($payment)
+        ->and(DB::table('refunds')->count())->toBe(1)
+        ->and(DB::table('audit_logs')->where('action', 'refunds.action_approved')->count())->toBe(2);
+
+    // The same two returns, seen again: nothing is flagged.
+    $this->travel(2)->hours();
+    app(ReconcilePayments::class)->handle();
+    app(SystemRefunds::class)->send($case['refund']);
+    expect(refund_row($case['refund']))->needs_review_at->toBeNull()->review_reason->toBeNull();
+    app('auth')->forgetGuards();
+    $checker = finance();
+    $this->getJson('/api/v1/admin/refunds?outside_books=1', $checker)->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $case['refund']);
+});
+
+it('flags a handled refund again when another return appears, and refuses an approval that did not see it (D-10g)', function () {
+    $case = returned_twice($this);
+    $finance = finance();
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    third_return($case);
+
+    answer_to($finance, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'new_return');
+    expect(refund_row($case['refund']))->review_reason->toBe('RETURNED_TWICE')->handled_outside_at->toBeNull();
+
+    answer_to($finance, $case['refund'], null, 'reject')->assertOk();
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to($finance, $case['refund'])->assertOk()->assertJsonPath('data.outside_books.amount', 2 * (int) refund_row($case['refund'])->amount);
+});
+
+it('flags again when a return appears after handling', function () {
+    $case = returned_twice($this);
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk();
+    third_return($case);
+    $this->travel(2)->hours();
+    app(SystemRefunds::class)->send($case['refund']);
+
+    expect(refund_row($case['refund']))->review_reason->toBe('RETURNED_TWICE')->and(refund_postings())->toBe(1);
+});
+
+it('settles a zero entry whose named amount cannot be booked, and books nothing when the provider speaks again (D-10g)', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    gateway_took($case['payment'], 500, '')->assertOk();
+    $refund = (string) DB::table('refunds')->value('id');
+    $ledger = ledger_lines();
+    $checker = finance();
+
+    ask(finance(), $refund, 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to($checker, $refund)->assertOk()->assertJsonPath('data.status', 'CLOSED')->assertJsonPath('data.needs_review_at', null)
+        ->assertJsonPath('data.available_actions', [])->assertJsonPath('data.outside_books.amount', 500);
+    expect(ledger_lines())->toBe($ledger);
+
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, 500, 'PHP');
+    app(PaymentSettlement::class)->recordLateAmount($case['payment']);
+    expect(refund_row($refund))->status->toBe('CLOSED')->amount->toBe(0)->review_reason->toBe('REPORTED_AFTER_HANDLED')
+        ->and(ledger_lines())->toBe($ledger);
+
+    ask(finance(), $refund, 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to($checker, $refund)->assertOk();
+    app(PaymentSettlement::class)->recordLateAmount($case['payment']);
+    expect(refund_row($refund))->needs_review_at->toBeNull();
+});
+
+it('is offered for nothing else (D-10g)', function (string $state) {
+    $case = $state === 'refused return' ? refused_return($this->headers, $this->slots[0], finance()) : zero_entry($this->headers, $this->slots[0]);
+
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertStatus(409)->assertJsonPath('reason_code', 'not_applicable');
+    expect(DB::table('refund_actions')->where('action', 'HANDLED_OUTSIDE')->count())->toBe(0);
+})->with(['refused return', 'zero entry without a named amount']);

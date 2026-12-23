@@ -59,10 +59,14 @@ final class RefundResource extends JsonResource
             'decision_note' => $refund->decision_note,
             /** @var string|null Set when the platform stopped by itself and a person must reconcile it. */
             'needs_review_at' => $refund->needs_review_at?->utc()->toIso8601ZuluString(),
-            /** @var 'RETURNED_TWICE'|'UNCONFIRMED'|'REFUSED'|'PROVIDER_NOT_CONFIGURED'|'DOCTOR_ALREADY_PAID'|'DOCTOR_PAYABLE_NEGATIVE'|'REJECTION_RECORDED'|null Why `needs_review_at` is set. */
+            /** @var 'RETURNED_TWICE'|'UNCONFIRMED'|'REFUSED'|'PROVIDER_NOT_CONFIGURED'|'DOCTOR_ALREADY_PAID'|'DOCTOR_PAYABLE_NEGATIVE'|'REJECTION_RECORDED'|'REPORTED_AFTER_HANDLED'|null Why `needs_review_at` is set. */
             'review_reason' => $refund->review_reason,
             /** @var array{amount: int, currency: string}|null What the provider reported for an entry whose amount cannot be booked (`amount` 0). Such an entry cannot be closed. */
             'provider_reported' => $refund->reported_amount === null ? null : ['amount' => $refund->reported_amount, 'currency' => (string) $refund->reported_currency],
+            /** @var string|null Set when Finance handled a second return, or an amount that cannot be booked, outside the system. */
+            'handled_outside_at' => $refund->handled_outside_at?->utc()->toIso8601ZuluString(),
+            /** @var array{amount: int, currency: string}|null What the books do not show against the provider's statement: the returns after the first, or the amount named for an entry that was not booked. */
+            'outside_books' => $refund->outsideBooks(),
             /** Codes and times of the cancelled booking; null when the booking is not cancelled. */
             'cancellation' => $facts === null ? null : [
                 /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
@@ -82,18 +86,18 @@ final class RefundResource extends JsonResource
             'can_decide' => (bool) $this->resource['can_decide'],
             /** @var string|null Set when the money went back another way than through the payment provider. */
             'returned_manually_at' => $refund->returned_manually_at?->utc()->toIso8601ZuluString(),
-            /** @var list<'CLOSE'|'RESEND'|'MANUAL_RETURN'> Two-person actions you may ask for now. */
+            /** @var list<'CLOSE'|'RESEND'|'MANUAL_RETURN'|'HANDLED_OUTSIDE'> Two-person actions you may ask for now. */
             'available_actions' => $this->resource['available_actions'],
             /**
              * Two-person actions asked for so far, oldest first.
              *
-             * @var list<array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool, can_reject: bool}>
+             * @var list<array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN'|'HANDLED_OUTSIDE', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool, can_reject: bool}>
              */
             'actions' => array_map(fn (\stdClass $action) => $this->action($action), $this->resource['actions']),
         ];
     }
 
-    /** @return array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool, can_reject: bool} */
+    /** @return array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN'|'HANDLED_OUTSIDE', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool, can_reject: bool} */
     private function action(\stdClass $row): array
     {
         $time = fn (?string $at): ?string => $at === null ? null : CarbonImmutable::parse($at)->utc()->toIso8601ZuluString();

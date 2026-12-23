@@ -8549,7 +8549,7 @@
         "/admin/refunds": {
             "get": {
                 "operationId": "adminRefunds.index",
-                "summary": "List refunds of one status (default REQUESTED), oldest first, or with `needs_review` those waiting for a look. `meta.needs_review_count` counts all of them",
+                "summary": "List refunds of one status (default REQUESTED), oldest first, or with `needs_review` those waiting for a look. `meta.needs_review_count`\ncounts all of them. `outside_books` lists those that explain a difference to the provider's statement, handled or not (D-10g)",
                 "tags": [
                     "AdminRefunds"
                 ],
@@ -8558,6 +8558,14 @@
                         "name": "needs_review",
                         "in": "query",
                         "description": "`1`: only refunds a person must look at, of any status (or of `status` when given), longest waiting first.",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "name": "outside_books",
+                        "in": "query",
+                        "description": "`1`: only refunds that explain a difference to the provider's statement (returned twice, handled outside, or an amount that cannot be booked).",
                         "schema": {
                             "type": "boolean"
                         }
@@ -9031,7 +9039,7 @@
         "/admin/refunds/{refundId}/actions": {
             "post": {
                 "operationId": "adminRefunds.requestAction",
-                "description": "`CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider\nrefused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`\nand `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:\n`not_applicable`, `action_pending`, `amount_received`, `amount_reported`, `provider_has_refund` or `payment_not_refundable`.",
+                "description": "`CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider\nrefused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`\nand `proof`; `HANDLED_OUTSIDE` for a refund flagged `RETURNED_TWICE` or `REPORTED_AFTER_HANDLED`, or an entry\nwhose named amount cannot be booked, with the outside `reference` and `returned_on` (nothing is posted or sent). Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:\n`not_applicable`, `action_pending`, `amount_received`, `amount_reported`, `provider_has_refund` or `payment_not_refundable`.",
                 "summary": "Ask for a two-person action",
                 "tags": [
                     "AdminRefunds"
@@ -9171,7 +9179,7 @@
         "/admin/refunds/{refundId}/actions/{actionId}/approve": {
             "post": {
                 "operationId": "adminRefunds.approveAction",
-                "description": "Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a\n`reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,\n`amount_received`, `amount_reported`, `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was\nsuspended, lost the permission or got a part in the money: reject the request and ask again).",
+                "description": "Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a\n`reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,\n`amount_received`, `amount_reported`, `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was\nsuspended, lost the permission or got a part in the money: reject the request and ask again) or `new_return` (another return appeared\nsince a `HANDLED_OUTSIDE` request: reject it and ask again).",
                 "summary": "Approve a two-person action",
                 "tags": [
                     "AdminRefunds"
@@ -43582,6 +43590,7 @@
                             "DOCTOR_ALREADY_PAID",
                             "DOCTOR_PAYABLE_NEGATIVE",
                             "REJECTION_RECORDED",
+                            "REPORTED_AFTER_HANDLED",
                             null
                         ]
                     },
@@ -43591,6 +43600,32 @@
                             "null"
                         ],
                         "description": "What the provider reported for an entry whose amount cannot be booked (`amount` 0). Such an entry cannot be closed.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "handled_outside_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Set when Finance handled a second return, or an amount that cannot be booked, outside the system."
+                    },
+                    "outside_books": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "What the books do not show against the provider's statement: the returns after the first, or the amount named for an entry that was not booked.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -43694,7 +43729,8 @@
                             "enum": [
                                 "CLOSE",
                                 "RESEND",
-                                "MANUAL_RETURN"
+                                "MANUAL_RETURN",
+                                "HANDLED_OUTSIDE"
                             ]
                         }
                     },
@@ -43712,7 +43748,8 @@
                                     "enum": [
                                         "CLOSE",
                                         "RESEND",
-                                        "MANUAL_RETURN"
+                                        "MANUAL_RETURN",
+                                        "HANDLED_OUTSIDE"
                                     ]
                                 },
                                 "status": {
@@ -43822,6 +43859,8 @@
                     "needs_review_at",
                     "review_reason",
                     "provider_reported",
+                    "handled_outside_at",
+                    "outside_books",
                     "cancellation",
                     "can_decide",
                     "returned_manually_at",
@@ -44210,14 +44249,15 @@
             },
             "RequestRefundActionRequest": {
                 "type": "object",
-                "description": "Ask for a two-person action (D-10e, D-10f). `multipart/form-data` for a manual return, which carries its proof.",
+                "description": "Ask for a two-person action (D-10e, D-10f, D-10g). `multipart/form-data` for a manual return, which carries its proof.",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": [
                             "CLOSE",
                             "RESEND",
-                            "MANUAL_RETURN"
+                            "MANUAL_RETURN",
+                            "HANDLED_OUTSIDE"
                         ]
                     },
                     "reason": {
@@ -44239,14 +44279,14 @@
                     },
                     "reference": {
                         "type": "string",
-                        "description": "The bank's or wallet's transaction reference.",
+                        "description": "The bank's or wallet's transaction reference; for `HANDLED_OUTSIDE`, the outside record of how it was settled.",
                         "minLength": 3,
                         "maxLength": 100
                     },
                     "returned_on": {
                         "type": "string",
                         "format": "date",
-                        "description": "The day the money was sent (YYYY-MM-DD, Asia/Manila), not in the future."
+                        "description": "The day the money was sent, or the matter was settled outside (YYYY-MM-DD, Asia/Manila), not in the future."
                     },
                     "proof": {
                         "type": "string",
