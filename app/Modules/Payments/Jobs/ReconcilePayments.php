@@ -70,6 +70,7 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             });
         // D-10f: a settled refund that could still go back twice (sent more than once, or made another way) is checked for a month.
         Refund::query()->whereIn('status', ['SUCCEEDED', 'FAILED'])->where('watch_until', '>', now())
+            ->where(fn ($q) => $q->where('send_attempt', '>', 1)->orWhereNotNull('returned_manually_at'))
             ->where(fn ($q) => $q->whereNull('review_reason')->orWhere('review_reason', '<>', Refund::RETURNED_TWICE))
             ->where('updated_at', '<=', now()->subHour())->orderBy('updated_at')->limit(self::BATCH)->pluck('id')
             ->each(function ($id) {
