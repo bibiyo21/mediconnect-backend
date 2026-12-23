@@ -88,7 +88,7 @@ final class FinanceActions
                 'proof_path' => "refund-proofs/{$refundId}/{$id}.bin", 'proof_mime' => $mime, 'proof_size' => strlen($contents), 'proof_scan_status' => 'PENDING_SCAN'];
         }
 
-        $this->locked($refund->payment_id, $refundId, function (Refund $locked) use ($action, $row, $contents) {
+        $record = function (Refund $locked) use ($action, $row, $contents) {
             $this->assertPossible($locked, $action);
             if (DB::table('refund_actions')->where('refund_id', $locked->id)->where('status', 'PENDING')->exists()) {
                 throw new RefundNotDecidable('action_pending', 'A request for this refund is already waiting for a second person.');
@@ -98,7 +98,16 @@ final class FinanceActions
             }
             DB::table('refund_actions')->insert($row + ['created_at' => now(), 'updated_at' => now()]);
             $this->audit->record('refunds.action_requested', 'refund', $locked->id, ['action_id' => $row['id'], 'action' => $action, 'reason' => $row['reason']]);
-        });
+        };
+        try {
+            $this->locked($refund->payment_id, $refundId, $record);
+        } catch (Throwable $e) {
+            // The proof is stored before its row: without the row it would be a file nobody owns.
+            if (isset($row['proof_path'])) {
+                $this->deleteObject($row['proof_path']);
+            }
+            throw $e;
+        }
         if ($manual) {
             ScanRefundProof::dispatch($id)->afterCommit();
         }
@@ -150,9 +159,12 @@ final class FinanceActions
     }
 
     /** @return array{contents: string, mime: string, name: string} only a CLEAN proof; the read is audited */
-    public function proof(string $refundId, string $actionId): array
+    public function proof(string $refundId, string $actionId, User $staff): array
     {
         $row = $this->row($refundId, $actionId);
+        $refund = Refund::query()->findOrFail($refundId);
+        // The proof may show bank details: someone with a part in the money does not read it.
+        abort_if($this->decisions->conflicted($refund, Payment::query()->findOrFail($refund->payment_id), $staff), 403, 'Someone else must decide this refund: you are part of the cancellation, the appointment or the money.');
         abort_if($row->proof_path === null, 404, 'Proof not found.');
         if ($row->proof_scan_status !== 'CLEAN') {
             throw new RefundNotDecidable('proof_not_available', 'This proof has not passed the malware scan.');

@@ -3449,3 +3449,34 @@ it('answers a proof PHP refused as too large with a validation error, not a serv
 
     ask($finance, $case['refund'], 'MANUAL_RETURN', [...manual_proof(), 'proof' => $refused])->assertStatus(422)->assertJsonValidationErrors(['proof']);
 });
+
+it('says who may turn a request down, and keeps the proof from someone with a part in the money (n-1, n-4)', function () {
+    proof_store();
+    $finance = finance();
+    $case = refused_return($this->headers, $this->slots[0], $finance);
+    ask($finance, $case['refund'], 'MANUAL_RETURN', manual_proof())->assertOk()->assertJsonPath('data.actions.0.can_reject', true);
+    $action = (string) DB::table('refund_actions')->value('id');
+    [$payer, $asPayer] = admin_session(Role::FinanceOfficer);
+    DB::table('payments')->update(['payer_user_id' => $payer->id]);
+
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds?status=FAILED', $asPayer)->assertJsonPath('data.0.actions.0.can_reject', false);
+    pay_read($asPayer, "admin/refunds/{$case['refund']}/actions/{$action}/proof")->assertForbidden();
+    answer_to($asPayer, $case['refund'], $action, 'reject')->assertForbidden();
+});
+
+it('leaves no proof file behind when the request cannot be saved (n-5)', function () {
+    proof_store();
+    $finance = finance();
+    $case = refused_return($this->headers, $this->slots[0], $finance);
+    DB::listen(function ($query) {
+        if (str_contains($query->sql, 'insert into "refund_actions"')) {
+            throw new RuntimeException('Synthetic failure after the insert.');
+        }
+    });
+
+    ask($finance, $case['refund'], 'MANUAL_RETURN', manual_proof())->assertStatus(500);
+
+    expect(Storage::disk((string) config('mediconnect.credentials.disk'))->allFiles('refund-proofs'))->toBe([])
+        ->and(DB::table('refund_actions')->count())->toBe(0);
+});

@@ -89,11 +89,12 @@ final class FakeVideoProvider implements VideoProviderInterface
         $body = json_decode($payload->rawBody, true);
         $text = fn (mixed $v): ?string => is_string($v) && $v !== '' ? mb_substr($v, 0, 100) : null;
         $id = is_array($body) ? $text($body['id'] ?? null) : null;
-        if (! is_array($body) || $id === null) {
+        if (! is_array($body) || $id === null || ! is_int($body['occurred_at'] ?? null)) {
             throw new InvalidVideoSignature('Unreadable event.');
         }
 
-        return new VideoEvent($id, mb_substr((string) $text($body['type'] ?? null), 0, 60), $text($body['room_id'] ?? null), $text($body['participant_id'] ?? null));
+        return new VideoEvent($id, mb_substr((string) $text($body['type'] ?? null), 0, 60), $text($body['room_id'] ?? null), $text($body['participant_id'] ?? null),
+            CarbonImmutable::createFromTimestamp($body['occurred_at'], 'UTC'), $text($body['session_id'] ?? null));
     }
 
     /* Test and local controls. */
@@ -119,10 +120,10 @@ final class FakeVideoProvider implements VideoProviderInterface
     }
 
     /** @return array{0: string, 1: array<string, string>} a signed webhook: raw body and headers */
-    public function webhook(string $eventId, string $type, string $providerRoomId, ?string $participantId = null): array
+    public function webhook(string $eventId, string $type, string $providerRoomId, ?string $participantId = null, ?string $sessionId = null): array
     {
-        $body = (string) json_encode(['id' => $eventId, 'type' => $type, 'room_id' => $providerRoomId, 'participant_id' => $participantId]);
         $time = CarbonImmutable::now()->getTimestamp();
+        $body = (string) json_encode(['id' => $eventId, 'type' => $type, 'room_id' => $providerRoomId, 'participant_id' => $participantId, 'session_id' => $sessionId, 'occurred_at' => $time]);
 
         return [$body, [self::SIGNATURE_HEADER => "t={$time},v1=".$this->sign($time, $body)]];
     }

@@ -16,9 +16,11 @@ use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use LogicException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /** Refunds waiting for a person, for holders of `refunds.approve` (global scope in the matrix). */
 final class AdminRefundsController
@@ -76,6 +78,8 @@ final class AdminRefundsController
      * refused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`
      * and `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:
      * `not_applicable`, `action_pending`, `amount_received`, `amount_reported`, `provider_has_refund` or `payment_not_refundable`.
+     *
+     * @throws NotFoundHttpException
      */
     public function requestAction(RequestRefundActionRequest $request, string $refundId): JsonResponse
     {
@@ -92,6 +96,8 @@ final class AdminRefundsController
      * `reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,
      * `amount_received`, `amount_reported`, `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was
      * suspended, lost the permission or got a part in the money: reject the request and ask again).
+     *
+     * @throws NotFoundHttpException
      */
     public function approveAction(DecideRefundRequest $request, string $refundId, string $actionId): JsonResponse
     {
@@ -100,6 +106,8 @@ final class AdminRefundsController
 
     /**
      * Turn down a two-person action, or take back your own.
+     *
+     * @throws NotFoundHttpException
      */
     public function rejectAction(DecideRefundRequest $request, string $refundId, string $actionId): JsonResponse
     {
@@ -109,11 +117,15 @@ final class AdminRefundsController
     /**
      * Download the proof of a manual return.
      *
-     * Only after it passed the malware scan. Audited.
+     * Only after it passed the malware scan, and not for someone with a part in the booking or the money. Audited.
+     *
+     * @throws NotFoundHttpException
      */
-    public function proof(string $refundId, string $actionId): Response
+    public function proof(Request $request, string $refundId, string $actionId): Response
     {
-        $file = $this->actions->proof($refundId, $actionId);
+        /** @var User $user */
+        $user = $request->user();
+        $file = $this->actions->proof($refundId, $actionId, $user);
 
         return response($file['contents'], 200, [
             'Content-Type' => $file['mime'],

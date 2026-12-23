@@ -84,12 +84,16 @@ final class RefundResource extends JsonResource
             'returned_manually_at' => $refund->returned_manually_at?->utc()->toIso8601ZuluString(),
             /** @var list<'CLOSE'|'RESEND'|'MANUAL_RETURN'> Two-person actions you may ask for now. */
             'available_actions' => $this->resource['available_actions'],
-            /** Two-person actions asked for so far, oldest first. */
+            /**
+             * Two-person actions asked for so far, oldest first.
+             *
+             * @var list<array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool, can_reject: bool}>
+             */
             'actions' => array_map(fn (\stdClass $action) => $this->action($action), $this->resource['actions']),
         ];
     }
 
-    /** @return array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool} */
+    /** @return array{id: string, action: 'CLOSE'|'RESEND'|'MANUAL_RETURN', status: 'PENDING'|'APPROVED'|'REJECTED', reason: string, method: string|null, reference: string|null, returned_on: string|null, proof_scan_status: string|null, requested_by: string, requested_at: string, decided_by: string|null, decided_at: string|null, decision_note: string|null, can_approve: bool, can_reject: bool} */
     private function action(\stdClass $row): array
     {
         $time = fn (?string $at): ?string => $at === null ? null : CarbonImmutable::parse($at)->utc()->toIso8601ZuluString();
@@ -110,6 +114,8 @@ final class RefundResource extends JsonResource
             'decision_note' => $row->decision_note,
             'can_approve' => $row->status === 'PENDING' && $row->requested_by !== $this->resource['user_id'] && ! $this->resource['conflicted']
                 && ($row->action !== 'MANUAL_RETURN' || $row->proof_scan_status === 'CLEAN'),
+            // Turning down (or taking back your own) is open to anyone without a part in the money.
+            'can_reject' => $row->status === 'PENDING' && ! $this->resource['conflicted'],
         ];
     }
 }

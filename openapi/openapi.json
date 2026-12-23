@@ -8549,11 +8549,19 @@
         "/admin/refunds": {
             "get": {
                 "operationId": "adminRefunds.index",
-                "summary": "List refunds of one status (default REQUESTED), oldest first",
+                "summary": "List refunds of one status (default REQUESTED), oldest first, or with `needs_review` those waiting for a look. `meta.needs_review_count` counts all of them",
                 "tags": [
                     "AdminRefunds"
                 ],
                 "parameters": [
+                    {
+                        "name": "needs_review",
+                        "in": "query",
+                        "description": "`1`: only refunds a person must look at, of any status (or of `status` when given), longest waiting first.",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
                     {
                         "name": "status",
                         "in": "query",
@@ -8633,13 +8641,18 @@
                                                         },
                                                         "last_page": {
                                                             "type": "integer"
+                                                        },
+                                                        "needs_review_count": {
+                                                            "type": "integer",
+                                                            "minimum": 0
                                                         }
                                                     },
                                                     "required": [
                                                         "page",
                                                         "per_page",
                                                         "total",
-                                                        "last_page"
+                                                        "last_page",
+                                                        "needs_review_count"
                                                     ]
                                                 }
                                             ]
@@ -9018,7 +9031,7 @@
         "/admin/refunds/{refundId}/actions": {
             "post": {
                 "operationId": "adminRefunds.requestAction",
-                "description": "`CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider\nrefused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`\nand `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:\n`not_applicable`, `action_pending`, `amount_received`, `provider_has_refund` or `payment_not_refundable`.",
+                "description": "`CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider\nrefused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`\nand `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:\n`not_applicable`, `action_pending`, `amount_received`, `amount_reported`, `provider_has_refund` or `payment_not_refundable`.",
                 "summary": "Ask for a two-person action",
                 "tags": [
                     "AdminRefunds"
@@ -9112,6 +9125,9 @@
                             }
                         }
                     },
+                    "404": {
+                        "$ref": "#/components/responses/NotFoundHttpException"
+                    },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
                     },
@@ -9155,7 +9171,7 @@
         "/admin/refunds/{refundId}/actions/{actionId}/approve": {
             "post": {
                 "operationId": "adminRefunds.approveAction",
-                "description": "Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a\n`reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,\n`amount_received`, `provider_has_refund` or `payment_not_refundable`.",
+                "description": "Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a\n`reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,\n`amount_received`, `amount_reported`, `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was\nsuspended, lost the permission or got a part in the money: reject the request and ask again).",
                 "summary": "Approve a two-person action",
                 "tags": [
                     "AdminRefunds"
@@ -9256,6 +9272,9 @@
                                 }
                             }
                         }
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFoundHttpException"
                     },
                     "403": {
                         "$ref": "#/components/responses/AuthorizationException"
@@ -9401,6 +9420,9 @@
                             }
                         }
                     },
+                    "404": {
+                        "$ref": "#/components/responses/NotFoundHttpException"
+                    },
                     "403": {
                         "$ref": "#/components/responses/AuthorizationException"
                     },
@@ -9444,7 +9466,7 @@
         "/admin/refunds/{refundId}/actions/{actionId}/proof": {
             "get": {
                 "operationId": "adminRefunds.proof",
-                "description": "Only after it passed the malware scan. Audited.",
+                "description": "Only after it passed the malware scan, and not for someone with a part in the booking or the money. Audited.",
                 "summary": "Download the proof of a manual return",
                 "tags": [
                     "AdminRefunds"
@@ -9524,6 +9546,9 @@
                                 }
                             }
                         }
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFoundHttpException"
                     },
                     "403": {
                         "$ref": "#/components/responses/AuthorizationException"
@@ -43543,6 +43568,42 @@
                         ],
                         "description": "Set when the platform stopped by itself and a person must reconcile it."
                     },
+                    "review_reason": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Why `needs_review_at` is set.",
+                        "enum": [
+                            "RETURNED_TWICE",
+                            "UNCONFIRMED",
+                            "REFUSED",
+                            "PROVIDER_NOT_CONFIGURED",
+                            "DOCTOR_ALREADY_PAID",
+                            "DOCTOR_PAYABLE_NEGATIVE",
+                            "REJECTION_RECORDED",
+                            null
+                        ]
+                    },
+                    "provider_reported": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "What the provider reported for an entry whose amount cannot be booked (`amount` 0). Such an entry cannot be closed.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
                     "cancellation": {
                         "type": [
                             "object",
@@ -43640,7 +43701,104 @@
                     "actions": {
                         "type": "array",
                         "description": "Two-person actions asked for so far, oldest first.",
-                        "items": {}
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {
+                                    "type": "string"
+                                },
+                                "action": {
+                                    "type": "string",
+                                    "enum": [
+                                        "CLOSE",
+                                        "RESEND",
+                                        "MANUAL_RETURN"
+                                    ]
+                                },
+                                "status": {
+                                    "type": "string",
+                                    "enum": [
+                                        "PENDING",
+                                        "APPROVED",
+                                        "REJECTED"
+                                    ]
+                                },
+                                "reason": {
+                                    "type": "string"
+                                },
+                                "method": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "reference": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "returned_on": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "proof_scan_status": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "requested_by": {
+                                    "type": "string"
+                                },
+                                "requested_at": {
+                                    "type": "string"
+                                },
+                                "decided_by": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "decided_at": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "decision_note": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "can_approve": {
+                                    "type": "boolean"
+                                },
+                                "can_reject": {
+                                    "type": "boolean"
+                                }
+                            },
+                            "required": [
+                                "id",
+                                "action",
+                                "status",
+                                "reason",
+                                "method",
+                                "reference",
+                                "returned_on",
+                                "proof_scan_status",
+                                "requested_by",
+                                "requested_at",
+                                "decided_by",
+                                "decided_at",
+                                "decision_note",
+                                "can_approve",
+                                "can_reject"
+                            ]
+                        }
                     }
                 },
                 "required": [
@@ -43662,6 +43820,8 @@
                     "rejected_at",
                     "decision_note",
                     "needs_review_at",
+                    "review_reason",
+                    "provider_reported",
                     "cancellation",
                     "can_decide",
                     "returned_manually_at",
@@ -47141,6 +47301,25 @@
                 }
             },
             "ModelNotFoundException": {
+                "description": "Not found",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "message": {
+                                    "type": "string",
+                                    "description": "Error overview."
+                                }
+                            },
+                            "required": [
+                                "message"
+                            ]
+                        }
+                    }
+                }
+            },
+            "NotFoundHttpException": {
                 "description": "Not found",
                 "content": {
                     "application/json": {

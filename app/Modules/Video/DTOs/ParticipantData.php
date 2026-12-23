@@ -4,7 +4,7 @@ namespace App\Modules\Video\DTOs;
 
 use Carbon\CarbonImmutable;
 
-/** One person in one room. The id is ours and opaque: no name, contact or clinical data goes to the provider. */
+/** One person in one room. `participantId` is `video_participants.id`, never the user id: no name, contact or clinical data goes to the provider. */
 final readonly class ParticipantData
 {
     /** @param 'DOCTOR'|'PATIENT'|'GUARDIAN' $role */

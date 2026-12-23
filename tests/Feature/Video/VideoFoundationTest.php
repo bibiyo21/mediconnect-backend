@@ -27,7 +27,7 @@ function fake_video(): FakeVideoProvider
 
 function room_data(): CreateRoomData
 {
-    return new CreateRoomData(Str::random(32), CarbonImmutable::now(), CarbonImmutable::now()->addHour());
+    return CreateRoomData::open(CarbonImmutable::now(), CarbonImmutable::now()->addHour());
 }
 
 it('cannot run the fake in production, and offers no video there', function () {
@@ -73,9 +73,11 @@ it('gives a short token for one person in one room, and none after removal, the 
 
 it('reads an event only with a good, fresh signature', function () {
     $provider = fake_video();
-    [$body, $headers] = $provider->webhook('evt_1', 'participant.joined', 'fake_room_a', 'p1');
+    [$body, $headers] = $provider->webhook('evt_1', 'participant.joined', 'fake_room_a', 'p1', 'sess_1');
+    $event = $provider->handleWebhook(new WebhookPayload($body, $headers));
 
-    expect($provider->handleWebhook(new WebhookPayload($body, $headers)))->eventId->toBe('evt_1')->participantId->toBe('p1')
+    expect($event)->eventId->toBe('evt_1')->participantId->toBe('p1')->providerSessionId->toBe('sess_1')
+        ->and($event->occurredAt->getTimestamp())->toBe(CarbonImmutable::now()->getTimestamp())
         ->and(fn () => $provider->handleWebhook(new WebhookPayload($body.' ', $headers)))->toThrow(InvalidVideoSignature::class)
         ->and(fn () => $provider->handleWebhook(new WebhookPayload($body, [])))->toThrow(InvalidVideoSignature::class);
     $this->travel(6)->minutes();
@@ -110,4 +112,11 @@ it('links a consultation only to its own room, never records, and leaves walk-in
     $refused(fn () => $insert(['provider_room_id' => 'r1']));
     $refused(fn () => $insert(['status' => 'ENDED']));
     $refused(fn () => DB::table('video_participants')->insert(['id' => (string) Str::uuid7(), 'video_room_id' => $room, 'user_id' => $world['doctor']->user_id, 'role' => 'CLINIC_STAFF']));
+});
+
+it('names a room in one place: random, long, and different every time', function () {
+    [$first, $second] = [room_data()->name, room_data()->name];
+
+    expect($first)->toMatch('/^[a-z0-9]{32}$/')->not->toBe($second)
+        ->and((new ReflectionClass(CreateRoomData::class))->getConstructor()?->isPrivate())->toBeTrue();
 });
