@@ -44,7 +44,7 @@ final class FakePaymentGateway implements PaymentGatewayInterface
         // Idempotent on the reference: a retried creation returns the same payment and never resets its status.
         Cache::add($this->cacheKey($id), [
             'status' => PaymentStatus::Pending->value, 'amount' => $order->amount, 'currency' => $order->currency,
-            'expires_at' => $order->expiresAt->getTimestamp(), 'refunds' => [],
+            'expires_at' => $order->expiresAt->getTimestamp(), 'refunds' => [], 'return_url' => $order->returnUrl,
         ], now()->addDays(self::DAYS));
 
         return new GatewayCheckout($id, 'REDIRECT', 'https://fake-gateway.invalid/checkout/'.$id);
@@ -62,6 +62,18 @@ final class FakePaymentGateway implements PaymentGatewayInterface
         }
 
         return new GatewayPayment($providerPaymentId, $status, $state['amount'], $state['currency']);
+    }
+
+    public function cancelPayment(string $providerPaymentId): ?GatewayPayment
+    {
+        $answer = $this->verifyPayment($providerPaymentId);
+        // Only an unpaid, untouched payment can be closed: one the payer already approved (AUTHORIZED) is refused.
+        if ($answer === null || $answer->status !== PaymentStatus::Pending) {
+            return $answer;
+        }
+        $this->settle($providerPaymentId, PaymentStatus::Cancelled);
+
+        return $this->verifyPayment($providerPaymentId);
     }
 
     public function getPaymentStatus(string $reference): ?GatewayPayment
@@ -124,6 +136,11 @@ final class FakePaymentGateway implements PaymentGatewayInterface
         $this->put($providerPaymentId, $state);
     }
 
+    public function returnUrlOf(string $providerPaymentId): ?string
+    {
+        return $this->state($providerPaymentId)['return_url'] ?? null;
+    }
+
     /** @return list<int> amounts asked back, one per distinct refund reference */
     public function refundsOf(string $providerPaymentId): array
     {
@@ -153,7 +170,7 @@ final class FakePaymentGateway implements PaymentGatewayInterface
         return hash_hmac('sha256', $time.'.'.$body, $this->secret);
     }
 
-    /** @return array{status: string, amount: int, currency: string, expires_at: int, refunds: array<string, int>, refund_status?: 'PENDING'|'SUCCEEDED'|'FAILED'}|null */
+    /** @return array{status: string, amount: int, currency: string, expires_at: int, refunds: array<string, int>, return_url?: string|null, refund_status?: 'PENDING'|'SUCCEEDED'|'FAILED'}|null */
     private function state(string $providerPaymentId): ?array
     {
         return Cache::get($this->cacheKey($providerPaymentId));

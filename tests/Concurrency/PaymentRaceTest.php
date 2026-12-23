@@ -7,6 +7,7 @@ use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentMethod;
 use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Exceptions\PaymentNotAllowed;
 use App\Modules\Payments\Exceptions\RefundNotDecidable;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
 use App\Modules\Payments\Services\PaymentCheckout;
@@ -249,3 +250,74 @@ it('applies exactly one of two decisions made on a refund at once', function (st
         ->and(DB::table('audit_logs')->whereIn('action', ['refunds.approved', 'refunds.rejected'])->count())->toBe(1)
         ->and(DB::table('refunds')->value('status'))->toBeIn($second === 'approve' ? ['APPROVED'] : ['APPROVED', 'REJECTED']);
 })->with(['approve', 'reject']);
+
+it('keeps the money when the provider takes it after confirming a cancel to another worker', function () {
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Pending);
+    $id = $this->payment->id;
+    $provider = (string) $this->payment->provider_payment_id;
+    $userId = $this->user->id;
+
+    $results = wi_race([
+        // This worker's gateway has taken the money; the other worker's gateway still says unpaid and confirms the cancel.
+        function () use ($id, $provider) {
+            fake_gateway()->settle($provider, PaymentStatus::Paid);
+            app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+            return true;
+        },
+        function () use ($id, $userId) {
+            try {
+                app(PaymentCheckout::class)->cancel($id, User::findOrFail($userId));
+
+                return 'cancelled';
+            } catch (PaymentNotAllowed $e) {
+                return $e->getMessage();
+            }
+        },
+    ]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok']);
+    captured_once();
+});
+
+it('leaves at most one open payment when a cancel and a retry run at once', function (PaymentMethod $retry) {
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Pending);
+    $id = $this->payment->id;
+    $appointment = $this->appointment;
+    $userId = $this->user->id;
+
+    $results = wi_race([
+        fn () => app(PaymentCheckout::class)->cancel($id, User::findOrFail($userId))->status->value,
+        function () use ($appointment, $retry, $userId) {
+            try {
+                return app(PaymentCheckout::class)->start($appointment, $retry, User::findOrFail($userId), null)->id;
+            } catch (PaymentNotAllowed $e) {
+                return $e->getMessage();
+            }
+        },
+    ]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(DB::table('payments')->where('id', $id)->value('status'))->toBe('CANCELLED')
+        ->and(DB::table('payments')->whereIn('status', PaymentStatus::open())->count())->toBeLessThanOrEqual(1)
+        ->and(DB::table('financial_ledger')->count())->toBe(0);
+})->with(['same method' => PaymentMethod::Gcash, 'another method' => PaymentMethod::Maya]);
+
+it('confirms once and queues the other charge when two payments of one hold are both paid at once', function () {
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Pending);
+    app(PaymentCheckout::class)->cancel($this->payment->id, $this->user);
+    $second = app(PaymentCheckout::class)->start($this->appointment, PaymentMethod::Maya, $this->user, null);
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Paid);
+    fake_gateway()->settle((string) $second->provider_payment_id, PaymentStatus::Paid);
+    $sync = fn (string $id) => function () use ($id) {
+        app(PaymentSettlement::class)->sync($id, ConfirmedVia::Webhook);
+
+        return true;
+    };
+
+    expect(wi_outcomes(wi_race([$sync($this->payment->id), $sync($second->id)])))->toBe(['ok', 'ok'])
+        ->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED')
+        ->and(DB::table('payments')->where('status', 'PAID')->count())->toBe(2)
+        ->and(DB::table('refunds')->get(['reason_note', 'status'])->all())->toEqual([(object) ['reason_note' => 'DUPLICATE_PAYMENT', 'status' => 'REQUESTED']])
+        ->and(DB::table('appointment_status_history')->where('to_status', 'CONFIRMED')->count())->toBe(1);
+});

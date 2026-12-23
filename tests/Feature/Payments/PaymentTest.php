@@ -253,9 +253,10 @@ it('takes nothing from a webhook or a client: only the gateway answer counts, at
     fake_gateway()->settle(provider_id($id), PaymentStatus::Paid, 100);
     post_webhook(...fake_gateway()->webhook(provider_id($id), 'payment.paid', 'evt_2'))->assertOk();
 
-    expect(DB::table('payments')->first(['status', 'failure_code']))->toEqual((object) ['status' => 'PENDING', 'failure_code' => 'AMOUNT_MISMATCH'])
+    expect(DB::table('payments')->first(['status', 'failure_code']))->toEqual((object) ['status' => 'FAILED', 'failure_code' => 'AMOUNT_MISMATCH'])
         ->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT')
-        ->and(DB::table('financial_ledger')->count())->toBe(0);
+        // The money that arrived is in suspense, at the amount received; nothing is owed to a doctor.
+        ->and(ledger_lines())->toBe(['ADJUSTMENT GATEWAY_CLEARING D 100', 'ADJUSTMENT ADJUSTMENT C 100']);
 });
 
 it('confirms on the status poll when the webhook never arrives (success after a client timeout)', function () {
@@ -448,8 +449,9 @@ it('leaves a wrong captured amount to a person, even on a cancelled booking', fu
     $this->travel(3)->minutes();
     app()->call([new ReconcilePayments, 'handle']);
 
-    expect(DB::table('payments')->first(['status', 'failure_code']))->toEqual((object) ['status' => 'PENDING', 'failure_code' => 'AMOUNT_MISMATCH'])
-        ->and(DB::table('refunds')->count())->toBe(0)->and(DB::table('financial_ledger')->count())->toBe(0)
+    expect(DB::table('payments')->first(['status', 'failure_code']))->toEqual((object) ['status' => 'FAILED', 'failure_code' => 'AMOUNT_MISMATCH'])
+        ->and(DB::table('refunds')->get(['reason_code', 'reason_note', 'status', 'amount'])->all())->toEqual([(object) ['reason_code' => 'SERVICE_ISSUE', 'reason_note' => 'AMOUNT_MISMATCH', 'status' => 'REQUESTED', 'amount' => 100]])
+        ->and(DB::table('financial_ledger')->count())->toBe(2)
         ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
 });
 
@@ -572,6 +574,11 @@ it('survives a gateway that does not answer: 503, then one payment on retry', fu
         public function verifyPayment(string $providerPaymentId): ?GatewayPayment
         {
             return $this->real->verifyPayment($providerPaymentId);
+        }
+
+        public function cancelPayment(string $providerPaymentId): ?GatewayPayment
+        {
+            return $this->real->cancelPayment($providerPaymentId);
         }
 
         public function getPaymentStatus(string $reference): ?GatewayPayment
@@ -2136,3 +2143,143 @@ it('makes a refund that would take more than the doctor\'s payable balance loud 
         ->and(DB::table('audit_logs')->where('action', 'refunds.needs_review')->where('subject_id', $refund)->count())->toBe(1)
         ->and(account_balance('DOCTOR_PAYABLE', $this->doctor->id))->toBeLessThan(0);
 });
+
+/* D-05 gaps 1, 2, 4 and 10, on the fake gateway. */
+
+function cancel_payment(array $headers, string $paymentId, ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/payments/{$paymentId}/cancel", [], [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+/** @return array{appointment: string, payment: string} an unpaid booking with an open GCash payment */
+function open_payment(array $headers, string $slotId): array
+{
+    $appointment = pay_booking($headers, $slotId)['appointment'];
+
+    return ['appointment' => $appointment, 'payment' => pay($headers, $appointment)->assertCreated()->json('data.id')];
+}
+
+it('returns the payer to the fixed address of their client, never to one a request names', function () {
+    config(['payments.return_urls' => ['APP' => 'mediconnect://payments/return', 'WEB' => 'https://web.example.test/payments/return']]);
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $id = pay($this->headers, $booking['appointment'], ['client' => 'APP', 'return_url' => 'https://evil.example.test'])->assertCreated()->json('data.id');
+    expect(fake_gateway()->returnUrlOf(provider_id($id)))->toBe('mediconnect://payments/return');
+
+    $web = open_payment($this->headers, $this->slots[1]);
+    cancel_payment($this->headers, $web['payment'])->assertOk();
+    $second = pay($this->headers, $web['appointment'], ['client' => 'WEB'])->assertCreated()->json('data.id');
+    expect(fake_gateway()->returnUrlOf(provider_id($second)))->toBe('https://web.example.test/payments/return');
+
+    pay($this->headers, $web['appointment'], ['client' => 'https://evil.example.test'])->assertStatus(422);
+});
+
+it('cancels an open payment only when the gateway confirms, then lets another method be used', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+
+    cancel_payment($this->headers, $case['payment'])->assertOk()->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.next_action', null);
+    cancel_payment($this->headers, $case['payment'])->assertOk()->assertJsonPath('data.status', 'CANCELLED');
+
+    expect(fake_gateway()->verifyPayment(provider_id($case['payment']))->status)->toBe(PaymentStatus::Cancelled)
+        ->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT')
+        ->and(DB::table('audit_logs')->where('action', 'payments.cancel_requested')->count())->toBe(1);
+    pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertCreated()->assertJsonPath('data.method', 'MAYA');
+});
+
+it('keeps a payment open when the gateway refuses to cancel it', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Authorized);
+
+    cancel_payment($this->headers, $case['payment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_not_cancellable');
+
+    expect(DB::table('payments')->value('status'))->toBe('AUTHORIZED');
+});
+
+it('settles instead of cancelling a payment that was already paid', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid);
+
+    cancel_payment($this->headers, $case['payment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_already_paid');
+
+    expect(DB::table('payments')->value('status'))->toBe('PAID')->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED')
+        ->and(DB::table('refunds')->count())->toBe(0);
+});
+
+it('lets only the payer cancel a payment', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+
+    cancel_payment(signed_in(patient_account()), $case['payment'])->assertNotFound();
+    cancel_payment($this->doctorHeaders, $case['payment'])->assertStatus(404);
+    cancel_payment($this->managerHeaders, $case['payment'])->assertNotFound();
+    fresh_session();
+    $this->postJson("/api/v1/payments/{$case['payment']}/cancel")->assertUnauthorized();
+
+    expect(DB::table('payments')->value('status'))->toBe('PENDING');
+});
+
+it('cancels the open payment when the unpaid booking is cancelled, and returns money that still arrives', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+
+    cancel_it($this->headers, $case['appointment'])->assertOk();
+    expect(DB::table('payments')->value('status'))->toBe('CANCELLED');
+
+    // The provider takes the money after all.
+    gateway_says($case['payment'], PaymentStatus::Paid)->assertOk();
+
+    expect(DB::table('appointments')->value('status'))->toBe('CANCELLED');
+    returned_in_full($case['payment'], 'CAPTURE_ON_CANCELLED_BOOKING');
+});
+
+it('finds money paid on a cancelled payment when its webhook is lost', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    cancel_payment($this->headers, $case['payment'])->assertOk();
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid);
+
+    $this->travel(61)->minutes();
+    app()->call([new ReconcilePayments, 'handle']);
+
+    // The booking still had no other payment, but its hold has ended by now: it is revived on the same free time (D-10).
+    expect(DB::table('payments')->value('status'))->toBe('PAID')->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+});
+
+it('confirms once and closes the other payment when a given-up payment is paid after all, and queues a second charge for Finance', function (bool $secondPaidToo) {
+    $case = open_payment($this->headers, $this->slots[0]);
+    cancel_payment($this->headers, $case['payment'])->assertOk();
+    $second = pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertCreated()->json('data.id');
+    if ($secondPaidToo) {
+        fake_gateway()->settle(provider_id($second), PaymentStatus::Paid);
+    }
+
+    gateway_says($case['payment'], PaymentStatus::Paid)->assertOk();
+
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+    if (! $secondPaidToo) {
+        expect(DB::table('payments')->where('id', $second)->value('status'))->toBe('CANCELLED')->and(DB::table('refunds')->count())->toBe(0);
+
+        return;
+    }
+    expect(DB::table('payments')->where('id', $second)->value('status'))->toBe('PAID')
+        ->and(DB::table('refunds')->get(['payment_id', 'reason_code', 'reason_note', 'status'])->all())
+        ->toEqual([(object) ['payment_id' => $second, 'reason_code' => 'SERVICE_ISSUE', 'reason_note' => 'DUPLICATE_PAYMENT', 'status' => 'REQUESTED']])
+        ->and(DB::table('notifications')->where('type', 'payments.under_review')->count())->toBeGreaterThan(0)
+        ->and(fake_gateway()->refundsOf(provider_id($second)))->toBe([]);
+})->with(['the newer one still unpaid' => false, 'both paid' => true]);
+
+it('flags a wrong amount for Finance, tells the patient and refuses another charge', function (string $how) {
+    $case = open_payment($this->headers, $this->slots[0]);
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, 100);
+    $how === 'webhook' ? post_webhook(...fake_gateway()->webhook(provider_id($case['payment']), 'payment.paid', 'evt_1'))->assertOk()
+        : cancel_payment($this->headers, $case['payment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
+
+    pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.status', 'FAILED')->assertJsonPath('data.under_review', true)
+        ->assertJsonPath('data.refund.status', 'REQUESTED');
+    pay($this->headers, $case['appointment'], ['method' => 'MAYA'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
+    pay_read($this->headers, "appointments/{$case['appointment']}")->assertOk();
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds', $finance)->assertOk()->assertJsonPath('data.0.system_note', 'AMOUNT_MISMATCH')->assertJsonPath('data.0.amount.amount', 100)->assertJsonPath('data.0.can_decide', false);
+
+    expect(DB::table('notifications')->where('type', 'payments.under_review')->count())->toBeGreaterThan(0)
+        ->and(DB::table('payment_transactions')->count())->toBe(1);
+})->with(['webhook', 'cancel']);

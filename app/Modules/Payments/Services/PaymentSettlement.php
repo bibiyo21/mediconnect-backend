@@ -4,6 +4,7 @@ namespace App\Modules\Payments\Services;
 
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\DTOs\PayableAppointment;
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\PaidOutcome;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
@@ -12,6 +13,7 @@ use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentBusy;
 use App\Modules\Payments\Jobs\ProcessRefund;
+use App\Modules\Payments\Jobs\VerifyPayment;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
 use App\Shared\Database\LockTimeoutTransaction;
@@ -39,13 +41,34 @@ final class PaymentSettlement
     /** @throws PaymentBusy on a lock wait or deadlock: try again */
     public function sync(string $paymentId, ConfirmedVia $via): void
     {
+        $this->settle($paymentId, $via, close: false);
+    }
+
+    /**
+     * Like sync(), but first asks the gateway to close a payment that is still unpaid.
+     *
+     * @throws PaymentBusy
+     */
+    public function cancel(string $paymentId, ConfirmedVia $via): void
+    {
+        $this->settle($paymentId, $via, close: true);
+    }
+
+    private function settle(string $paymentId, ConfirmedVia $via, bool $close): void
+    {
         $payment = Payment::query()->find($paymentId);
-        if ($payment === null || $payment->status->isCaptured() || $payment->provider !== $this->gateway->key()) {
+        if ($payment === null || $payment->status->isCaptured() || $payment->provider !== $this->gateway->key()
+            || $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH) {
             return;
         }
         $answer = $payment->provider_payment_id !== null
             ? $this->gateway->verifyPayment($payment->provider_payment_id)
             : $this->gateway->getPaymentStatus($payment->id);
+        // A booking that was cancelled, or was paid another way, must not stay payable. EXPIRED is left: a late payment may revive it (D-10).
+        if ($answer !== null && in_array($answer->status->value, PaymentStatus::open(), true) && in_array($payment->status->value, PaymentStatus::open(), true)
+            && ($close || ! in_array($this->appointments->status($payment->payable_id), [AppointmentStatus::PendingPayment, AppointmentStatus::Expired], true))) {
+            $answer = $this->gateway->cancelPayment($answer->providerPaymentId) ?? $answer;
+        }
 
         try {
             LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->apply($payment->id, $payment->payable_id, $answer, $via));
@@ -61,7 +84,7 @@ final class PaymentSettlement
     {
         $appointment = $this->appointments->lock($appointmentId);
         $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
-        if ($appointment === null || $payment->status->isCaptured()) {
+        if ($appointment === null || $payment->status->isCaptured() || $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH) {
             return;
         }
         $payment->forceFill(['last_verified_at' => CarbonImmutable::now()]);
@@ -101,15 +124,7 @@ final class PaymentSettlement
     private function capture(Payment $payment, PayableAppointment $appointment, GatewayPayment $answer, ConfirmedVia $via): void
     {
         if ($answer->amount !== $payment->amount || $answer->currency !== $payment->currency) {
-            // Never confirm on a different amount. Someone must look at it (recorded and alerted once).
-            if ($payment->getAttribute('failure_code') === 'AMOUNT_MISMATCH') {
-                $payment->save();
-
-                return;
-            }
-            $payment->forceFill(['failure_code' => 'AMOUNT_MISMATCH'])->save();
-            $this->audit->record('payments.amount_mismatch', 'payment', $payment->id, ['via' => $via->value], system: true);
-            Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+            $this->setAsideMismatch($payment, $answer, $via);
 
             return;
         }
@@ -135,7 +150,31 @@ final class PaymentSettlement
             $this->returnInFull($payment, 'CAPTURE_ON_CANCELLED_BOOKING');
         } elseif ($outcome === PaidOutcome::AlreadyConfirmed) {
             $this->setAsideExtraPayment($payment);
+        } else {
+            // Paid by this one (for example a payment given up and then completed): any other still-open one must not be paid too.
+            foreach (Payment::query()->where('payable_type', $payment->payable_type)->where('payable_id', $payment->payable_id)
+                ->whereIn('status', PaymentStatus::open())->pluck('id') as $other) {
+                VerifyPayment::dispatch((string) $other, $via);
+            }
         }
+    }
+
+    /**
+     * Money of a different amount or currency (owner: no policy covers it, so Finance decides). Never confirmed, never refunded by itself:
+     * the received amount is posted to suspense, a refund waits in Finance's queue, the patient is told and no new payment can start.
+     */
+    private function setAsideMismatch(Payment $payment, GatewayPayment $answer, ConfirmedVia $via): void
+    {
+        $from = $payment->status;
+        $payment->forceFill(['status' => PaymentStatus::Failed, 'failure_code' => Payment::AMOUNT_MISMATCH, 'version' => $payment->version + 1])->save();
+        $this->audit->record('payments.amount_mismatch', 'payment', $payment->id,
+            ['from' => $from->value, 'via' => $via->value, 'received_amount' => $answer->amount, 'received_currency' => $answer->currency], system: true);
+        if ($answer->amount > 0) {
+            $this->ledger->suspense($payment, $answer->amount, $answer->currency);
+            $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', Payment::AMOUNT_MISMATCH, $answer->amount, $answer->currency);
+        }
+        $this->notices->underReview($payment);
+        Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
     }
 
     /** D-10 and D-10a: no approval needed. The captured amount, system actor, sent after commit (and again by reconciliation). */
@@ -152,13 +191,14 @@ final class PaymentSettlement
     private function setAsideExtraPayment(Payment $payment): void
     {
         $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', 'DUPLICATE_PAYMENT');
+        $this->notices->underReview($payment);
         Log::critical('A booking was paid twice; a refund is waiting for approval', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
     }
 
-    private function openRefund(Payment $payment, string $reason, string $status, ?string $note = null): Refund
+    private function openRefund(Payment $payment, string $reason, string $status, ?string $note = null, ?int $amount = null, ?string $currency = null): Refund
     {
         $refund = new Refund;
-        $refund->forceFill(['payment_id' => $payment->id, 'amount' => $payment->amount, 'currency' => $payment->currency,
+        $refund->forceFill(['payment_id' => $payment->id, 'amount' => $amount ?? $payment->amount, 'currency' => $currency ?? $payment->currency,
             'reason_code' => $reason, 'reason_note' => $note, 'status' => $status])->save();
         $this->audit->record('refunds.created', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $reason, 'status' => $status, 'amount' => $refund->amount], system: true);
 

@@ -25,6 +25,15 @@ final class PaymentLedger
         ]);
     }
 
+    /** Money that was taken but cannot be matched to the payment (wrong amount or currency): held in suspense until Finance settles it. */
+    public function suspense(Payment $payment, int $amount, string $currency): void
+    {
+        $this->post('ADJUSTMENT', $payment->id, null, $amount, $currency, (string) $payment->provider_payment_id, [
+            ['GATEWAY_CLEARING', 'D', null, null],
+            ['ADJUSTMENT', 'C', null, null],
+        ]);
+    }
+
     /** The platform's share of a capture, moved out of the doctor's payable. Nothing is posted for a zero commission (the snapshot still records the rule). */
     public function commission(Payment $payment, string $doctorProfileId, int $commission): void
     {

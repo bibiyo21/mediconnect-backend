@@ -9,6 +9,7 @@ use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
 use App\Modules\Payments\DTOs\PaymentOrder;
+use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentMethod;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentBusy;
@@ -32,9 +33,11 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         private readonly PaymentGatewayInterface $gateway,
         private readonly PayableAppointments $appointments,
         private readonly RecordsAudit $audit,
+        private readonly PaymentSettlement $settlement,
     ) {}
 
-    public function start(string $appointmentId, PaymentMethod $method, User $actor, ?string $idempotencyKey): Payment
+    /** @param 'APP'|'WEB' $client which configured return address the provider sends the payer to */
+    public function start(string $appointmentId, PaymentMethod $method, User $actor, ?string $idempotencyKey, string $client = 'APP'): Payment
     {
         $standing = $this->standing($actor, $appointmentId);
         abort_if($standing === null, 404, 'Appointment not found.');
@@ -44,7 +47,7 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         try {
             $payment = LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->open($appointmentId, $method, $actor, $idempotencyKey));
             if ($payment->provider_payment_id === null) {
-                $this->sendToGateway($payment);
+                $this->sendToGateway($payment, $client);
             }
         } catch (QueryException $e) {
             if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
@@ -54,6 +57,37 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         }
 
         return $payment->refresh();
+    }
+
+    /**
+     * The payer gives up an open payment, for example to use another method. It is CANCELLED only when the gateway says it can no longer
+     * be paid; money that was already taken is settled instead.
+     */
+    public function cancel(string $paymentId, User $actor): Payment
+    {
+        $payment = Payment::query()->find($paymentId);
+        abort_if($payment === null || $this->standing($actor, $payment->payable_id) !== 'PAYER', 404, 'Payment not found.');
+
+        if (in_array($payment->status->value, PaymentStatus::open(), true)) {
+            $this->gateway->assertAvailable();
+            if ($payment->provider !== $this->gateway->key()) {
+                throw new PaymentsUnavailable;
+            }
+            $this->audit->record('payments.cancel_requested', 'payment', $payment->id, ['appointment_id' => $payment->payable_id]);
+            $this->settlement->cancel($payment->id, ConfirmedVia::ServerVerify);
+            $payment->refresh();
+        }
+        if ($payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH) {
+            throw new PaymentNotAllowed('payment_under_review', 'This payment is being checked by our finance team.');
+        }
+        if ($payment->status->isCaptured()) {
+            throw new PaymentNotAllowed('payment_already_paid', 'This payment was already made, so it cannot be cancelled.');
+        }
+        if (in_array($payment->status->value, PaymentStatus::open(), true)) {
+            throw new PaymentNotAllowed('payment_not_cancellable', 'The payment provider could not cancel this payment yet. Check its status and try again.');
+        }
+
+        return $payment;
     }
 
     /** An open payment of another method does not count: paying again with its own method is still accepted. */
@@ -69,7 +103,7 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         }
         $appointment = $this->appointments->find($appointmentId);
 
-        return $appointment !== null && $this->refusal($appointment) === null;
+        return $appointment !== null && $this->refusal($appointment) === null && ! $this->underReview($appointmentId);
     }
 
     /** @return 'PAYER'|'OTHER'|null */
@@ -91,6 +125,12 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         return null;
     }
 
+    /** Money of a wrong amount is with Finance: a second charge must not be started on top of it. */
+    private function underReview(string $appointmentId): bool
+    {
+        return Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->where('failure_code', Payment::AMOUNT_MISMATCH)->exists();
+    }
+
     private function open(string $appointmentId, PaymentMethod $method, User $actor, ?string $idempotencyKey): Payment
     {
         $appointment = $this->appointments->lock($appointmentId);
@@ -107,6 +147,9 @@ final class PaymentCheckout implements AppointmentPaymentOffer
 
             return $open;
         }
+        if ($this->underReview($appointmentId)) {
+            throw new PaymentNotAllowed('payment_under_review', 'A payment for this booking is being checked by our finance team. Please do not pay again.');
+        }
         $expires = $this->appointments->extendHoldForPayment($appointmentId)
             ?? throw new PaymentNotAllowed('hold_expired', 'The time held for you has ended. Please book again.');
 
@@ -121,9 +164,10 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         return $payment;
     }
 
-    private function sendToGateway(Payment $payment): void
+    private function sendToGateway(Payment $payment, string $client): void
     {
-        $checkout = $this->gateway->createPayment(new PaymentOrder($payment->id, $payment->amount, $payment->currency, PaymentMethod::from($payment->method), $payment->expires_at));
+        $checkout = $this->gateway->createPayment(new PaymentOrder($payment->id, $payment->amount, $payment->currency, PaymentMethod::from($payment->method), $payment->expires_at,
+            (string) config("payments.return_urls.{$client}") ?: null));
 
         DB::transaction(function () use ($payment, $checkout) {
             $locked = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();

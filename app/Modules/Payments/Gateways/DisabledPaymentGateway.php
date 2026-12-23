@@ -33,6 +33,11 @@ final class DisabledPaymentGateway implements PaymentGatewayInterface
         throw new PaymentsUnavailable;
     }
 
+    public function cancelPayment(string $providerPaymentId): ?GatewayPayment
+    {
+        throw new PaymentsUnavailable;
+    }
+
     public function getPaymentStatus(string $reference): ?GatewayPayment
     {
         throw new PaymentsUnavailable;

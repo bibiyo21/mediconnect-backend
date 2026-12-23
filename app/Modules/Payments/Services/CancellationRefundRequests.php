@@ -8,7 +8,9 @@ use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Jobs\VerifyPayment;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
 use Illuminate\Database\Eloquent\Builder;
@@ -69,6 +71,14 @@ final class CancellationRefundRequests implements CancellationRefunds
         $amount = $payment === null ? null : $this->amount($payment, $eligibility, $patientSide, $providerPercent);
 
         return is_int($amount) ? ['amount' => $amount, 'currency' => $payment->currency] : null;
+    }
+
+    public function closeOpenPayments(string $appointmentId): void
+    {
+        // The job reads the booking again: cancelled means cancel at the gateway, and money already taken is returned (D-10a).
+        foreach (Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->whereIn('status', PaymentStatus::open())->pluck('id') as $id) {
+            VerifyPayment::dispatch((string) $id, ConfirmedVia::ServerVerify);
+        }
     }
 
     public function openMissing(): int

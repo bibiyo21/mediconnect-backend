@@ -14,5 +14,7 @@ final readonly class PaymentOrder
         public string $currency,
         public PaymentMethod $method,
         public CarbonImmutable $expiresAt,
+        /** Where the provider sends the payer afterwards: from server configuration only. Arriving there proves nothing. */
+        public ?string $returnUrl = null,
     ) {}
 }

@@ -30,6 +30,9 @@ class Payment extends Model
 {
     use HasUuids;
 
+    /** failure_code of a payment whose captured amount or currency is not ours. Finance owns it; nothing automatic touches it again. */
+    public const AMOUNT_MISMATCH = 'AMOUNT_MISMATCH';
+
     protected $guarded = ['*'];
 
     /** @return array<string, string> */

@@ -21957,6 +21957,94 @@
                 ]
             }
         },
+        "/payments/{id}/cancel": {
+            "post": {
+                "operationId": "payments.cancel",
+                "description": "Needs an `Idempotency-Key`. Only the payer. The payment is CANCELLED only when the payment provider confirms it can no longer be\npaid; it may also answer EXPIRED or FAILED, which is as final. The booking and its held time are not changed. Repeating it changes\nnothing. 409 `payment_already_paid`, `payment_not_cancellable` (read the payment and try again) or `payment_under_review`.",
+                "summary": "Cancel an open payment, for example to pay with another method",
+                "tags": [
+                    "Payments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PaymentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/payments/{id}": {
             "get": {
                 "operationId": "payments.show",
@@ -33396,6 +33484,14 @@
                     },
                     "method": {
                         "$ref": "#/components/schemas/PaymentMethod"
+                    },
+                    "client": {
+                        "type": "string",
+                        "description": "Which of your apps to return to after paying. The address itself is fixed on the server. Default: WEB for a browser session, APP otherwise.",
+                        "enum": [
+                            "APP",
+                            "WEB"
+                        ]
                     }
                 },
                 "required": [
@@ -36497,6 +36593,10 @@
                             "INTERRUPTED"
                         ]
                     },
+                    "under_review": {
+                        "type": "boolean",
+                        "description": "True when the amount received differs from this payment: Finance is checking it, and no new payment can be started."
+                    },
                     "expires_at": {
                         "type": "string"
                     },
@@ -36584,6 +36684,7 @@
                     "amount",
                     "status",
                     "appointment_status",
+                    "under_review",
                     "expires_at",
                     "paid_at",
                     "next_action",
@@ -38089,6 +38190,18 @@
                             "ADMIN"
                         ]
                     },
+                    "system_note": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Why a payment was set aside for Finance; null for every other refund.",
+                        "enum": [
+                            "DUPLICATE_PAYMENT",
+                            "AMOUNT_MISMATCH",
+                            null
+                        ]
+                    },
                     "status": {
                         "type": "string",
                         "enum": [
@@ -38231,6 +38344,7 @@
                     "captured_amount",
                     "refund_percent",
                     "reason_code",
+                    "system_note",
                     "status",
                     "requested_by",
                     "requested_at",

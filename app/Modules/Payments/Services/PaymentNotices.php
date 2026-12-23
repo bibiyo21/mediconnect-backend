@@ -21,6 +21,12 @@ final class PaymentNotices
         $this->send($payment, 'payments.refund_started', 'Your payment will be returned', 'Your payment arrived but the booking could not be confirmed. The full amount will be refunded.');
     }
 
+    /** A second payment, or one of the wrong amount: Finance decides, so no outcome is promised. */
+    public function underReview(Payment $payment): void
+    {
+        $this->send($payment, 'payments.under_review', 'Your payment is being checked', 'We received a payment that needs checking. Please do not pay again. Open the app for your booking.');
+    }
+
     public function refunded(Payment $payment): void
     {
         $this->send($payment, 'payments.refunded', 'Refund processed', 'Your refund was processed. It can take a few days to appear.');

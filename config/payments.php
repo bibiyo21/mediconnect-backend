@@ -14,6 +14,15 @@ return [
 
     'webhook_tolerance_seconds' => 300,
 
+    // Where the provider sends the payer back, one fixed address per client. Never taken from a request; the page carries no result.
+    'return_urls' => [
+        'APP' => env('PAYMENTS_RETURN_URL_APP', 'mediconnect://payments/return'),
+        'WEB' => env('PAYMENTS_RETURN_URL_WEB', 'http://localhost:3000/payments/return'),
+    ],
+
+    // A closed (failed, expired, cancelled) payment is still asked about this long after its expiry, in case money arrived late.
+    'late_check_hours' => 24,
+
     // A status poll asks the gateway again only after this long.
     'verify_stale_seconds' => 10,
 

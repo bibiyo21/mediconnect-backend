@@ -22,6 +22,9 @@ interface CancellationRefunds
      */
     public function wouldRequest(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent): ?array;
 
+    /** Inside the cancel transaction: a payment still open for the cancelled booking is closed at the gateway after commit. */
+    public function closeOpenPayments(string $appointmentId): void;
+
     /** Opens the requests of cancellations recorded before requests existed. Safe to repeat. Returns how many it opened. */
     public function openMissing(): int;
 }

@@ -3,6 +3,7 @@
 namespace App\Modules\Payments\Http\Controllers;
 
 use App\Modules\Payments\Enums\PaymentMethod;
+use App\Modules\Payments\Http\Requests\CancelPaymentRequest;
 use App\Modules\Payments\Http\Requests\CreatePaymentRequest;
 use App\Modules\Payments\Http\Resources\PaymentResource;
 use App\Modules\Payments\Models\Payment;
@@ -28,9 +29,21 @@ final class PaymentsController
     public function store(CreatePaymentRequest $request): JsonResponse
     {
         $payment = $this->checkout->start((string) $request->validated('payable_id'), PaymentMethod::from((string) $request->validated('method')),
-            $this->user($request), $request->header('Idempotency-Key'));
+            $this->user($request), $request->header('Idempotency-Key'), $request->returnClient());
 
         return $this->respond($payment, 201);
+    }
+
+    /**
+     * Cancel an open payment, for example to pay with another method.
+     *
+     * Needs an `Idempotency-Key`. Only the payer. The payment is CANCELLED only when the payment provider confirms it can no longer be
+     * paid; it may also answer EXPIRED or FAILED, which is as final. The booking and its held time are not changed. Repeating it changes
+     * nothing. 409 `payment_already_paid`, `payment_not_cancellable` (read the payment and try again) or `payment_under_review`.
+     */
+    public function cancel(CancelPaymentRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($this->checkout->cancel($id, $this->user($request)));
     }
 
     /** One of your payments. An unfinished payment is checked with the gateway first (not more often than every few seconds). */

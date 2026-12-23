@@ -24,7 +24,15 @@ interface PaymentGatewayInterface
 
     public function createPayment(PaymentOrder $order): GatewayCheckout;
 
+    /** Must report money that was taken as PAID even when the checkout page has since expired or been cancelled: otherwise it is lost. */
     public function verifyPayment(string $providerPaymentId): ?GatewayPayment;
+
+    /**
+     * Asks the provider to close an unpaid payment, then returns what the provider says about it now: CANCELLED or EXPIRED only when it
+     * can no longer be paid, PAID when money was already taken, otherwise unchanged (refused). Null when the provider does not know it.
+     * Safe to repeat.
+     */
+    public function cancelPayment(string $providerPaymentId): ?GatewayPayment;
 
     /** Lookup by our reference, for a payment whose creation answer we never received. */
     public function getPaymentStatus(string $reference): ?GatewayPayment;

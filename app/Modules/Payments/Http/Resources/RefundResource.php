@@ -33,6 +33,8 @@ final class RefundResource extends JsonResource
             'refund_percent' => $this->resource['refund_percent'],
             /** @var 'PATIENT_CANCELLATION'|'DOCTOR_CANCELLATION'|'LATE_PAYMENT_SLOT_LOST'|'CAPTURE_ON_CANCELLED_BOOKING'|'SERVICE_ISSUE'|'ADMIN' */
             'reason_code' => $refund->reason_code,
+            /** @var 'DUPLICATE_PAYMENT'|'AMOUNT_MISMATCH'|null Why a payment was set aside for Finance; null for every other refund. */
+            'system_note' => $refund->getAttribute('reason_note'),
             /** @var 'REQUESTED'|'APPROVED'|'PROCESSING'|'SUCCEEDED'|'FAILED'|'REJECTED' */
             'status' => $refund->status,
             /** @var string|null The account that made the cancellation. */

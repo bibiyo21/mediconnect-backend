@@ -65,6 +65,7 @@ final class AppointmentActions
                 $this->refunds->request($appointment->id, $eligibility, $party === CancellationParty::Patient || $reason === CancellationReason::PatientRequest, $actor->id,
                     $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null);
             }
+            $this->refunds->closeOpenPayments($appointment->id);
             $this->releaseTime($appointment);
             $this->notices->cancelled($appointment);
 

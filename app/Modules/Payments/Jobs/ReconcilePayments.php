@@ -37,6 +37,15 @@ final class ReconcilePayments implements ShouldBeUnique, ShouldQueue
             ->each(function ($id) {
                 VerifyPayment::dispatch((string) $id, ConfirmedVia::Reconciliation);
             });
+        // Money can still arrive on a payment that was closed; a lost webhook must not lose it.
+        DB::table('payments')->whereIn('status', [PaymentStatus::Failed->value, PaymentStatus::Expired->value, PaymentStatus::Cancelled->value])
+            ->whereNotNull('provider_payment_id')->whereNull('failure_code')
+            ->where('expires_at', '>', now()->subHours((int) config('payments.late_check_hours')))
+            ->where(fn ($q) => $q->whereNull('last_verified_at')->orWhere('last_verified_at', '<=', now()->subHour()))
+            ->orderByRaw('last_verified_at NULLS FIRST, created_at')->limit(self::BATCH)->pluck('id')
+            ->each(function ($id) {
+                VerifyPayment::dispatch((string) $id, ConfirmedVia::Reconciliation);
+            });
         DB::table('payment_webhooks')->where('signature_valid', true)->whereIn('processing_status', ['RECEIVED', 'FAILED'])->where('received_at', '<=', $before)
             ->orderBy('received_at')->limit(self::BATCH)->pluck('id')
             ->each(function ($id) {
