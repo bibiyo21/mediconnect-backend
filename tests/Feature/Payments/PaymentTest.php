@@ -997,7 +997,7 @@ it('approves nothing while no gateway can send it', function () {
     expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
 });
 
-it('leaves an extra payment manual, also one captured after the booking money was refunded', function () {
+it('returns an extra payment only after Finance approves, also one captured after the booking money was refunded', function () {
     $booking = pay_booking($this->headers, $this->slots[0]);
     $first = pay($this->headers, $booking['appointment'])->json('data.id');
     DB::table('payments')->where('id', $first)->update(['status' => 'EXPIRED']);
@@ -1012,10 +1012,10 @@ it('leaves an extra payment manual, also one captured after the booking money wa
 
     $extra = DB::table('refunds')->where('payment_id', $first)->sole();
     expect($extra)->status->toBe('REQUESTED')->reason_code->toBe('SERVICE_ISSUE');
-    decide($staff, $extra->id)->assertStatus(409)->assertJsonPath('reason_code', 'manual_only');
-    decide($staff, $extra->id, 'reject')->assertStatus(409);
     app(ReconcilePayments::class)->handle();
     expect(fake_gateway()->refundsOf(provider_id($first)))->toBe([]);
+    decide($staff, $extra->id)->assertOk()->assertJsonPath('data.status', 'SUCCEEDED');
+    expect(fake_gateway()->refundsOf(provider_id($first)))->toBe([65000]);
 });
 
 it('opens requests for entitlements recorded earlier, once', function () {
@@ -2279,7 +2279,7 @@ it('flags a wrong amount for Finance, tells the patient and refuses another char
     pay_read($this->headers, "appointments/{$case['appointment']}")->assertOk();
     [, $finance] = admin_session(Role::FinanceOfficer);
     app('auth')->forgetGuards();
-    $this->getJson('/api/v1/admin/refunds', $finance)->assertOk()->assertJsonPath('data.0.system_note', 'AMOUNT_MISMATCH')->assertJsonPath('data.0.amount.amount', 100)->assertJsonPath('data.0.can_decide', false);
+    $this->getJson('/api/v1/admin/refunds', $finance)->assertOk()->assertJsonPath('data.0.system_note', 'AMOUNT_MISMATCH')->assertJsonPath('data.0.amount.amount', 100)->assertJsonPath('data.0.can_decide', true);
 
     expect(DB::table('notifications')->where('type', 'payments.under_review')->count())->toBeGreaterThan(0)
         ->and(DB::table('payment_transactions')->count())->toBe(1);
@@ -2551,3 +2551,166 @@ it('leaves a wrong amount or a second charge on a cancelled payment with Finance
         ->toEqual([(object) ['reason_code' => 'SERVICE_ISSUE', 'reason_note' => $case === 'wrong amount' ? 'AMOUNT_MISMATCH' : 'DUPLICATE_PAYMENT', 'status' => 'REQUESTED']])
         ->and(fake_gateway()->refundsOf(provider_id($first['payment'])))->toBe([]);
 })->with(['wrong amount', 'second charge']);
+
+/* D-10d: Finance approves, and everything received goes back. */
+
+/** @return array<string, int> what each account holds in each currency, debits less credits; accounts at zero left out */
+function ledger_net(?string $paymentId = null): array
+{
+    return DB::table('financial_ledger as l')->join('payment_transactions as t', 't.id', '=', 'l.payment_transaction_id')
+        ->when($paymentId !== null, fn ($q) => $q->where('t.payment_id', $paymentId))
+        ->groupBy('l.account_type', 'l.currency')
+        ->selectRaw("l.account_type || ' ' || l.currency AS account, sum(CASE WHEN l.direction = 'D' THEN l.amount ELSE -l.amount END)::bigint AS net")
+        ->get()->filter(fn ($r) => $r->net != 0)->mapWithKeys(fn ($r) => [$r->account => (int) $r->net])->all();
+}
+
+/** @return array{appointment: string, payment: string, refund: string} a booking whose payment brought other money than asked */
+function mismatched(array $headers, string $slotId, int $amount = 100, ?string $currency = null): array
+{
+    $case = open_payment($headers, $slotId);
+    gateway_took($case['payment'], $amount, $currency)->assertOk();
+
+    return [...$case, 'refund' => (string) DB::table('refunds')->value('id')];
+}
+
+it('returns everything received on a wrong amount once Finance approves, balances the books and lets the patient pay again', function (int $amount, ?string $currency) {
+    $case = mismatched($this->headers, $this->slots[0], $amount, $currency);
+    $received = ['amount' => $amount, 'currency' => $currency ?? 'PHP'];
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('data.0.can_decide', true)
+        ->assertJsonPath('data.0.captured_amount', $received)->assertJsonPath('data.0.expected_amount', ['amount' => 65000, 'currency' => 'PHP']);
+
+    decide($staff, $case['refund'])->assertOk()->assertJsonPath('data.status', 'SUCCEEDED')->assertJsonPath('data.amount', $received);
+    decide($staff, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'already_decided');
+    app()->call([new ProcessRefund($case['refund']), 'handle']);
+
+    expect(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([$amount])
+        ->and(ledger_net())->toBe([])
+        ->and(DB::table('payments')->first(['status', 'refunded_amount', 'paid_at']))->toEqual((object) ['status' => 'FAILED', 'refunded_amount' => 0, 'paid_at' => null])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.approved')->count())->toBe(1)
+        ->and(DB::table('notifications')->where('type', 'payments.refunded')->count())->toBeGreaterThan(0);
+    pay_read($this->headers, "payments/{$case['payment']}")->assertOk()->assertJsonPath('data.under_review', false)->assertJsonPath('data.refund.status', 'SUCCEEDED');
+
+    // The booking still stands: pay again, and that payment confirms it.
+    $second = pay($this->headers, $case['appointment'])->assertCreated()->json('data.id');
+    pay_read($this->headers, "appointments/{$case['appointment']}/payment")->assertOk()->assertJsonPath('data.id', $second);
+    gateway_says($second, PaymentStatus::Paid, 'evt_second')->assertOk();
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('refunds')->count())->toBe(1);
+
+    [, $admin] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+    $today = CarbonImmutable::now('Asia/Manila')->toDateString();
+    $money = $this->getJson("/api/v1/admin/reports?from={$today}&to={$today}", $admin)->assertOk()->json('data.money');
+    expect($money['refunds'])->toHaveCount(1)->and($money['refunds'][0])->toMatchArray(['status' => 'SUCCEEDED', 'count' => 1, ...$received])
+        ->and($money['captured'][0])->toMatchArray(['count' => 1, 'amount' => 65000, 'currency' => 'PHP']);
+})->with(['too little' => [100, null], 'too much' => [90000, null], 'another currency' => [65000, 'USD']]);
+
+it('has nothing to decide on a zero entry', function () {
+    $case = mismatched($this->headers, $this->slots[0], 0);
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    foreach (['approve', 'reject'] as $decision) {
+        decide($staff, $case['refund'], $decision)->assertStatus(409)->assertJsonPath('reason_code', 'manual_only');
+    }
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED')->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
+});
+
+it('returns a second charge in full and leaves the first payment and the booking', function () {
+    $booking = pay_booking($this->headers, $this->slots[0]);
+    $first = pay($this->headers, $booking['appointment'])->json('data.id');
+    gateway_says($first, PaymentStatus::Failed);
+    $second = pay($this->headers, $booking['appointment'])->json('data.id');
+    gateway_says($second, PaymentStatus::Paid, 'evt_2');
+    gateway_says($first, PaymentStatus::Paid, 'evt_3')->assertOk();
+    $refund = (string) DB::table('refunds')->value('id');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    decide($staff, $refund)->assertOk()->assertJsonPath('data.status', 'SUCCEEDED')->assertJsonPath('data.amount.amount', 65000);
+
+    expect(fake_gateway()->refundsOf(provider_id($first)))->toBe([65000])->and(fake_gateway()->refundsOf(provider_id($second)))->toBe([])
+        ->and(ledger_net($first))->toBe([])
+        ->and(DB::table('payments')->where('id', $first)->value('status'))->toBe('REFUNDED')
+        ->and(DB::table('payments')->where('id', $second)->value('status'))->toBe('PAID')
+        ->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+});
+
+it('keeps set-aside money queued and flagged when Finance rejects, because it may only be returned', function (string $kind) {
+    $case = open_payment($this->headers, $this->slots[0]);
+    if ($kind === 'second charge') {
+        gateway_says($case['payment'], PaymentStatus::Failed);
+        $second = pay($this->headers, $case['appointment'])->json('data.id');
+        gateway_says($second, PaymentStatus::Paid, 'evt_2');
+        gateway_says($case['payment'], PaymentStatus::Paid, 'evt_3');
+    } else {
+        gateway_took($case['payment'], 100);
+    }
+    $refund = (string) DB::table('refunds')->value('id');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    $notices = DB::table('notifications')->count();
+
+    decide($staff, $refund, 'reject')->assertOk()->assertJsonPath('data.status', 'REQUESTED')->assertJsonPath('data.can_decide', true)
+        ->assertJsonPath('data.decision_note', 'Checked the cancellation')->assertJsonPath('data.rejected_by', null);
+
+    expect(refund_row($refund)->needs_review_at)->not->toBeNull()
+        ->and(DB::table('audit_logs')->where('action', 'refunds.rejection_recorded')->count())->toBe(1)
+        ->and(DB::table('notifications')->count())->toBe($notices)
+        ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
+    decide($staff, $refund)->assertOk()->assertJsonPath('data.status', 'SUCCEEDED')->assertJsonPath('data.needs_review_at', null);
+})->with(['wrong amount', 'second charge']);
+
+it('keeps a wrong amount under review when the provider refuses the return', function () {
+    $case = mismatched($this->headers, $this->slots[0]);
+    fake_gateway()->settleRefunds(provider_id($case['payment']), 'FAILED');
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    decide($staff, $case['refund'])->assertOk()->assertJsonPath('data.status', 'FAILED');
+
+    expect(refund_row($case['refund'])->needs_review_at)->not->toBeNull()
+        ->and(ledger_net())->toEqual(['GATEWAY_CLEARING PHP' => 100, 'REFUND_PAYABLE PHP' => -100]);
+    pay($this->headers, $case['appointment'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
+});
+
+it('retries an approved wrong-amount return after the gateway does not answer, and returns it once', function () {
+    $case = mismatched($this->headers, $this->slots[0], 90000);
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    Queue::fake();
+    decide($staff, $case['refund'])->assertOk()->assertJsonPath('data.status', 'APPROVED');
+    // Everything the books need is written before the provider is asked.
+    expect(ledger_net())->toEqual(['GATEWAY_CLEARING PHP' => 90000, 'REFUND_PAYABLE PHP' => -90000]);
+    $real = fake_gateway();
+    $down = Mockery::mock(PaymentGatewayInterface::class);
+    $down->shouldReceive('key')->andReturn('fake');
+    $down->shouldReceive('refundStatus')->andThrow(new PaymentsUnavailable);
+    app()->instance(PaymentGatewayInterface::class, $down);
+    expect(fn () => app(SystemRefunds::class)->send($case['refund']))->toThrow(PaymentsUnavailable::class)
+        ->and(refund_row($case['refund'])->status)->toBe('PROCESSING');
+
+    app()->instance(PaymentGatewayInterface::class, $real);
+    app(SystemRefunds::class)->send($case['refund']);
+    app(SystemRefunds::class)->send($case['refund']);
+
+    expect(refund_row($case['refund'])->status)->toBe('SUCCEEDED')->and($real->refundsOf(provider_id($case['payment'])))->toBe([90000])
+        ->and(ledger_net())->toBe([]);
+});
+
+it('refuses to approve when what sits in suspense is not the amount of the refund', function () {
+    $case = mismatched($this->headers, $this->slots[0]);
+    DB::table('refunds')->update(['amount' => 101]);
+    [, $staff] = admin_session(Role::FinanceOfficer);
+
+    decide($staff, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'payment_not_refundable');
+    expect(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
+});
+
+it('lets only Finance with a fresh step-up, and never the payer, approve set-aside money', function () {
+    $case = mismatched($this->headers, $this->slots[0]);
+    decide($this->headers, $case['refund'])->assertForbidden();
+    [, $stale] = admin_session(Role::FinanceOfficer, stepUp: false);
+    decide($stale, $case['refund'])->assertUnauthorized(); // step-up required
+    [$finance, $staff] = admin_session(Role::FinanceOfficer);
+    DB::table('payments')->update(['payer_user_id' => $finance->id]);
+    decide($staff, $case['refund'])->assertForbidden();
+
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED')->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([]);
+});

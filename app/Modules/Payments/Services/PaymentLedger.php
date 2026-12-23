@@ -34,6 +34,23 @@ final class PaymentLedger
         ]);
     }
 
+    /** Finance approved returning money held in suspense: it becomes owed to the payer, so the refund posting clears it (D-10d). */
+    public function releaseSuspense(Refund $refund, string $providerPaymentId): void
+    {
+        $this->post('ADJUSTMENT', $refund->payment_id, $refund->id, $refund->amount, $refund->currency, $providerPaymentId, [
+            ['ADJUSTMENT', 'D', null, null],
+            ['REFUND_PAYABLE', 'C', null, null],
+        ]);
+    }
+
+    /** What is held in suspense for this payment in this currency. */
+    public function heldInSuspense(string $paymentId, string $currency): int
+    {
+        return (int) DB::table('financial_ledger as l')->join('payment_transactions as t', 't.id', '=', 'l.payment_transaction_id')
+            ->where('t.payment_id', $paymentId)->where('l.account_type', 'ADJUSTMENT')->where('l.currency', $currency)
+            ->sum(DB::raw("CASE WHEN l.direction = 'C' THEN l.amount ELSE -l.amount END"));
+    }
+
     /** The platform's share of a capture, moved out of the doctor's payable. Nothing is posted for a zero commission (the snapshot still records the rule). */
     public function commission(Payment $payment, string $doctorProfileId, int $commission): void
     {

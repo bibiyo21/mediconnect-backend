@@ -8709,8 +8709,8 @@
         "/admin/refunds/{refundId}/approve": {
             "post": {
                 "operationId": "adminRefunds.approve",
-                "description": "Needs a fresh step-up, a `reason` and an `Idempotency-Key`. Not for your own cancellation or money, or an appointment you or your clinic provide. The refund is then sent\nto the payment provider; it is `SUCCEEDED` only when the provider says so.",
-                "summary": "Approve a cancellation refund",
+                "description": "A cancellation refund, or money set aside for Finance (`system_note` `AMOUNT_MISMATCH` or `DUPLICATE_PAYMENT`), which returns the\nfull `amount` received. Needs a fresh step-up, a `reason` and an `Idempotency-Key`. Not for your own cancellation or money, or an\nappointment you or your clinic provide. The refund is then sent to the payment provider; it is `SUCCEEDED` only when the provider\nsays so. A wrong-amount payment stays `under_review` until then.",
+                "summary": "Approve a refund",
                 "tags": [
                     "AdminRefunds"
                 ],
@@ -8863,7 +8863,8 @@
         "/admin/refunds/{refundId}/reject": {
             "post": {
                 "operationId": "adminRefunds.reject",
-                "summary": "Reject a cancellation refund. Final: no money moves. Same conditions as approving",
+                "description": "For a cancellation refund this is final: no money moves. Money set aside (`system_note` not null) must go back in full, so it\ncannot be dismissed: the reason is recorded, `needs_review_at` is set and it stays `REQUESTED`. Same conditions as approving.",
+                "summary": "Reject a refund",
                 "tags": [
                     "AdminRefunds"
                 ],
@@ -40736,7 +40737,7 @@
                     },
                     "under_review": {
                         "type": "boolean",
-                        "description": "True when the amount received differs from this payment: Finance is checking it, and no new payment can be started."
+                        "description": "True while money of a different amount than this payment is with Finance: no new payment can be started. False once it was returned."
                     },
                     "expires_at": {
                         "type": "string"

@@ -4,6 +4,7 @@ namespace App\Modules\Payments\Models;
 
 use App\Modules\Payments\Enums\PaymentStatus;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
@@ -39,7 +40,17 @@ class Payment extends Model
     /** Money of a wrong amount is with Finance: no other charge of this booking may be started or stay open. */
     public static function underReview(string $appointmentId): bool
     {
-        return self::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->where('failure_code', self::AMOUNT_MISMATCH)->exists();
+        return self::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->heldForFinance()->exists();
+    }
+
+    /** SQL: this payment's money is of a wrong amount and has not gone back yet (D-10d). */
+    public const HELD_FOR_FINANCE_SQL = "(payments.failure_code IS NOT DISTINCT FROM 'AMOUNT_MISMATCH'
+        AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = payments.id AND r.status = 'SUCCEEDED'))";
+
+    /** @param Builder<Payment> $query */
+    public function scopeHeldForFinance(Builder $query): void
+    {
+        $query->whereRaw(self::HELD_FOR_FINANCE_SQL);
     }
 
     /** The payer asked to cancel this payment and it is closed: money that still arrives goes back in full (D-10c). */

@@ -36,17 +36,24 @@ final class AdminRefundsController
     }
 
     /**
-     * Approve a cancellation refund.
+     * Approve a refund.
      *
-     * Needs a fresh step-up, a `reason` and an `Idempotency-Key`. Not for your own cancellation or money, or an appointment you or your clinic provide. The refund is then sent
-     * to the payment provider; it is `SUCCEEDED` only when the provider says so.
+     * A cancellation refund, or money set aside for Finance (`system_note` `AMOUNT_MISMATCH` or `DUPLICATE_PAYMENT`), which returns the
+     * full `amount` received. Needs a fresh step-up, a `reason` and an `Idempotency-Key`. Not for your own cancellation or money, or an
+     * appointment you or your clinic provide. The refund is then sent to the payment provider; it is `SUCCEEDED` only when the provider
+     * says so. A wrong-amount payment stays `under_review` until then.
      */
     public function approve(DecideRefundRequest $request, string $refundId): JsonResponse
     {
         return $this->respond($this->decisions->approve($refundId, $this->user($request), (string) $request->validated('reason')), $request);
     }
 
-    /** Reject a cancellation refund. Final: no money moves. Same conditions as approving. */
+    /**
+     * Reject a refund.
+     *
+     * For a cancellation refund this is final: no money moves. Money set aside (`system_note` not null) must go back in full, so it
+     * cannot be dismissed: the reason is recorded, `needs_review_at` is set and it stays `REQUESTED`. Same conditions as approving.
+     */
     public function reject(DecideRefundRequest $request, string $refundId): JsonResponse
     {
         return $this->respond($this->decisions->reject($refundId, $this->user($request), (string) $request->validated('reason')), $request);
@@ -76,7 +83,7 @@ final class AdminRefundsController
             'cancellation' => $cancellation,
             // Only a doctor cancellation is refunded by a percentage of the captured money; a patient's is full or nothing.
             'refund_percent' => $refund->reason_code === 'DOCTOR_CANCELLATION' ? $cancellation?->doctorCancelRefundPercent : null,
-            'can_decide' => $refund->status === 'REQUESTED' && in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)
+            'can_decide' => $refund->status === 'REQUESTED' && $refund->decidable()
                 && ! $this->decisions->conflicted($refund, $payment, $user),
         ];
     }

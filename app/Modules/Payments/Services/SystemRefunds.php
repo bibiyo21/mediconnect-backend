@@ -122,9 +122,13 @@ final class SystemRefunds
                 return;
             }
             $refund->forceFill(['status' => 'SUCCEEDED', 'provider_refund_id' => $reference, 'needs_review_at' => null])->save();
-            $total = $payment->refunded_amount + $refund->amount;
-            $payment->forceFill(['refunded_amount' => $total, 'version' => $payment->version + 1,
-                'status' => $total >= $payment->amount ? PaymentStatus::Refunded : PaymentStatus::PartiallyRefunded])->save();
+            // A wrong amount was never captured: the payment stays FAILED, and what went back may exceed its price or be another currency,
+            // which refunded_amount cannot hold. The books and the refund row carry it (D-10d).
+            if ($refund->getAttribute('reason_note') !== Payment::AMOUNT_MISMATCH) {
+                $total = $payment->refunded_amount + $refund->amount;
+                $payment->forceFill(['refunded_amount' => $total, 'version' => $payment->version + 1,
+                    'status' => $total >= $payment->amount ? PaymentStatus::Refunded : PaymentStatus::PartiallyRefunded])->save();
+            }
             if (in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)) {
                 $this->ledger->releaseDoctorShare($refund, (string) $reference);
             }

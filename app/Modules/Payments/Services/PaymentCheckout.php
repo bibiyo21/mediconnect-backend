@@ -94,7 +94,7 @@ final class PaymentCheckout implements AppointmentPaymentOffer
             $stillOpen()->update(['payer_cancel_requested_at' => null]);
             $payment->refresh();
         }
-        if ($payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH) {
+        if (Payment::query()->whereKey($payment->id)->heldForFinance()->exists()) {
             throw new PaymentNotAllowed('payment_under_review', 'This payment is being checked by our finance team.');
         }
         if ($payment->status->isCaptured()) {

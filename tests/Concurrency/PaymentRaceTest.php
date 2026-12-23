@@ -251,6 +251,30 @@ it('applies exactly one of two decisions made on a refund at once', function (st
         ->and(DB::table('refunds')->value('status'))->toBeIn($second === 'approve' ? ['APPROVED'] : ['APPROVED', 'REJECTED']);
 })->with(['approve', 'reject']);
 
+it('returns a wrong amount once when two officers approve at the same moment (D-10d)', function () {
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Paid, 100);
+    app(PaymentSettlement::class)->sync($this->payment->id, ConfirmedVia::Webhook);
+    $refund = (string) DB::table('refunds')->value('id');
+    $approve = function (User $staff) use ($refund) {
+        return function () use ($staff, $refund) {
+            try {
+                app(RefundDecisions::class)->approve($refund, $staff, 'Checked the amount');
+
+                return true;
+            } catch (RefundNotDecidable) {
+                return false;
+            }
+        };
+    };
+
+    $results = wi_race([$approve(account(Role::FinanceOfficer)), $approve(account(Role::FinanceOfficer))]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(array_values(array_filter(array_column($results, 'ok'))))->toBe([true])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.approved')->count())->toBe(1)
+        ->and(DB::table('payment_transactions')->whereNotNull('refund_id')->count())->toBe(1);
+});
+
 it('keeps the money when the provider takes it after confirming a cancel to another worker', function () {
     fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Pending);
     $id = $this->payment->id;

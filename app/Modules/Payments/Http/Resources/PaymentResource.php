@@ -33,8 +33,8 @@ final class PaymentResource extends JsonResource
             'status' => $payment->status->value,
             /** @var 'PENDING_PAYMENT'|'PENDING_CONFIRMATION'|'CONFIRMED'|'CHECKED_IN'|'IN_PROGRESS'|'COMPLETED'|'CANCELLED'|'EXPIRED'|'NO_SHOW'|'INTERRUPTED' */
             'appointment_status' => $this->resource['appointment_status'],
-            /** True when the amount received differs from this payment: Finance is checking it, and no new payment can be started. */
-            'under_review' => $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH,
+            /** True while money of a different amount than this payment is with Finance: no new payment can be started. False once it was returned. */
+            'under_review' => $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH && $refund?->status !== 'SUCCEEDED',
             /** @var string */
             'expires_at' => $payment->expires_at->utc()->toIso8601ZuluString(),
             /** @var string|null */

@@ -36,7 +36,21 @@ class Refund extends Model
     /** Refunds of a cancelled booking: requested by the cancel, decided by someone else (RefundDecisions). */
     public const CANCELLATION_REASONS = ['PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION'];
 
+    /** reason_note of the SERVICE_ISSUE refunds Finance settles (D-10d): money of a wrong amount, or a second charge. */
+    public const SET_ASIDE = [Payment::AMOUNT_MISMATCH, 'DUPLICATE_PAYMENT'];
+
     protected $guarded = ['*'];
+
+    public function setAside(): bool
+    {
+        return $this->reason_code === 'SERVICE_ISSUE' && in_array($this->getAttribute('reason_note'), self::SET_ASIDE, true);
+    }
+
+    /** A person may decide it: a cancellation refund, or money set aside. A zero entry has nothing to return. */
+    public function decidable(): bool
+    {
+        return in_array($this->reason_code, self::CANCELLATION_REASONS, true) || ($this->setAside() && $this->amount > 0);
+    }
 
     /**
      * Only system refunds leave without a person approving them.

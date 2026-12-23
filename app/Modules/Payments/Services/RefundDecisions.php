@@ -19,9 +19,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Maker-checker on cancellation refunds. The decision is made under the payment and refund locks (the order RefundSender uses), so of two
- * decisions at once exactly one applies. Approval only records and queues; the money is sent after commit. Extra payments and wrong
- * amounts are not decided here (D-10a).
+ * Maker-checker on cancellation refunds and on money set aside for Finance (D-10d: a wrong amount or a second charge, always returned in full). The decision is made under the payment and refund locks (the order RefundSender uses), so of two
+ * decisions at once exactly one applies. Approval only records and queues; the money is sent after commit, so everything the books
+ * need is checked and written here, before the provider is asked. Nothing says Finance may keep set-aside money, so rejecting it only
+ * records why and leaves it queued and flagged.
  */
 final class RefundDecisions
 {
@@ -31,6 +32,7 @@ final class RefundDecisions
         private readonly PaymentNotices $notices,
         private readonly RecordsAudit $audit,
         private readonly PayoutCoverage $payouts,
+        private readonly PaymentLedger $ledger,
     ) {}
 
     public function approve(string $refundId, User $staff, string $note): Refund
@@ -51,14 +53,21 @@ final class RefundDecisions
     private function approveRefund(string $refundId, User $staff, string $note): Refund
     {
         return $this->decide($refundId, $staff, function (Refund $refund, Payment $payment) use ($staff, $note) {
-            if ($payment->provider !== $this->gateway->key() || $payment->status !== PaymentStatus::Paid
-                || $refund->amount > $payment->amount - $payment->refunded_amount) {
+            // A wrong amount was never captured: what may go back is what sits in suspense, which may be more than the price.
+            $mismatch = $refund->getAttribute('reason_note') === Payment::AMOUNT_MISMATCH;
+            $refundable = $mismatch
+                ? $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH && $refund->amount === $this->ledger->heldInSuspense($payment->id, $refund->currency)
+                : $payment->status === PaymentStatus::Paid && $refund->amount <= $payment->amount - $payment->refunded_amount;
+            if ($payment->provider !== $this->gateway->key() || ! $refundable) {
                 throw new RefundNotDecidable('payment_not_refundable', 'The payment can no longer be refunded here.');
             }
             if ($this->payouts->refusal($payment->id, $refund) !== null) {
                 throw new RefundNotDecidable(PayoutCoverage::REASON, 'The doctor may already have been paid this money. It cannot be refunded here; Finance handles it by hand.');
             }
             $refund->forceFill(['status' => 'APPROVED', 'approved_by' => $staff->id, 'approved_at' => CarbonImmutable::now(), 'decision_note' => $note, 'needs_review_at' => null])->save();
+            if ($mismatch) {
+                $this->ledger->releaseSuspense($refund, (string) $payment->provider_payment_id);
+            }
             $this->audit->record('refunds.approved', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount, 'reason' => $note]);
             $this->notices->refundApproved($payment);
             DB::afterCommit(function () use ($refund) {
@@ -79,6 +88,12 @@ final class RefundDecisions
     public function reject(string $refundId, User $staff, string $note): Refund
     {
         return $this->decide($refundId, $staff, function (Refund $refund, Payment $payment) use ($staff, $note) {
+            if ($refund->setAside()) {
+                $refund->forceFill(['decision_note' => $note, 'needs_review_at' => CarbonImmutable::now()])->save();
+                $this->audit->record('refunds.rejection_recorded', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $note]);
+
+                return;
+            }
             $refund->forceFill(['status' => 'REJECTED', 'rejected_by' => $staff->id, 'rejected_at' => CarbonImmutable::now(), 'decision_note' => $note])->save();
             $this->audit->record('refunds.rejected', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $note]);
             $this->notices->refundRejected($payment);
@@ -110,7 +125,7 @@ final class RefundDecisions
                 }
                 $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
                 $refund = Refund::query()->whereKey($refundId)->lockForUpdate()->firstOrFail();
-                if (! in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)) {
+                if (! $refund->decidable()) {
                     throw new RefundNotDecidable('manual_only', 'This refund is handled manually and cannot be decided here.');
                 }
                 abort_if($this->conflicted($refund, $payment, $staff), 403, 'Someone else must decide this refund: you are part of the cancellation, the appointment or the money.');
