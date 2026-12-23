@@ -132,3 +132,22 @@ it('lets the doctor decline an invitation', function () {
     $this->postJson("/api/v1/doctors/me/assignments/{$id}/accept", [], $doctorHeaders)->assertStatus(409);
     $this->getJson('/api/v1/doctors/me/assignments', $doctorHeaders)->assertOk()->assertJsonCount(0, 'data');
 });
+
+it('says on the public list which services take walk-ins, so apps do not ask for nothing', function () {
+    [$clinicId, $locationId, $manager] = clinic_with_manager();
+    [$doctor, $doctorHeaders] = verified_doctor();
+    assign($clinicId, $locationId, $manager, $doctorHeaders);
+    $id = fn (string $name) => $this->postJson('/api/v1/doctors/me/services', in_person($locationId, 65000, $name), $doctorHeaders)->assertCreated()->json('data.id');
+    $walkIn = $id('Walk-in visit');
+    $booked = $id('Booked visit');
+    $plain = $id('No mode yet');
+    foreach ([$walkIn => 'WALK_IN', $booked => 'APPOINTMENT'] as $service => $mode) {
+        $this->putJson("/api/v1/doctors/me/services/{$service}/mode", ['service_mode' => $mode], $doctorHeaders)->assertOk();
+    }
+    DB::table('doctor_profiles')->where('id', $doctor->id)->update(['onboarding_status' => 'ACTIVE']); // only listed doctors are public
+    app('auth')->forgetGuards();
+
+    $list = collect($this->getJson("/api/v1/doctors/{$doctor->id}/services")->assertOk()->json('data'))->pluck('accepts_walk_ins', 'id');
+
+    expect($list->all())->toEqual([$walkIn => true, $booked => false, $plain => false]);
+});

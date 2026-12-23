@@ -8,7 +8,9 @@ use App\Modules\Doctors\Http\Resources\PublicDoctorDetailResource;
 use App\Modules\Doctors\Http\Resources\PublicDoctorResource;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
+use App\Modules\Scheduling\Contracts\WalkInDay;
 use App\Shared\Http\ApiResponse;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -51,13 +53,16 @@ final class PublicDoctorsController
     }
 
     /** Services patients can see: online, or at a location where the doctor practises now. */
-    public function services(string $doctorId): JsonResponse
+    public function services(string $doctorId, WalkInDay $day): JsonResponse
     {
         $doctor = self::listed()->findOrFail($doctorId);
         $locations = $doctor->activeAssignments()->pluck('clinic_location_id');
         $services = DoctorService::with('location')->where('doctor_profile_id', $doctor->id)->where('status', 'ACTIVE')
             ->where(fn (Builder $q) => $q->whereNull('clinic_location_id')->orWhereIn('clinic_location_id', $locations))
             ->orderBy('consultation_type')->orderBy('name')->get();
+        // The same test join-preview refuses by (422): an in-person service at a location, with a walk-in mode in force today there.
+        $services->each(fn (DoctorService $s) => $s->setAttribute('accepts_walk_ins', $s->location !== null
+            && $day->offersWalkIn($s->id, CarbonImmutable::now($s->location->timezone)->toDateString())));
 
         return ApiResponse::success(DoctorServiceResource::collection($services));
     }

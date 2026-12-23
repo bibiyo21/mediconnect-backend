@@ -38991,6 +38991,10 @@
                     "status": {
                         "type": "string"
                     },
+                    "accepts_walk_ins": {
+                        "type": "boolean",
+                        "description": "Public service list only: patients can ask `/walk-ins/join-preview` about this service today. It is not a promise that the queue is open."
+                    },
                     "effective_from": {
                         "type": "string"
                     },

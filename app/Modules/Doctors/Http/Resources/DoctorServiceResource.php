@@ -31,6 +31,8 @@ final class DoctorServiceResource extends JsonResource
             /** Whether the doctor accepts HMOs for this service; coverage is never assumed (§12.10). */
             'is_hmo_eligible' => $s->is_hmo_eligible,
             'status' => $s->status,
+            /** Public service list only: patients can ask `/walk-ins/join-preview` about this service today. It is not a promise that the queue is open. */
+            'accepts_walk_ins' => $this->when($s->getAttribute('accepts_walk_ins') !== null, fn () => (bool) $s->getAttribute('accepts_walk_ins')),
             'effective_from' => $s->effective_from->toIso8601ZuluString(),
             'effective_until' => $s->effective_until?->toIso8601ZuluString(),
         ];
