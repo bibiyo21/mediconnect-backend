@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Payments\Models\Refund;
 use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use Carbon\CarbonImmutable;
@@ -364,4 +365,13 @@ it('counts and sums what is outside the books, per currency and without identifi
     app('auth')->forgetGuards();
     expect(get_report($headers)->json('data.money.outside_books.0'))->toBe(['currency' => '', 'count' => 1, 'amount' => 500, 'formatted' => null])
         ->and($queries())->toBe($one);
+});
+
+it('leaves out a handled refund without recorded returns, as the refund itself does (review 6P-9 n-1)', function () {
+    report_world();
+    $id = DB::table('refunds')->orderBy('id')->value('id');
+    DB::table('refunds')->where('id', $id)->update(['handled_outside_at' => now()]);
+
+    expect(Refund::query()->findOrFail($id)->outsideBooks())->toBeNull()
+        ->and(get_report(session_for(account(Role::FinanceOfficer)))->assertOk()->json('data.money.outside_books'))->toBe([]);
 });

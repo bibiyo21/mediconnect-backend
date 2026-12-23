@@ -65,7 +65,7 @@ final class FinanceActions
             // D-10g. Not while one of the returns is still on its way.
             $refund->review_reason === Refund::RETURNED_TWICE => in_array($refund->status, ['SUCCEEDED', 'FAILED'], true) && $refund->returns_pending === 0 ? [self::HANDLED_OUTSIDE] : [],
             $refund->review_reason === Refund::REPORTED_AFTER_HANDLED => [self::HANDLED_OUTSIDE],
-            ! $refund->setAside(), $refund->handled_outside_at !== null => [],
+            ! $refund->setAside(), $refund->amount === 0 && $refund->handled_outside_at !== null => [],
             $refund->amount === 0 && $refund->reported_amount !== null && in_array($refund->status, ['REQUESTED', 'REJECTED', 'CLOSED'], true) => [self::HANDLED_OUTSIDE],
             $refund->amount === 0 && $refund->reported_amount === null && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::CLOSE],
             $refund->amount > 0 && $refund->status === 'FAILED' => [self::RESEND, self::MANUAL_RETURN],
@@ -142,21 +142,15 @@ final class FinanceActions
         $changed = null;
         $this->locked($refund->payment_id, $refundId, function (Refund $refund, Payment $payment) use ($actionId, $action, $staff, $note, &$changed) {
             $row = DB::table('refund_actions')->where('id', $actionId)->lockForUpdate()->first();
-            if ($row === null || $row->status !== 'PENDING') {
-                throw new RefundNotDecidable('already_decided', 'This request was already decided.');
+            $this->assertWaiting($row ?? abort(404, 'Request not found.'));
+            $named = $action === self::HANDLED_OUTSIDE ? ['reported_amount' => $refund->reported_amount, 'reported_currency' => $refund->reported_currency] : [];
+            if ($this->amountChanged($refund, $row)) {
+                $changed = ['action_id' => $actionId, 'asked_amount' => $row->reported_amount, 'asked_currency' => $row->reported_currency, ...$named];
+
+                return;
             }
             $this->assertPossible($refund, $action);
             $this->assertMakerStillMay((string) $row->requested_by, $refund, $payment);
-            $named = [];
-            if ($action === self::HANDLED_OUTSIDE) {
-                $named = ['reported_amount' => $refund->reported_amount, 'reported_currency' => $refund->reported_currency];
-                $asked = ['reported_amount' => $row->reported_amount === null ? null : (int) $row->reported_amount, 'reported_currency' => $row->reported_currency];
-                if ($asked !== $named) {
-                    $changed = ['action_id' => $actionId, 'asked_amount' => $asked['reported_amount'], 'asked_currency' => $asked['reported_currency'], ...$named];
-
-                    return;
-                }
-            }
             match ($action) {
                 self::CLOSE => $this->close($refund, $payment, $staff),
                 self::RESEND => $this->resend($refund),
@@ -235,19 +229,38 @@ final class FinanceActions
         abort_if($this->decisions->conflicted($refund, $payment, $staff), 403, 'Someone else must decide this refund: you are part of the cancellation, the appointment or the money.');
         if ($row !== null) {
             abort_if($row->requested_by === $staff->id, 403, 'A second person must approve: you made this request.');
-            if ($row->status !== 'PENDING') {
-                throw new RefundNotDecidable('already_decided', 'This request was already decided.');
-            }
+            $this->assertWaiting($row);
             if ($action === self::MANUAL_RETURN && $row->proof_scan_status !== 'CLEAN') {
                 throw new RefundNotDecidable('proof_not_available', 'The proof has not passed the malware scan.');
             }
         }
-        $this->assertPossible($refund, $action);
+        // With another amount than was asked about, the approval answers that instead (review 6P-9 m-3).
+        if ($row === null || ! $this->amountChanged($refund, $row)) {
+            $this->assertPossible($refund, $action);
+        }
         if ($payment->provider !== $this->gateway->key()) {
             throw new RefundNotDecidable('payment_not_refundable', 'The payment can no longer be handled here.');
         }
 
         return $refund;
+    }
+
+    private function assertWaiting(stdClass $row): void
+    {
+        if ($row->status === 'REJECTED' && $row->decided_by === null) {
+            // Nobody decided it: the system did, because the refund moved on (review 6P-9 n-3).
+            throw new RefundNotDecidable('not_applicable', 'The system withdrew this request. '.$row->decision_note);
+        }
+        if ($row->status !== 'PENDING') {
+            throw new RefundNotDecidable('already_decided', 'This request was already decided.');
+        }
+    }
+
+    /** Whether the provider names another amount, or none any more, than when HANDLED_OUTSIDE was asked for. */
+    private function amountChanged(Refund $refund, stdClass $row): bool
+    {
+        return $row->action === self::HANDLED_OUTSIDE
+            && [$row->reported_amount === null ? null : (int) $row->reported_amount, $row->reported_currency] !== [$refund->reported_amount, $refund->reported_currency];
     }
 
     /** Review 6P-6 m-5: a request counts only while its maker is still active, holds `refunds.approve` and has no part in the money. */
@@ -293,8 +306,6 @@ final class FinanceActions
             return;
         }
         if ($this->refunds->adopt($refund->id)) {
-            DB::table('refund_actions')->where('refund_id', $refund->id)->where('status', 'PENDING')
-                ->update(['status' => 'REJECTED', 'decided_at' => now(), 'decision_note' => 'The provider has the refund.', 'updated_at' => now()]);
             throw new RefundNotDecidable('provider_has_refund', 'The payment provider has this refund after all. Nothing else may be sent.');
         }
     }
@@ -316,10 +327,12 @@ final class FinanceActions
         }
         $zero = $refund->amount === 0;
         $alreadyClosed = $refund->status === 'CLOSED';
-        $refund->forceFill(['handled_outside_at' => now(), 'returns_handled' => $covered, 'needs_review_at' => null, 'review_reason' => null,
-            'watch_until' => now()->addDays(Refund::WATCH_DAYS)]
+        $refund->forceFill(['handled_outside_at' => now(), 'returns_handled' => $covered,
+            'watch_until' => now()->addDays(Refund::WATCH_DAYS), ...$this->refunds->reviewLeft($refund)]
             + ($zero ? ['status' => 'CLOSED', 'approved_by' => $staff->id, 'approved_at' => now(), 'rejected_by' => null, 'rejected_at' => null,
-                'handled_amount' => $refund->reported_amount, 'handled_currency' => $refund->reported_currency] : []))->save();
+                // Nothing named any more: what was handled before stays on record.
+                'handled_amount' => $refund->reported_amount ?? $refund->handled_amount,
+                'handled_currency' => $refund->reported_amount === null ? $refund->handled_currency : $refund->reported_currency] : []))->save();
         if ($zero && ! $alreadyClosed) {
             $this->notices->checked($payment);
         }

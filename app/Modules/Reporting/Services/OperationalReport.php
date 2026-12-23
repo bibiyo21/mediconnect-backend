@@ -140,7 +140,7 @@ final class OperationalReport
             ->selectRaw("CASE WHEN refunds.amount = 0 THEN COALESCE(refunds.handled_currency, refunds.reported_currency) ELSE refunds.currency END AS currency,
                 CASE WHEN refunds.amount = 0 THEN COALESCE(refunds.handled_amount, refunds.reported_amount)
                     WHEN {$returns} > 1 THEN refunds.amount * ({$returns} - 1)
-                    WHEN refunds.returns_seen = 0 AND refunds.returns_pending = 0 THEN refunds.amount END AS amount");
+                    WHEN refunds.review_reason = 'RETURNED_TWICE' AND refunds.returns_seen = 0 AND refunds.returns_pending = 0 THEN refunds.amount END AS amount");
         $outside = DB::query()->fromSub($rows, 'o')->whereNotNull('o.amount')
             ->selectRaw('o.currency, count(*) AS total, sum(o.amount) AS amount')->groupBy('o.currency')->orderBy('o.currency')->get();
 

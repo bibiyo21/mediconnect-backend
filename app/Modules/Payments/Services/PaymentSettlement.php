@@ -106,17 +106,19 @@ final class PaymentSettlement
         $answer = $this->gateway->verifyPayment($payment->provider_payment_id);
         // Reconciliation asks again no sooner than an hour from now, and other payments get their turn.
         Payment::query()->whereKey($paymentId)->update(['last_verified_at' => now()]);
-        if ($answer === null || $answer->status !== PaymentStatus::Paid) {
+        // No answer says nothing; returned at the provider is not taken back. Any other answer that is not paid names no money (review 6P-9 m-3).
+        if ($answer === null || in_array($answer->status, [PaymentStatus::PartiallyRefunded, PaymentStatus::Refunded], true)) {
             return false;
         }
+        $paid = $answer->status === PaymentStatus::Paid;
         try {
-            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($payment, $answer, $zero) {
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), function () use ($payment, $answer, $paid, $zero) {
                 // D-10g: an entry handled outside is never booked or returned from here. Judged on the locked row (review 6P-8 m-1), so an
                 // approval that commits while the provider is being asked wins.
-                if (! $answer->hasUsableMoney() || $zero()->whereNotNull('handled_outside_at')->exists()) {
+                if (! $paid || ! $answer->hasUsableMoney() || $zero()->whereNotNull('handled_outside_at')->exists()) {
                     $refund = $zero()->lockForUpdate()->first();
                     if ($refund !== null) {
-                        $this->noteReported($refund, $answer);
+                        $this->noteReported($refund, $paid ? $answer : null);
                     }
 
                     return false;
@@ -285,21 +287,25 @@ final class PaymentSettlement
     }
 
     /**
-     * Keeps the amount the provider names for an entry that is not booked from it, and tells Finance when that entry was already handled
-     * outside (D-10g) or closed (review 6P-8 m-2). The caller holds the refund's lock.
+     * Keeps the amount the provider names now for an entry that is not booked from it, or that it names none any more, and tells Finance when
+     * that entry was already handled outside (D-10g) or closed (review 6P-8 m-2). The caller holds the refund's lock.
      */
-    private function noteReported(Refund $refund, GatewayPayment $answer): void
+    private function noteReported(Refund $refund, ?GatewayPayment $answer): void
     {
-        $reported = $this->reported($answer);
-        if ($answer->amount <= 0 || ($refund->reported_amount === $reported['reported_amount'] && $refund->reported_currency === $reported['reported_currency'])) {
+        $reported = $answer !== null && $answer->amount > 0 ? $this->reported($answer) : ['reported_amount' => null, 'reported_currency' => null];
+        if ($refund->reported_amount === $reported['reported_amount'] && $refund->reported_currency === $reported['reported_currency']) {
             return;
         }
         $why = match (true) {
             $refund->handled_outside_at !== null => Refund::REPORTED_AFTER_HANDLED,
-            $refund->status === 'CLOSED' => Refund::REPORTED_AFTER_CLOSE,
+            $refund->status === 'CLOSED' && $reported['reported_amount'] !== null => Refund::REPORTED_AFTER_CLOSE,
             default => null,
         };
-        $refund->forceFill($reported + ($why === null ? [] : ['needs_review_at' => now(), 'review_reason' => $why]))->save();
+        $cleared = $why === null && $refund->review_reason === Refund::REPORTED_AFTER_CLOSE;
+        $refund->forceFill($reported + ($why === null && ! $cleared ? [] : $refund->review($why)))->save();
+        if ($reported['reported_amount'] === null) {
+            $this->audit->record('refunds.reported_amount_withdrawn', 'refund', $refund->id, system: true);
+        }
         if ($why !== null) {
             $this->audit->record('refunds.needs_review', 'refund', $refund->id, ['why' => $why] + $reported, system: true);
             $this->notices->needsReview($refund->id);
