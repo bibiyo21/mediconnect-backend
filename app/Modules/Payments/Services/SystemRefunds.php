@@ -105,15 +105,15 @@ final class SystemRefunds
      * Whether the newest submission must be made (again, under the same reference): the provider was asked about every number and holds none,
      * never held one that we know of, and says of the newest, which was not refused before, that it never received it.
      *
+     * Flagged or not (D-10a, owner 2026-12-24).
+     *
      * @param  array<int, GatewayRefund>  $answers
      */
     private function neverReceived(Refund $refund, array $answers): bool
     {
         return $refund->status === 'PROCESSING'
             && ($refund->returns_seen | $refund->returns_pending) === 0 && $this->held($answers) === []
-            && ! isset($answers[$refund->send_attempt]) && $refund->followed() === $refund->send_attempt
-            // OWNER QUESTION D-10a: a flagged refund is only asked about. Delete this one line, and RESUBMIT_FLAGGED in RefundStateModel, on a yes.
-            && $refund->needs_review_at === null;
+            && ! isset($answers[$refund->send_attempt]) && $refund->followed() === $refund->send_attempt;
     }
 
     /** Past the deadline, which starts again when the refund is sent again or follows another submission. */

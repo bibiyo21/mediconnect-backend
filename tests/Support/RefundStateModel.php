@@ -14,14 +14,14 @@ namespace Tests\Support;
  */
 final class RefundStateModel
 {
-    /** Owner question D-10a: may a flagged refund the provider never received be submitted again? No answer yet: no. */
-    public const RESUBMIT_FLAGGED = false;
+    /** D-10a (owner, 2026-12-24): a flagged refund the provider never received is submitted again under the same reference. */
+    public const RESUBMIT_FLAGGED = true;
 
     /** States without a way out that are accepted by name. Any other one fails the test. */
     public const EXCEPTIONS = [
         'O-1' => 'The provider refused a cancellation or system refund: no action is decided yet.',
         'O-4' => 'The provider lost a refund it had acknowledged: wait, never send again.',
-        'D-10a' => 'P0f, never received: flagged refunds are not submitted again until the owner answers.',
+        'D-10a' => 'P0f, never received: only in the model without the owner answer of 2026-12-24, which shows why it was needed.',
     ];
 
     public const SYSTEM = 'SYSTEM';
