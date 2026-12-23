@@ -194,9 +194,10 @@ function wi_post(string $path, array $headers, array $body = [], ?string $key = 
     return test()->postJson("/api/v1/walk-ins/{$path}", $body, [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
 }
 
+/** The first queue made (UUIDv7 order). Without an ORDER BY an updated row moves behind a second queue, and the call goes there. */
 function wi_queue_id(): string
 {
-    return (string) DB::table('walkin_queues')->value('id');
+    return (string) DB::table('walkin_queues')->orderBy('id')->value('id');
 }
 
 function wi_json(string $url, array $headers): TestResponse
