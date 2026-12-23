@@ -32,6 +32,7 @@ use App\Modules\Payments\Services\PaymentSettlement;
 use App\Modules\Payments\Services\SystemRefunds;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Services\SlotHolds;
+use App\Modules\Users\Enums\UserStatus;
 use App\Modules\Users\Models\User;
 use App\Shared\Contracts\MalwareScanner;
 use Carbon\CarbonImmutable;
@@ -3385,4 +3386,66 @@ it('gives a followed return a new deadline and still hears a late confirmation a
     $this->travel(25)->hours();
     app(ReconcilePayments::class)->handle();
     expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->needs_review_at->toBeNull()->and(refund_postings())->toBe(1);
+});
+
+it('tells Finance about a refund that needs review, lists it first with a count, and gives the reason (m-1)', function () {
+    $finance = finance();
+    $case = resent_return($this->headers, $this->slots[0], $finance, 'SUCCEEDED');
+    provider_answers($case, 1, 'SUCCEEDED');
+    $told = fn () => DB::table('notifications')->where('type', 'payments.refund_review')->where('data', 'like', "%{$case['refund']}%");
+    $before = $told()->count();
+    $this->travel(61)->minutes();
+    app(ReconcilePayments::class)->handle();
+
+    $officer = finance();
+    expect($told()->count())->toBeGreaterThan($before)
+        ->and($told()->pluck('notifiable_id')->all())->not->toContain(DB::table('payments')->value('payer_user_id'));
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds?needs_review=1', $officer)->assertOk()->assertJsonPath('meta.needs_review_count', 1)
+        ->assertJsonPath('data.0.id', $case['refund'])->assertJsonPath('data.0.review_reason', 'RETURNED_TWICE')->assertJsonPath('data.0.available_actions', []);
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds', $officer)->assertJsonCount(0, 'data')->assertJsonPath('meta.needs_review_count', 1);
+});
+
+it('shows Finance an amount the provider named without a currency, and refuses to close it (m-3)', function () {
+    $case = open_payment($this->headers, $this->slots[0]);
+    gateway_took($case['payment'], 500, '')->assertOk();
+    $refund = (string) DB::table('refunds')->value('id');
+    $finance = finance();
+
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/admin/refunds', $finance)->assertJsonPath('data.0.provider_reported.amount', 500)->assertJsonPath('data.0.available_actions', []);
+    ask($finance, $refund, 'CLOSE')->assertStatus(409)->assertJsonPath('reason_code', 'amount_reported');
+    expect(DB::table('refund_actions')->count())->toBe(0);
+});
+
+it('refuses a close when the provider names an amount only after the request (m-3)', function () {
+    $case = zero_entry($this->headers, $this->slots[0]);
+    ask(finance(), $case['refund'], 'CLOSE')->assertOk();
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid, 500, '');
+
+    answer_to(finance(), $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'amount_reported');
+
+    expect(refund_row($case['refund']))->status->toBe('REQUESTED')->reported_amount->toBe(500);
+});
+
+it('does not count a request whose maker was suspended or lost the Finance role (m-5)', function (string $how) {
+    [$maker, $asMaker] = admin_session(Role::FinanceOfficer);
+    $case = zero_entry($this->headers, $this->slots[0]);
+    ask($asMaker, $case['refund'], 'CLOSE')->assertOk();
+    $how === 'suspended' ? $maker->forceFill(['status' => UserStatus::Suspended])->save() : $maker->removeRole(Role::FinanceOfficer->value);
+    $second = finance();
+
+    answer_to($second, $case['refund'])->assertStatus(409)->assertJsonPath('reason_code', 'requester_not_eligible');
+    expect(refund_row($case['refund'])->status)->toBe('REQUESTED')->and(DB::table('refund_actions')->value('status'))->toBe('PENDING');
+    answer_to($second, $case['refund'], decision: 'reject')->assertOk();
+})->with(['suspended', 'role removed']);
+
+it('answers a proof PHP refused as too large with a validation error, not a server error (m-4)', function () {
+    proof_store();
+    $finance = finance();
+    $case = refused_return($this->headers, $this->slots[0], $finance);
+    $refused = new UploadedFile(__FILE__, 'slip.pdf', 'application/pdf', UPLOAD_ERR_INI_SIZE, true);
+
+    ask($finance, $case['refund'], 'MANUAL_RETURN', [...manual_proof(), 'proof' => $refused])->assertStatus(422)->assertJsonValidationErrors(['proof']);
 });

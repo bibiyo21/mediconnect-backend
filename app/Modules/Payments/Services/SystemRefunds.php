@@ -223,6 +223,7 @@ final class SystemRefunds
                 $this->audit->record('refunds.failed', 'refund', $refund->id, ['payment_id' => $payment->id], system: true);
                 Log::critical('The gateway refused a refund', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refund->id]);
                 $this->notices->refundFailed($payment);
+                $this->notices->needsReview($refund->id);
 
                 return;
             }
@@ -253,6 +254,7 @@ final class SystemRefunds
                 $refund->forceFill($refund->review('DOCTOR_PAYABLE_NEGATIVE'))->save();
                 $this->audit->record('refunds.needs_review', 'refund', $refund->id, ['why' => 'DOCTOR_PAYABLE_NEGATIVE'], system: true);
                 Log::critical('A refund drove a doctor balance below zero', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refund->id]);
+                $this->notices->needsReview($refund->id);
             }
             $this->audit->record('refunds.succeeded', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount], system: true);
             $this->notices->refunded($payment);
@@ -271,5 +273,6 @@ final class SystemRefunds
         }
         $this->audit->record('refunds.needs_review', 'refund', $refundId, ['why' => $why], system: true);
         Log::critical('A refund needs manual reconciliation', ['metric' => 'PAYMENT_FAILURES', 'refund_id' => $refundId, 'why' => $why]);
+        $this->notices->needsReview($refundId);
     }
 }

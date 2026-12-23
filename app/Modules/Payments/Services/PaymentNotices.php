@@ -5,6 +5,8 @@ namespace App\Modules\Payments\Services;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Notifications\Contracts\SendsNotifications;
 use App\Modules\Payments\Models\Payment;
+use App\Modules\Users\Enums\UserStatus;
+use App\Modules\Users\Models\User;
 
 /** In-app notices only, with generic text and identifiers (§18.3). */
 final class PaymentNotices
@@ -63,6 +65,14 @@ final class PaymentNotices
     {
         foreach ($this->appointments->patientUserIds($appointmentId) as $userId) {
             $this->notifications->notify($userId, 'appointments.visit_updated', 'Your visit was updated', 'Your visit was updated. Open MediConnect to see it.', ['appointment_id' => $appointmentId], false);
+        }
+    }
+
+    /** To everyone who can decide refunds: no amount, name or reason, the list shows them. */
+    public function needsReview(string $refundId): void
+    {
+        foreach (User::query()->permission('refunds.approve')->where('status', UserStatus::Active)->pluck('id') as $userId) {
+            $this->notifications->notify((string) $userId, 'payments.refund_review', 'A refund needs review', 'Open the refunds that need review.', ['refund_id' => $refundId], false);
         }
     }
 

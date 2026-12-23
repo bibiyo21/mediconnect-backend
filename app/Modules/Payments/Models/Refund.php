@@ -29,6 +29,8 @@ use Illuminate\Database\Eloquent\Model;
  * @property int|null $followed_attempt the submission whose answer counts; null means the highest
  * @property CarbonImmutable|null $watch_until until when a settled refund is checked for a second return
  * @property string|null $review_reason why needs_review_at is set
+ * @property int|null $reported_amount what the provider named for an entry whose amount cannot be booked
+ * @property string|null $reported_currency
  * @property CarbonImmutable|null $resent_at
  * @property CarbonImmutable|null $returned_manually_at set when the money went back another way (D-10f)
  */
@@ -101,6 +103,6 @@ class Refund extends Model
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'send_attempt' => 'integer', 'followed_attempt' => 'integer', 'watch_until' => 'immutable_datetime', 'resent_at' => 'immutable_datetime', 'returned_manually_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
+        return ['amount' => 'integer', 'approved_at' => 'immutable_datetime', 'rejected_at' => 'immutable_datetime', 'needs_review_at' => 'immutable_datetime', 'send_attempt' => 'integer', 'followed_attempt' => 'integer', 'reported_amount' => 'integer', 'watch_until' => 'immutable_datetime', 'resent_at' => 'immutable_datetime', 'returned_manually_at' => 'immutable_datetime', 'created_at' => 'immutable_datetime'];
     }
 }

@@ -14,6 +14,7 @@ use App\Modules\Payments\Services\FinanceActions;
 use App\Modules\Payments\Services\RefundDecisions;
 use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -24,10 +25,13 @@ final class AdminRefundsController
 {
     public function __construct(private readonly RefundDecisions $decisions, private readonly PayableAppointments $appointments, private readonly FinanceActions $actions) {}
 
-    /** List refunds of one status (default REQUESTED), oldest first. */
+    /** List refunds of one status (default REQUESTED), oldest first, or with `needs_review` those waiting for a look. `meta.needs_review_count` counts all of them. */
     public function index(ListRefundsRequest $request): JsonResponse
     {
-        $page = Refund::query()->where('status', (string) ($request->validated('status') ?? 'REQUESTED'))
+        $review = $request->boolean('needs_review');
+        $status = $request->validated('status') ?? ($review ? null : 'REQUESTED');
+        $page = Refund::query()->when($status !== null, fn (Builder $q) => $q->where('status', $status))
+            ->when($review, fn (Builder $q) => $q->whereNotNull('needs_review_at')->orderBy('needs_review_at'))
             ->orderBy('created_at')->orderBy('id')->paginate((int) ($request->validated('per_page') ?? 25));
         $payments = Payment::query()->whereIn('id', array_map(fn (Refund $r) => $r->payment_id, $page->items()))->get()->keyBy('id');
         $user = $this->user($request);
@@ -37,7 +41,7 @@ final class AdminRefundsController
 
         return ApiResponse::success(
             RefundResource::collection(array_map(fn (Refund $r) => $this->view($r, $payments->get($r->payment_id) ?? throw new LogicException('A refund always has its payment.'), $user, $facts, $asked[$r->id] ?? []), $page->items())),
-            meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage()],
+            meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage(), 'needs_review_count' => Refund::query()->whereNotNull('needs_review_at')->count()],
         );
     }
 
@@ -71,7 +75,7 @@ final class AdminRefundsController
      * `CLOSE` an entry without a usable amount (`amount` 0) after checking with the provider; `RESEND` a set-aside return the provider
      * refused (`status` `FAILED`); `MANUAL_RETURN` to record that it went back another way, with `method`, `reference`, `returned_on`
      * and `proof`. Nothing happens until a different person approves. Needs a fresh step-up and an `Idempotency-Key`. 409 `reason_code`:
-     * `not_applicable`, `action_pending`, `amount_received`, `provider_has_refund` or `payment_not_refundable`.
+     * `not_applicable`, `action_pending`, `amount_received`, `amount_reported`, `provider_has_refund` or `payment_not_refundable`.
      */
     public function requestAction(RequestRefundActionRequest $request, string $refundId): JsonResponse
     {
@@ -86,7 +90,8 @@ final class AdminRefundsController
      *
      * Not your own request. A manual return needs its proof `CLEAN`. The provider is asked again first. Needs a fresh step-up, a
      * `reason` and an `Idempotency-Key`. 409 `reason_code`: `already_decided`, `proof_not_available`, `not_applicable`,
-     * `amount_received`, `provider_has_refund` or `payment_not_refundable`.
+     * `amount_received`, `amount_reported`, `provider_has_refund`, `payment_not_refundable` or `requester_not_eligible` (the maker was
+     * suspended, lost the permission or got a part in the money: reject the request and ask again).
      */
     public function approveAction(DecideRefundRequest $request, string $refundId, string $actionId): JsonResponse
     {

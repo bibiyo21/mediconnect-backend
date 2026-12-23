@@ -11,6 +11,7 @@ use App\Modules\Payments\Jobs\ProcessRefund;
 use App\Modules\Payments\Jobs\ScanRefundProof;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
+use App\Modules\Users\Enums\UserStatus;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
 use Illuminate\Contracts\Filesystem\Filesystem;
@@ -59,7 +60,7 @@ final class FinanceActions
     {
         return match (true) {
             ! $refund->setAside(), $refund->review_reason === Refund::RETURNED_TWICE => [],
-            $refund->amount === 0 && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::CLOSE],
+            $refund->amount === 0 && $refund->reported_amount === null && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::CLOSE],
             $refund->amount > 0 && $refund->status === 'FAILED' => [self::RESEND, self::MANUAL_RETURN],
             default => [],
         };
@@ -119,6 +120,7 @@ final class FinanceActions
                 throw new RefundNotDecidable('already_decided', 'This request was already decided.');
             }
             $this->assertPossible($refund, $action);
+            $this->assertMakerStillMay((string) $row->requested_by, $refund, $payment);
             match ($action) {
                 self::CLOSE => $this->close($refund, $payment, $staff),
                 self::RESEND => $this->resend($refund),
@@ -203,10 +205,22 @@ final class FinanceActions
         return $refund;
     }
 
+    /** Review 6P-6 m-5: a request counts only while its maker is still active, holds `refunds.approve` and has no part in the money. */
+    private function assertMakerStillMay(string $userId, Refund $refund, Payment $payment): void
+    {
+        $maker = User::query()->find($userId);
+        if ($maker === null || $maker->status !== UserStatus::Active || ! $maker->can('refunds.approve') || $this->decisions->conflicted($refund, $payment, $maker)) {
+            throw new RefundNotDecidable('requester_not_eligible', 'The person who made this request can no longer ask for it. Reject it and make a new request.');
+        }
+    }
+
     private function assertPossible(Refund $refund, string $action): void
     {
         if ($action === self::CLOSE && $refund->amount > 0) {
             throw new RefundNotDecidable('amount_received', 'Money was received, so this entry cannot be closed. It must be returned.');
+        }
+        if ($action === self::CLOSE && $refund->reported_amount !== null) {
+            throw new RefundNotDecidable('amount_reported', 'The provider named an amount for this payment, so this entry cannot be closed.');
         }
         if (! in_array($action, self::possible($refund), true)) {
             throw new RefundNotDecidable('not_applicable', 'This cannot be done for the refund in its present state.');

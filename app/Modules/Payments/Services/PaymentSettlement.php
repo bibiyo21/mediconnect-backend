@@ -106,7 +106,14 @@ final class PaymentSettlement
         $answer = $this->gateway->verifyPayment($payment->provider_payment_id);
         // Reconciliation asks again no sooner than an hour from now, and other payments get their turn.
         Payment::query()->whereKey($paymentId)->update(['last_verified_at' => now()]);
-        if ($answer === null || $answer->status !== PaymentStatus::Paid || ! $answer->hasUsableMoney()) {
+        if ($answer === null || $answer->status !== PaymentStatus::Paid) {
+            return false;
+        }
+        if (! $answer->hasUsableMoney()) {
+            if ($answer->amount > 0) {
+                $zero()->update($this->reported($answer));
+            }
+
             return false;
         }
 
@@ -260,11 +267,20 @@ final class PaymentSettlement
             $this->ledger->suspense($payment, $answer->amount, $answer->currency);
             $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', Payment::AMOUNT_MISMATCH, $answer->amount, $answer->currency);
         } else {
-            $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', Payment::AMOUNT_MISMATCH, 0);
+            $refund = $this->openRefund($payment, 'SERVICE_ISSUE', 'REQUESTED', Payment::AMOUNT_MISMATCH, 0);
+            if ($answer->amount > 0) {
+                $refund->forceFill($this->reported($answer))->save();
+            }
         }
         $this->notices->underReview($payment);
         $this->closeOthers($payment, $via);
         Log::critical('Gateway amount differs from the payment', ['metric' => 'PAYMENT_FAILURES', 'payment_id' => $payment->id]);
+    }
+
+    /** @return array{reported_amount: int, reported_currency: string} money the provider names but that cannot be booked, for Finance to see */
+    private function reported(GatewayPayment $answer): array
+    {
+        return ['reported_amount' => $answer->amount, 'reported_currency' => mb_substr($answer->currency, 0, 10)];
     }
 
     /** D-10, D-10a and D-10c: no approval needed. The captured amount, system actor, sent after commit (and again by reconciliation). */

@@ -191,7 +191,8 @@ final class EnsureIdempotency
                 $data[$k] = $this->canonical($v);
             } elseif ($v instanceof UploadedFile) {
                 // A file encodes as {}: without its content, another file under the same key would look like the same request.
-                $data[$k] = hash_file('sha256', (string) $v->getRealPath());
+                // A file PHP refused (too large, cut off) has nothing to read: validation answers for it.
+                $data[$k] = $v->isValid() ? hash_file('sha256', (string) $v->getRealPath()) : 'upload-error:'.$v->getError();
             }
         }
 

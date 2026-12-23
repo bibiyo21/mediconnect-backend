@@ -15,6 +15,8 @@ final class ListRefundsRequest extends FormRequest
     public function rules(): array
     {
         return [
+            /** `1`: only refunds a person must look at, of any status (or of `status` when given), longest waiting first. */
+            'needs_review' => ['sometimes', 'boolean'],
             'status' => ['sometimes', 'string', 'in:REQUESTED,APPROVED,PROCESSING,SUCCEEDED,FAILED,REJECTED,CLOSED'],
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],

@@ -59,6 +59,10 @@ final class RefundResource extends JsonResource
             'decision_note' => $refund->decision_note,
             /** @var string|null Set when the platform stopped by itself and a person must reconcile it. */
             'needs_review_at' => $refund->needs_review_at?->utc()->toIso8601ZuluString(),
+            /** @var 'RETURNED_TWICE'|'UNCONFIRMED'|'REFUSED'|'PROVIDER_NOT_CONFIGURED'|'DOCTOR_ALREADY_PAID'|'DOCTOR_PAYABLE_NEGATIVE'|'REJECTION_RECORDED'|null Why `needs_review_at` is set. */
+            'review_reason' => $refund->review_reason,
+            /** @var array{amount: int, currency: string}|null What the provider reported for an entry whose amount cannot be booked (`amount` 0). Such an entry cannot be closed. */
+            'provider_reported' => $refund->reported_amount === null ? null : ['amount' => $refund->reported_amount, 'currency' => (string) $refund->reported_currency],
             /** Codes and times of the cancelled booking; null when the booking is not cancelled. */
             'cancellation' => $facts === null ? null : [
                 /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
