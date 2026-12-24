@@ -2,6 +2,7 @@
 
 use App\Modules\Scheduling\Services\SchedulingPolicies;
 use Database\Seeders\SchedulingPolicySeeder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -14,6 +15,7 @@ const NO_BOOKING_RULES = [
     'approval_mode' => null, 'pay_at_clinic' => null, 'desk_methods' => null, 'cancellation_rule' => null,
     'reservation_fee_type' => null, 'reservation_fee_amount' => null, 'reservation_fee_basis_points' => null, 'reservation_fee_deductible' => null,
     'followup_rule' => null, 'followup_basis_points' => null, 'followup_applies_to' => null, 'followup_scope' => null, 'followup_window_days' => null,
+    'free_cancellation_hours' => null,
 ];
 
 beforeEach(function () {
@@ -55,7 +57,7 @@ it('reads every setting from each level', function (string $scope) {
     expect(booking_rules())->toBe([
         'approval_mode' => 'MANUAL', 'pay_at_clinic' => false, 'desk_methods' => ['CASH', 'BANK_TRANSFER'], 'cancellation_rule' => 'NON_REFUNDABLE',
         'reservation_fee_type' => 'PERCENT', 'reservation_fee_amount' => null, 'reservation_fee_basis_points' => 2000, 'reservation_fee_deductible' => true,
-        'followup_rule' => 'REDUCED', 'followup_basis_points' => 5000, 'followup_applies_to' => 'ANY_SERVICE', 'followup_scope' => 'CLINIC', 'followup_window_days' => 30,
+        'followup_rule' => 'REDUCED', 'followup_basis_points' => 5000, 'followup_applies_to' => 'ANY_SERVICE', 'followup_scope' => 'CLINIC', 'followup_window_days' => 30, 'free_cancellation_hours' => null,
     ]);
 })->with(['PLATFORM', 'CLINIC_LOCATION', 'DOCTOR', 'SERVICE_MODE']);
 
@@ -92,7 +94,7 @@ it('takes the follow-up rule whole, so an empty period means any earlier visit a
     booking_row('CLINIC_LOCATION', $this->location, ['followup_rule' => 'REDUCED', 'followup_basis_points' => 5000, 'followup_applies_to' => 'ANY_SERVICE', 'followup_scope' => 'CLINIC', 'followup_window_days' => 30]);
     booking_row('SERVICE_MODE', $this->mode, ['followup_rule' => 'WAIVED', 'followup_applies_to' => 'FOLLOW_UP_SERVICES', 'followup_scope' => 'DOCTOR']);
 
-    expect(array_slice(booking_rules(), 8))->toBe([
+    expect(array_slice(booking_rules(), 8, 5))->toBe([
         'followup_rule' => 'WAIVED', 'followup_basis_points' => null, 'followup_applies_to' => 'FOLLOW_UP_SERVICES', 'followup_scope' => 'DOCTOR', 'followup_window_days' => null,
     ]);
 });
@@ -124,3 +126,24 @@ it('leaves the scheduling rules that bookings use today as they were', function 
 
     expect(app(SchedulingPolicies::class)->resolve($this->doctor, $this->location, $this->mode))->toBe($before);
 });
+
+it('takes the hours of a deadline from the row that sets it, never from another level (review book2 A-2)', function () {
+    booking_row('CLINIC_LOCATION', $this->location, ['cancellation_rule' => 'DEADLINE', 'free_cancellation_hours' => 48]);
+    booking_row('DOCTOR', $this->doctor, ['free_cancellation_hours' => 2]);
+
+    expect(booking_rules())->toMatchArray(['cancellation_rule' => 'DEADLINE', 'free_cancellation_hours' => 48])
+        // What bookings use today still resolves field by field.
+        ->and(app(SchedulingPolicies::class)->resolve($this->doctor, $this->location, $this->mode)['free_cancellation_hours'])->toBe(2);
+
+    // Another rule has no hours, whatever a row holds.
+    booking_row('SERVICE_MODE', $this->mode, ['cancellation_rule' => 'FREE', 'free_cancellation_hours' => 6]);
+    expect(booking_rules())->toMatchArray(['cancellation_rule' => 'FREE', 'free_cancellation_hours' => null]);
+});
+
+it('refuses a desk method list that would be read wrongly (review book2 A-1)', function (string $list) {
+    expect(fn () => booking_row('CLINIC_LOCATION', $this->location, ['desk_methods' => $list]))->toThrow(QueryException::class, '23514');
+})->with([
+    'two dimensions' => '{{CASH,CARD},{CARD,CASH}}',
+    'not starting at 1' => '[2:3]={CASH,CARD}',
+    'empty' => '{}',
+]);

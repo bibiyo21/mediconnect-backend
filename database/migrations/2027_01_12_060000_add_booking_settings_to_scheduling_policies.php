@@ -42,7 +42,7 @@ return new class extends Migration
             (approval_mode IS NULL OR approval_mode IN ('AUTO', 'MANUAL'))
             AND (cancellation_rule IS NULL OR cancellation_rule IN ('FREE', 'DEADLINE', 'NON_REFUNDABLE'))
             AND (cancellation_rule IS DISTINCT FROM 'DEADLINE' OR free_cancellation_hours IS NOT NULL)
-            AND (desk_methods IS NULL OR (cardinality(desk_methods) > 0 AND desk_methods <@ ARRAY['CASH', 'CARD', 'BANK_TRANSFER', 'OTHER']::varchar[])))");
+            AND (desk_methods IS NULL OR (cardinality(desk_methods) > 0 AND array_ndims(desk_methods) = 1 AND array_lower(desk_methods, 1) = 1 AND desk_methods <@ ARRAY['CASH', 'CARD', 'BANK_TRANSFER', 'OTHER']::varchar[])))");
         // Type, amount and deductibility belong to one row: the columns that fit the type, and no others.
         DB::statement("ALTER TABLE scheduling_policies ADD CONSTRAINT scheduling_policies_reservation_fee_check CHECK (CASE reservation_fee_type
             WHEN 'FIXED' THEN reservation_fee_amount IS NOT NULL AND reservation_fee_amount > 0 AND reservation_fee_basis_points IS NULL AND reservation_fee_deductible IS NOT NULL

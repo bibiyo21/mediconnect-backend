@@ -46,11 +46,13 @@ final class SchedulingPolicies
     /**
      * The booking, reservation fee and follow-up settings (booking-fees-design.md section 7). A single setting comes from the most specific
      * level that sets it; each the reservation fee and the follow-up rule each come whole from the most specific level that sets them, never mixed.
+     * The free cancellation hours here are the ones of the row that sets a DEADLINE rule, else null; resolve() reads them field by field.
      * Null means no level says anything: today's behaviour. Nothing reads these yet.
      *
      * @return array{approval_mode: string|null, pay_at_clinic: bool|null, desk_methods: list<string>|null, cancellation_rule: string|null,
      *     reservation_fee_type: string|null, reservation_fee_amount: int|null, reservation_fee_basis_points: int|null, reservation_fee_deductible: bool|null,
-     *     followup_rule: string|null, followup_basis_points: int|null, followup_applies_to: string|null, followup_scope: string|null, followup_window_days: int|null}
+     *     followup_rule: string|null, followup_basis_points: int|null, followup_applies_to: string|null, followup_scope: string|null, followup_window_days: int|null,
+     *     free_cancellation_hours: int|null}
      */
     public function bookingRules(string $doctorProfileId, ?string $clinicLocationId = null, ?string $serviceModeId = null, ?DateTimeInterface $at = null): array
     {
@@ -68,6 +70,7 @@ final class SchedulingPolicies
         $deskMethods = $first('desk_methods')?->desk_methods;
         $fee = $first('reservation_fee_type');
         $followup = $first('followup_rule');
+        $cancellation = $first('cancellation_rule');
         $int = fn (mixed $value): ?int => $value === null ? null : (int) $value;
 
         return [
@@ -75,7 +78,7 @@ final class SchedulingPolicies
             'pay_at_clinic' => $payAtClinic === null ? null : (bool) $payAtClinic,
             // A PostgreSQL array of plain codes, such as {CASH,CARD}.
             'desk_methods' => $deskMethods === null ? null : explode(',', trim($deskMethods, '{}')),
-            'cancellation_rule' => $first('cancellation_rule')?->cancellation_rule,
+            'cancellation_rule' => $cancellation?->cancellation_rule,
             'reservation_fee_type' => $fee?->reservation_fee_type,
             'reservation_fee_amount' => $int($fee?->reservation_fee_amount),
             'reservation_fee_basis_points' => $int($fee?->reservation_fee_basis_points),
@@ -85,6 +88,8 @@ final class SchedulingPolicies
             'followup_applies_to' => $followup?->followup_applies_to,
             'followup_scope' => $followup?->followup_scope,
             'followup_window_days' => $int($followup?->followup_window_days),
+            // A deadline and its hours are one row's: another level's hours never move a clinic's deadline.
+            'free_cancellation_hours' => $cancellation?->cancellation_rule === 'DEADLINE' ? $int($cancellation->free_cancellation_hours) : null,
         ];
     }
 
