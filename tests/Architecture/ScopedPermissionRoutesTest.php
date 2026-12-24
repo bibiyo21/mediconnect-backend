@@ -25,6 +25,7 @@ use App\Modules\Presence\Services\PresenceAccess;
 use App\Modules\Rbac\Providers\RbacServiceProvider;
 use App\Modules\Reporting\Services\ReportScope;
 use App\Modules\Scheduling\Http\Controllers\HoldsController;
+use App\Modules\Scheduling\Services\BookingPolicyAccess;
 use App\Modules\Scheduling\Services\ScheduleAccess;
 use App\Modules\WalkIns\Http\Controllers\WalkInsController;
 use App\Modules\WalkIns\Services\JoinPreview;
@@ -157,6 +158,9 @@ function narrowed_in_code(): array
         'DELETE api/v1/clinics/{clinicId}/members/{memberId}' => ClinicGuard::class,
         'GET api/v1/clinics/{clinicId}/member-invitations' => ClinicGuard::class,
         'DELETE api/v1/clinics/{clinicId}/member-invitations/{invitationId}' => ClinicGuard::class,
+        'GET api/v1/clinics/{clinicId}/booking-policies' => BookingPolicyAccess::class,
+        'GET api/v1/clinics/{clinicId}/booking-policies/history' => BookingPolicyAccess::class,
+        'PUT api/v1/clinics/{clinicId}/booking-policies' => BookingPolicyAccess::class,
         'GET api/v1/clinics/{clinicId}/service-modes' => ClinicAccess::class,
         'PUT api/v1/clinics/{clinicId}/services/{serviceId}/mode' => ClinicAccess::class,
         'GET api/v1/schedules' => ScheduleAccess::class,

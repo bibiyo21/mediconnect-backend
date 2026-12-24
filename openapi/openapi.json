@@ -14669,6 +14669,446 @@
                 ]
             }
         },
+        "/clinics/{clinicId}/booking-policies": {
+            "get": {
+                "operationId": "clinicBookingPolicies.index",
+                "description": "Every location the caller manages (version 0 when never set), then every service mode that has settings of its own.",
+                "summary": "The booking settings in force",
+                "tags": [
+                    "ClinicBookingPolicies"
+                ],
+                "parameters": [
+                    {
+                        "name": "clinicId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/BookingPolicyResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: a member of the clinic without clinics.manage_booking_policy, or (writing) a location outside the membership.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no active membership of this clinic, or the location or service mode is not an active one of this clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            },
+            "put": {
+                "operationId": "clinicBookingPolicies.update",
+                "description": "Adds a new version; earlier ones are kept and existing bookings are not changed. Needs an `Idempotency-Key`. 409\n`CONCURRENT_MODIFICATION` when `expected_version` is not the current version.",
+                "summary": "Save the booking settings of a location or service mode",
+                "tags": [
+                    "ClinicBookingPolicies"
+                ],
+                "parameters": [
+                    {
+                        "name": "clinicId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/UpdateBookingPolicyRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/BookingPolicyResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no active membership of this clinic, or the location or service mode is not an active one of this clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/clinics/{clinicId}/booking-policies/history": {
+            "get": {
+                "operationId": "clinicBookingPolicies.history",
+                "description": "Every version, newest first: who changed which setting, and when. This is the clinic's view of its own changes.",
+                "summary": "The history of the booking settings",
+                "tags": [
+                    "ClinicBookingPolicies"
+                ],
+                "parameters": [
+                    {
+                        "name": "clinicId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/BookingPolicyVersionResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "per_page": {
+                                                            "type": "integer"
+                                                        },
+                                                        "total": {
+                                                            "type": "integer"
+                                                        },
+                                                        "last_page": {
+                                                            "type": "integer"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "page",
+                                                        "per_page",
+                                                        "total",
+                                                        "last_page"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: a member of the clinic without clinics.manage_booking_policy, or (writing) a location outside the membership.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no active membership of this clinic, or the location or service mode is not an active one of this clinic.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/clinics/{clinicId}/doctor-assignments": {
             "get": {
                 "operationId": "clinicDoctorAssignments.index",
@@ -36963,6 +37403,216 @@
                 ],
                 "title": "BookAppointmentRequest"
             },
+            "BookingPolicyResource": {
+                "type": "object",
+                "properties": {
+                    "scope_type": {
+                        "type": "string",
+                        "description": "CLINIC_LOCATION or SERVICE_MODE."
+                    },
+                    "scope_id": {
+                        "type": "string"
+                    },
+                    "clinic_location_id": {
+                        "type": "string"
+                    },
+                    "version": {
+                        "type": "integer",
+                        "description": "Send it back as `expected_version`. 0 = never set."
+                    },
+                    "effective_from": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Null when never set."
+                    },
+                    "settings": {
+                        "$ref": "#/components/schemas/BookingSettingsResource"
+                    }
+                },
+                "required": [
+                    "scope_type",
+                    "scope_id",
+                    "clinic_location_id",
+                    "version",
+                    "effective_from",
+                    "settings"
+                ],
+                "title": "BookingPolicyResource"
+            },
+            "BookingPolicyVersionResource": {
+                "type": "object",
+                "properties": {
+                    "scope_type": {
+                        "type": "string"
+                    },
+                    "scope_id": {
+                        "type": "string"
+                    },
+                    "clinic_location_id": {
+                        "type": "string"
+                    },
+                    "version": {
+                        "type": "integer"
+                    },
+                    "effective_from": {
+                        "type": "string"
+                    },
+                    "effective_until": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "changed_by": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The user who saved it; null for a row the platform set up."
+                    },
+                    "changed": {
+                        "type": "array",
+                        "description": "The settings that differ from the version before.",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "settings": {
+                        "$ref": "#/components/schemas/BookingSettingsResource"
+                    }
+                },
+                "required": [
+                    "scope_type",
+                    "scope_id",
+                    "clinic_location_id",
+                    "version",
+                    "effective_from",
+                    "effective_until",
+                    "changed_by",
+                    "changed",
+                    "settings"
+                ],
+                "title": "BookingPolicyVersionResource"
+            },
+            "BookingSettingsResource": {
+                "type": "object",
+                "properties": {
+                    "approval_mode": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "AUTO or MANUAL."
+                    },
+                    "pay_at_clinic": {
+                        "type": [
+                            "boolean",
+                            "null"
+                        ]
+                    },
+                    "desk_methods": {
+                        "type": [
+                            "array",
+                            "null"
+                        ],
+                        "description": "CASH, CARD, BANK_TRANSFER, OTHER.",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "cancellation_rule": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "FREE, DEADLINE or NON_REFUNDABLE."
+                    },
+                    "reservation_fee_type": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "NONE, FIXED or PERCENT."
+                    },
+                    "reservation_fee_amount": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "reservation_fee_basis_points": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "reservation_fee_deductible": {
+                        "type": [
+                            "boolean",
+                            "null"
+                        ]
+                    },
+                    "followup_rule": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "STANDARD, REDUCED or WAIVED."
+                    },
+                    "followup_basis_points": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "followup_applies_to": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "FOLLOW_UP_SERVICES or ANY_SERVICE."
+                    },
+                    "followup_scope": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "DOCTOR or CLINIC."
+                    },
+                    "followup_window_days": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "free_cancellation_hours": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "Read only; shown with a DEADLINE rule."
+                    }
+                },
+                "required": [
+                    "approval_mode",
+                    "pay_at_clinic",
+                    "desk_methods",
+                    "cancellation_rule",
+                    "reservation_fee_type",
+                    "reservation_fee_amount",
+                    "reservation_fee_basis_points",
+                    "reservation_fee_deductible",
+                    "followup_rule",
+                    "followup_basis_points",
+                    "followup_applies_to",
+                    "followup_scope",
+                    "followup_window_days",
+                    "free_cancellation_hours"
+                ],
+                "title": "BookingSettingsResource"
+            },
             "BroadcastAuthRequest": {
                 "type": "object",
                 "description": "The Pusher-protocol subscription handshake. Only `presence-` channels are authorized: every\nchannel we publish on is a presence channel so Reverb can tie the connection to a user and\nterminate it (increment 5.4b, M-3). The `private-` spelling (and private-encrypted-) is refused\nwith 422, because signing it would let a subscriber join without a user id. Whether this user\nmay join the named channel is decided by the channel callback in routes/channels.php.\n\nPatterns end in `\\z`, not `$`: `$` also matches before a trailing newline, which the Pusher\nlibrary then rejects with a 500.",
@@ -46279,6 +46929,171 @@
                     "walkin_queue_id"
                 ],
                 "title": "TransferEntryRequest"
+            },
+            "UpdateBookingPolicyRequest": {
+                "type": "object",
+                "description": "PUT /clinics/{clinicId}/booking-policies. The settings sent replace the scope's settings; one left out is not set and inherits. The API\nrefuses what the database allows: a non-deductible fee (D-47) and a DOCTOR or PLATFORM row. Unknown keys are refused.",
+                "properties": {
+                    "scope_type": {
+                        "type": "string",
+                        "description": "A location, or one service mode (doctor, service and location) of this clinic.",
+                        "enum": [
+                            "CLINIC_LOCATION",
+                            "SERVICE_MODE"
+                        ]
+                    },
+                    "scope_id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "expected_version": {
+                        "type": "integer",
+                        "description": "The version read last; 0 when the scope has none. A different current version is 409.",
+                        "minimum": 0
+                    },
+                    "approval_mode": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "AUTO",
+                            "MANUAL",
+                            null
+                        ]
+                    },
+                    "pay_at_clinic": {
+                        "type": [
+                            "boolean",
+                            "null"
+                        ]
+                    },
+                    "desk_methods": {
+                        "type": [
+                            "array",
+                            "null"
+                        ],
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "CASH",
+                                "CARD",
+                                "BANK_TRANSFER",
+                                "OTHER"
+                            ]
+                        },
+                        "minItems": 1,
+                        "uniqueItems": true
+                    },
+                    "cancellation_rule": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "DEADLINE is accepted only where the hours are already set; they cannot be set here yet.",
+                        "enum": [
+                            "FREE",
+                            "DEADLINE",
+                            "NON_REFUNDABLE",
+                            null
+                        ]
+                    },
+                    "reservation_fee_type": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "NONE",
+                            "FIXED",
+                            "PERCENT",
+                            null
+                        ]
+                    },
+                    "reservation_fee_amount": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "Centavos.",
+                        "minimum": 1,
+                        "maximum": 100000000
+                    },
+                    "reservation_fee_basis_points": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "2000 = 20% of the consultation fee.",
+                        "minimum": 1,
+                        "maximum": 10000
+                    },
+                    "reservation_fee_deductible": {
+                        "type": [
+                            "boolean",
+                            "null"
+                        ],
+                        "description": "Must be true: a fee on top of the consultation fee is not available yet."
+                    },
+                    "followup_rule": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "STANDARD",
+                            "REDUCED",
+                            "WAIVED",
+                            null
+                        ]
+                    },
+                    "followup_basis_points": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "The share of the reservation fee a follow-up pays.",
+                        "minimum": 1,
+                        "maximum": 10000
+                    },
+                    "followup_applies_to": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "FOLLOW_UP_SERVICES",
+                            "ANY_SERVICE",
+                            null
+                        ]
+                    },
+                    "followup_scope": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "DOCTOR",
+                            "CLINIC",
+                            null
+                        ]
+                    },
+                    "followup_window_days": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "Days; empty means any earlier visit.",
+                        "minimum": 1,
+                        "maximum": 3650
+                    }
+                },
+                "required": [
+                    "scope_type",
+                    "scope_id",
+                    "expected_version"
+                ],
+                "title": "UpdateBookingPolicyRequest"
             },
             "UpdateClinicRequest": {
                 "type": "object",

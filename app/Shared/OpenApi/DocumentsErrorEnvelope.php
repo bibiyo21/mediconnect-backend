@@ -201,6 +201,7 @@ final class DocumentsErrorEnvelope
                 $this->documentHmoExtras($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 $this->documentIdempotency($operation, strtoupper((string) $method), ltrim($path->path, '/'), $ref);
                 $this->documentHmoPermission($operation, strtoupper((string) $method), ltrim($path->path, '/'), $ref);
+                $this->documentBookingPolicies($operation, strtoupper((string) $method).' '.ltrim($path->path, '/'), $ref);
                 foreach (self::HMO_REFUSALS[strtoupper((string) $method).' '.ltrim($path->path, '/')] ?? [] as $i => $text) {
                     $operation->addResponse(Response::make([404, 409][$i])->setContent('application/json', $ref)->setDescription($text));
                 }
@@ -239,6 +240,21 @@ final class DocumentsErrorEnvelope
         }
 
         $this->documentAccountCheck($openApi, $ref);
+    }
+
+    /** A clinic's booking settings: standing is checked in the module (BookingPolicyAccess), so the 403 and 404 are declared here. */
+    private function documentBookingPolicies(Operation $operation, string $key, Reference $ref): void
+    {
+        if (! str_contains($key, 'clinics/{clinicId}/booking-policies')) {
+            return;
+        }
+        $documented = collect($operation->responses ?? [])->map(fn ($r) => $r instanceof Response ? (int) $r->code : null)->all();
+        foreach ([403 => 'FORBIDDEN: a member of the clinic without clinics.manage_booking_policy, or (writing) a location outside the membership.',
+            404 => 'NOT_FOUND: no active membership of this clinic, or the location or service mode is not an active one of this clinic.'] as $code => $text) {
+            if (! in_array($code, $documented, true)) {
+                $operation->addResponse(Response::make($code)->setContent('application/json', $ref)->setDescription($text));
+            }
+        }
     }
 
     /** Every signed-in operation can answer 409 ACCOUNT_CHANGED (the X-Account-Id check); it joins the operation's own 409 text. */

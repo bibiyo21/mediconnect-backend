@@ -44,6 +44,8 @@ final class SchedulingServiceProvider extends ServiceProvider
     {
         // Holds lock scarce times: 10 a minute per user (Phase 4 plan Q11).
         RateLimiter::for('holds', fn (Request $request) => Limit::perMinute(10)->by('holds:'.($request->user()?->getAuthIdentifier() ?? Fingerprint::ip($request->ip()))));
+        RateLimiter::for('booking-policy-read', fn (Request $request) => Limit::perMinute(120)->by('booking-policy-read:'.$request->user()?->getAuthIdentifier()));
+        RateLimiter::for('booking-policy-write', fn (Request $request) => Limit::perMinute(30)->by('booking-policy-write:'.$request->user()?->getAuthIdentifier()));
 
         Event::listen(DoctorServiceReplaced::class, [FollowServiceChanges::class, 'replaced']);
         Event::listen(DoctorServicesEnded::class, [FollowServiceChanges::class, 'ended']);

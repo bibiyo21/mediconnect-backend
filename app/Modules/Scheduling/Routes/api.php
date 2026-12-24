@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Scheduling\Http\Controllers\AvailabilityController;
+use App\Modules\Scheduling\Http\Controllers\ClinicBookingPoliciesController;
 use App\Modules\Scheduling\Http\Controllers\ClinicServiceModesController;
 use App\Modules\Scheduling\Http\Controllers\HoldsController;
 use App\Modules\Scheduling\Http\Controllers\MyServiceModesController;
@@ -25,6 +26,11 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
     Route::put('doctors/me/services/{serviceId}/mode', [MyServiceModesController::class, 'update'])->whereUuid('serviceId');
     Route::get('clinics/{clinicId}/service-modes', [ClinicServiceModesController::class, 'index'])->whereUuid('clinicId');
     Route::put('clinics/{clinicId}/services/{serviceId}/mode', [ClinicServiceModesController::class, 'update'])->whereUuid(['clinicId', 'serviceId']);
+
+    // Booking settings of a clinic (booking fees increment 4): its manager only; every write is a new version.
+    Route::get('clinics/{clinicId}/booking-policies', [ClinicBookingPoliciesController::class, 'index'])->whereUuid('clinicId')->middleware('throttle:booking-policy-read');
+    Route::get('clinics/{clinicId}/booking-policies/history', [ClinicBookingPoliciesController::class, 'history'])->whereUuid('clinicId')->middleware('throttle:booking-policy-read');
+    Route::put('clinics/{clinicId}/booking-policies', [ClinicBookingPoliciesController::class, 'update'])->whereUuid('clinicId')->middleware(['idempotent', 'throttle:booking-policy-write']);
 
     // Weekly schedules (4.3): the doctor's own or a clinic's; version via If-Match.
     Route::get('schedules', [SchedulesController::class, 'index']);

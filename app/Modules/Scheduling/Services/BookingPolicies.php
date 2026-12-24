@@ -1,0 +1,218 @@
+<?php
+
+namespace App\Modules\Scheduling\Services;
+
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Clinics\Models\ClinicLocation;
+use App\Modules\Scheduling\Exceptions\BookingPolicyConflict;
+use App\Modules\Scheduling\Models\DoctorServiceMode;
+use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use stdClass;
+
+/**
+ * The booking settings a clinic writes on its own `scheduling_policies` rows, CLINIC_LOCATION and SERVICE_MODE only (booking-fees-design.md
+ * sections 6 to 8). A row is never edited: a change ends it and adds a new one, and the version is the number of rows of that scope. The
+ * new row keeps every other value of the old one, so what `SchedulingPolicies::resolve()` gives bookings does not change. Bookings keep the
+ * values copied onto them.
+ *
+ * @phpstan-import-type Settings from SchedulingPolicies
+ *
+ * @phpstan-type Current array{scope_type: string, scope_id: string, clinic_location_id: string, version: int, effective_from: string|null, settings: Settings}
+ */
+final class BookingPolicies
+{
+    public function __construct(private readonly RecordsAudit $audit) {}
+
+    /**
+     * The settings in force: every location, set or not, then each service mode that has a row.
+     *
+     * @param  list<string>  $locationIds
+     * @return list<Current>
+     */
+    public function current(array $locationIds): array
+    {
+        $modes = $this->modes($locationIds);
+        /** @var list<stdClass> $rows */
+        $rows = $this->scoped($locationIds, array_keys($modes))
+            ->selectRaw('DISTINCT ON (scope_type, scope_id) *, count(*) OVER (PARTITION BY scope_type, scope_id) AS version')
+            ->orderBy('scope_type')->orderBy('scope_id')->orderByDesc('effective_from')->get()->all();
+        $latest = [];
+        foreach ($rows as $row) {
+            $latest[$row->scope_type][$row->scope_id] = $row;
+        }
+
+        $current = [];
+        foreach ($locationIds as $id) {
+            $current[] = $this->view('CLINIC_LOCATION', $id, $id, $latest['CLINIC_LOCATION'][$id] ?? null);
+        }
+        foreach ($latest['SERVICE_MODE'] ?? [] as $id => $row) {
+            $current[] = $this->view('SERVICE_MODE', (string) $id, $modes[$id], $row);
+        }
+
+        return $current;
+    }
+
+    /**
+     * Every version of these scopes, newest first, with the settings each one changed.
+     *
+     * @param  list<string>  $locationIds
+     * @return LengthAwarePaginator<covariant (int|string), covariant mixed>
+     */
+    public function history(array $locationIds, int $perPage): LengthAwarePaginator
+    {
+        $modes = $this->modes($locationIds);
+        $window = 'OVER (PARTITION BY p.scope_type, p.scope_id ORDER BY p.effective_from)';
+        $versions = $this->scoped($locationIds, array_keys($modes), 'scheduling_policies as p')
+            ->selectRaw("p.*, row_number() {$window} AS version, lag(to_jsonb(p)) {$window} AS previous");
+
+        return DB::query()->fromSub($versions, 'versions')->orderByDesc('effective_from')->orderBy('id')->paginate($perPage)
+            ->through(function (stdClass $row) use ($modes): array {
+                $settings = SchedulingPolicies::settings([$row]);
+                $before = SchedulingPolicies::settings($row->previous === null ? [] : [(object) json_decode((string) $row->previous, true)]);
+
+                return [
+                    'scope_type' => $row->scope_type, 'scope_id' => $row->scope_id,
+                    'clinic_location_id' => $row->scope_type === 'SERVICE_MODE' ? $modes[$row->scope_id] : $row->scope_id,
+                    'version' => (int) $row->version,
+                    'effective_from' => $this->iso($row->effective_from),
+                    'effective_until' => $row->effective_until === null ? null : $this->iso($row->effective_until),
+                    'changed_by' => $row->created_by,
+                    'changed' => $this->changed($before, $settings),
+                    'settings' => $settings,
+                ];
+            });
+    }
+
+    /**
+     * Saves the settings of one scope. The caller has checked that the scope belongs to this clinic and that the actor may change it.
+     *
+     * @param  'CLINIC_LOCATION'|'SERVICE_MODE'  $scopeType
+     * @param  array<string, mixed>  $sent  the settings by name; one not given is not set
+     * @return Current
+     *
+     * @throws BookingPolicyConflict the version is not the current one
+     */
+    public function write(string $scopeType, string $scopeId, int $expectedVersion, array $sent, string $clinicId, string $actorId): array
+    {
+        $location = $scopeType === 'CLINIC_LOCATION' ? $scopeId : (string) DoctorServiceMode::whereKey($scopeId)->value('clinic_location_id');
+        $new = array_replace(SchedulingPolicies::settings([]), $sent);
+
+        return DB::transaction(function () use ($scopeType, $scopeId, $location, $expectedVersion, $new, $clinicId, $actorId): array {
+            // The first version of a scope has no row to lock, so the scope itself is locked.
+            DB::select('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ["booking-policy:{$scopeId}"]);
+            $rows = DB::table('scheduling_policies')->where('scope_type', $scopeType)->where('scope_id', $scopeId);
+            $version = $rows->count();
+            if ($version !== $expectedVersion) {
+                throw BookingPolicyConflict::staleVersion($version);
+            }
+            $latest = $rows->orderByDesc('effective_from')->first();
+            $inForce = $this->inForce($latest);
+            $before = SchedulingPolicies::settings($inForce === null ? [] : [$inForce]);
+            // The hours are not written here: they stay the row's, and show only with a DEADLINE rule.
+            $hours = $inForce?->free_cancellation_hours;
+            $new['free_cancellation_hours'] = $new['cancellation_rule'] === 'DEADLINE' && $hours !== null ? (int) $hours : null;
+            if ($new === $before) {
+                return $this->view($scopeType, $scopeId, $location, $latest === null ? null : (object) [...(array) $latest, 'version' => $version]);
+            }
+            // The database requires the hours on the same row, and they cannot be set here: bookings read them today.
+            if ($new['cancellation_rule'] === 'DEADLINE' && $hours === null) {
+                throw ValidationException::withMessages(['cancellation_rule' => ['A cancellation deadline needs a number of hours, which cannot be set yet.']]);
+            }
+
+            // Timestamps are whole seconds: two versions of one second would collide.
+            $from = CarbonImmutable::now()->startOfSecond();
+            if ($latest !== null) {
+                $from = $from->max(CarbonImmutable::parse($latest->effective_from)->addSecond())->utc();
+            }
+            if ($inForce !== null) {
+                DB::table('scheduling_policies')->where('id', $inForce->id)->update(['effective_until' => $from]);
+            }
+            $row = [
+                ...($inForce === null ? [] : (array) $inForce),
+                ...array_diff_key($new, ['free_cancellation_hours' => null]),
+                'desk_methods' => $new['desk_methods'] === null ? null : '{'.implode(',', $new['desk_methods']).'}',
+                'id' => (string) Str::uuid7(), 'scope_type' => $scopeType, 'scope_id' => $scopeId,
+                'effective_from' => $from, 'effective_until' => null, 'created_by' => $actorId, 'created_at' => now(), 'updated_at' => now(),
+            ];
+            DB::table('scheduling_policies')->insert($row);
+
+            $changes = ['scope_type' => $scopeType, 'scope_id' => $scopeId, 'version' => $version + 1];
+            foreach ($this->changed($before, $new) as $setting) {
+                $changes[$setting] = [$before[$setting], $new[$setting]];
+            }
+            $this->audit->record('booking_policy.changed', 'scheduling_policy', $row['id'], $changes, clinicId: $clinicId);
+
+            return $this->view($scopeType, $scopeId, $location, (object) [...$row, 'version' => $version + 1]);
+        });
+    }
+
+    /** The clinic location a service mode that is in use belongs to; null when there is none (online, ended or unknown). */
+    public function locationOfMode(string $serviceModeId): ?string
+    {
+        return DoctorServiceMode::whereKey($serviceModeId)->where('status', 'ACTIVE')->value('clinic_location_id');
+    }
+
+    /** Whether the location is one of this clinic's. */
+    public function isClinicLocation(string $locationId, string $clinicId): bool
+    {
+        return ClinicLocation::whereKey($locationId)->where('clinic_id', $clinicId)->exists();
+    }
+
+    /**
+     * @param  list<string>  $locationIds
+     * @return array<string, string> service mode id => its location, ended modes included (their history stays)
+     */
+    private function modes(array $locationIds): array
+    {
+        return DoctorServiceMode::whereIn('clinic_location_id', $locationIds)->pluck('clinic_location_id', 'id')->all();
+    }
+
+    /**
+     * @param  list<string>  $locationIds
+     * @param  list<string>  $modeIds
+     */
+    private function scoped(array $locationIds, array $modeIds, string $table = 'scheduling_policies'): Builder
+    {
+        return DB::table($table)->where(fn (Builder $q) => $q
+            ->where(fn (Builder $q) => $q->where('scope_type', 'CLINIC_LOCATION')->whereIn('scope_id', $locationIds))
+            ->orWhere(fn (Builder $q) => $q->where('scope_type', 'SERVICE_MODE')->whereIn('scope_id', $modeIds)));
+    }
+
+    private function inForce(?stdClass $row): ?stdClass
+    {
+        return $row === null || ($row->effective_until !== null && CarbonImmutable::parse($row->effective_until)->isPast()) ? null : $row;
+    }
+
+    /** @return Current */
+    private function view(string $scopeType, string $scopeId, string $locationId, ?stdClass $row): array
+    {
+        $inForce = $this->inForce($row);
+
+        return [
+            'scope_type' => $scopeType, 'scope_id' => $scopeId, 'clinic_location_id' => $locationId,
+            'version' => (int) ($row->version ?? 0),
+            'effective_from' => $inForce === null ? null : $this->iso($inForce->effective_from),
+            'settings' => SchedulingPolicies::settings($inForce === null ? [] : [$inForce]),
+        ];
+    }
+
+    private function iso(mixed $timestamp): string
+    {
+        return CarbonImmutable::parse($timestamp)->utc()->toIso8601String();
+    }
+
+    /**
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     * @return list<string>
+     */
+    private function changed(array $before, array $after): array
+    {
+        return array_values(array_filter(array_keys($after), fn (string $name) => $before[$name] !== $after[$name]));
+    }
+}

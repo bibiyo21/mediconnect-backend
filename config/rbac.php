@@ -11,7 +11,8 @@
  | content (reached only through break-glass, D-32), the two grant-review
  | permissions, which D-32 assigns to MEDICAL_ADMIN and ADMIN only, and
  | `payouts.process` (owner decision 2026-12-09: only FINANCE_OFFICER moves
- | payout money; SUPER_ADMIN keeps `payouts.view`).
+ | payout money; SUPER_ADMIN keeps `payouts.view`)
+ | and `clinics.manage_booking_policy` (booking-fees-design.md section 8: a clinic's booking settings are its manager's).
  */
 
 return [
@@ -35,6 +36,7 @@ return [
         'clinics.update',
         'clinics.manage_staff',
         'clinics.manage_hours',
+        'clinics.manage_booking_policy',
         'schedules.view',
         'schedules.create',
         'schedules.update',
@@ -110,6 +112,7 @@ return [
         'medical_records.clinical_review',
         'medical_records.break_glass_review',
         'payouts.process',
+        'clinics.manage_booking_policy',
     ],
 
     /*
@@ -259,6 +262,7 @@ return [
             'clinics.update' => 'AC',
             'clinics.manage_staff' => 'AC',
             'clinics.manage_hours' => 'AC',
+            'clinics.manage_booking_policy' => 'AC',
             'schedules.view' => 'AC',
             'schedules.create' => 'AC',
             'schedules.update' => 'AC',

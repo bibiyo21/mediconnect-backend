@@ -1415,3 +1415,20 @@ it('gives a clinic staff caller exactly these appointment fields (whitelist)', f
     }
     expect(collect($history)->last()['reason'])->toBe('CLINIC_CLOSED');
 });
+
+it('keeps an existing booking and its terms when the clinic saves new booking settings', function () {
+    $id = book($this->headers, take_hold($this->headers, $this->slots[0]))->assertCreated()->json('data.id');
+    $row = fn (): array => (array) DB::table('appointments')->where('id', $id)->first();
+    $before = $row();
+    [, $manager] = clinic_member($this->clinicId, Role::ClinicManager);
+
+    $this->putJson("/api/v1/clinics/{$this->clinicId}/booking-policies", ['scope_type' => 'CLINIC_LOCATION', 'scope_id' => $this->locationId, 'expected_version' => 0,
+        'approval_mode' => 'MANUAL', 'pay_at_clinic' => true, 'cancellation_rule' => 'NON_REFUNDABLE', 'reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => true], keyed($manager))->assertOk();
+    $this->travel(5)->seconds();
+
+    // The next booking is as before too: nothing reads the settings yet.
+    $next = book($this->headers, take_hold($this->headers, $this->slots[1]))->assertCreated()->json('data');
+    expect($row())->toBe($before)
+        ->and($next['status'])->toBe('PENDING_PAYMENT')->and($next['fee'])->toBe(['amount' => 65000, 'currency' => 'PHP'])
+        ->and(DB::table('appointments')->where('id', $next['id'])->value('policy_snapshot'))->toBe($before['policy_snapshot']);
+});

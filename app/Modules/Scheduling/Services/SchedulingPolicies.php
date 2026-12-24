@@ -11,6 +11,11 @@ use stdClass;
  * Booking rules (architecture.md §8.1), resolved field by field: the most
  * specific policy in force that sets a value wins (service mode → doctor →
  * clinic location → platform). D-22 fields may stay null (not decided).
+ *
+ * @phpstan-type Settings array{approval_mode: string|null, pay_at_clinic: bool|null, desk_methods: list<string>|null, cancellation_rule: string|null,
+ *     reservation_fee_type: string|null, reservation_fee_amount: int|null, reservation_fee_basis_points: int|null, reservation_fee_deductible: bool|null,
+ *     followup_rule: string|null, followup_basis_points: int|null, followup_applies_to: string|null, followup_scope: string|null, followup_window_days: int|null,
+ *     free_cancellation_hours: int|null}
  */
 final class SchedulingPolicies
 {
@@ -47,16 +52,23 @@ final class SchedulingPolicies
      * The booking, reservation fee and follow-up settings (booking-fees-design.md section 7). A single setting comes from the most specific
      * level that sets it; each the reservation fee and the follow-up rule each come whole from the most specific level that sets them, never mixed.
      * The free cancellation hours here are the ones of the row that sets a DEADLINE rule, else null; resolve() reads them field by field.
-     * Null means no level says anything: today's behaviour. Nothing reads these yet.
+     * Null means no level says anything: today's behaviour. No booking or price reads these yet.
      *
-     * @return array{approval_mode: string|null, pay_at_clinic: bool|null, desk_methods: list<string>|null, cancellation_rule: string|null,
-     *     reservation_fee_type: string|null, reservation_fee_amount: int|null, reservation_fee_basis_points: int|null, reservation_fee_deductible: bool|null,
-     *     followup_rule: string|null, followup_basis_points: int|null, followup_applies_to: string|null, followup_scope: string|null, followup_window_days: int|null,
-     *     free_cancellation_hours: int|null}
+     * @return Settings
      */
     public function bookingRules(string $doctorProfileId, ?string $clinicLocationId = null, ?string $serviceModeId = null, ?DateTimeInterface $at = null): array
     {
-        $rows = $this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at);
+        return self::settings($this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at));
+    }
+
+    /**
+     * The booking settings of these rows, most specific first, by the rules of bookingRules(). One row gives that row's own settings.
+     *
+     * @param  list<stdClass>  $rows
+     * @return Settings
+     */
+    public static function settings(array $rows): array
+    {
         $first = function (string $field) use ($rows): ?stdClass {
             foreach ($rows as $row) {
                 if ($row->{$field} !== null) {
@@ -76,8 +88,8 @@ final class SchedulingPolicies
         return [
             'approval_mode' => $first('approval_mode')?->approval_mode,
             'pay_at_clinic' => $payAtClinic === null ? null : (bool) $payAtClinic,
-            // A PostgreSQL array of plain codes, such as {CASH,CARD}.
-            'desk_methods' => $deskMethods === null ? null : explode(',', trim($deskMethods, '{}')),
+            // A PostgreSQL array of plain codes, such as {CASH,CARD}; already a list when the row was read as JSON.
+            'desk_methods' => is_string($deskMethods) ? explode(',', trim($deskMethods, '{}')) : $deskMethods,
             'cancellation_rule' => $cancellation?->cancellation_rule,
             'reservation_fee_type' => $fee?->reservation_fee_type,
             'reservation_fee_amount' => $int($fee?->reservation_fee_amount),
