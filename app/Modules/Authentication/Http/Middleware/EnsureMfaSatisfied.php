@@ -18,7 +18,9 @@ use Symfony\Component\HttpFoundation\Response;
  * browser session is never renewed, so its roles are checked on each request:
  * with a role that needs MFA it must have given the second factor itself and
  * the account must still be enrolled. One that signed in before the role was
- * granted sets MFA up, or, if that was done elsewhere, signs in again.
+ * granted sets MFA up, or, if that was done elsewhere, signs in again. The last
+ * gets 401 UNAUTHENTICATED, so no client offers to set up what is already on
+ * (review-book4 A-2).
  */
 final class EnsureMfaSatisfied
 {
@@ -35,7 +37,9 @@ final class EnsureMfaSatisfied
             : $this->sessionSatisfies($request, $user);
 
         if (! $satisfied) {
-            throw AuthFailure::mfaRequired();
+            throw ! $token instanceof PersonalAccessToken && $this->mfa->isEnrolled($user)
+                ? AuthFailure::invalidRefreshToken() // "Your session has ended", as for any ended sign-in
+                : AuthFailure::mfaRequired();
         }
 
         return $next($request);

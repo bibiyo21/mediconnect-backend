@@ -26,6 +26,12 @@ function web(string $method, string $uri, array $data = []): TestResponse
     return test()->json($method, '/api/v1/'.$uri, $data, ['Origin' => WEB_ORIGIN]);
 }
 
+/** What an enrolled account gets in a browser session that did not give the code: the console then goes to sign-in (review-book4 A-2). */
+function assert_sign_in_again(TestResponse $response): void
+{
+    $response->assertStatus(401)->assertJsonPath('code', 'UNAUTHENTICATED')->assertJsonPath('message', 'Your session has ended. Please sign in again.');
+}
+
 /** Password then code, in the browser. */
 function web_sign_in_with_code(User $user, string $secret): void
 {
@@ -80,7 +86,12 @@ it('refuses a browser session that never used the code, although two-step sign-i
     web('GET', 'auth/me')->assertOk(); // no role needs it yet
 
     grant_role($person, Role::ClinicManager);
-    web('GET', 'auth/me')->assertStatus(401)->assertJsonPath('code', 'MFA_REQUIRED');
+    assert_sign_in_again(web('GET', 'auth/me'));
+    assert_sign_in_again(web('POST', 'broadcasting/auth', ['socket_id' => '123.456', 'channel_name' => "private-user.{$person->id}"]));
+    // The two setup routes stay open to a limited session and hand nothing out to an enrolled account.
+    web('POST', 'auth/mfa/totp/setup', ['current_password' => TEST_PASSWORD])->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION');
+    web('POST', 'auth/mfa/totp/confirm', ['code' => current_totp($secret)])->assertStatus(422);
+    assert_sign_in_again(web('GET', 'auth/me'));
 
     // Not locked out: sign out, then sign in with the code.
     web('POST', 'auth/logout')->assertOk();
@@ -107,7 +118,18 @@ it('does not pass one account\'s code on to the next sign-in in the same browser
 
     grant_role($second, Role::ClinicManager);
 
+    assert_sign_in_again(web('GET', 'auth/me'));
+});
+
+it('asks a browser session that was limited to setup to sign in again once that was done elsewhere', function () {
+    $person = account(Role::ClinicManager);
+    cookie_session($person);
     web('GET', 'auth/me')->assertStatus(401)->assertJsonPath('code', 'MFA_REQUIRED');
+
+    enroll_elsewhere($person);
+
+    assert_sign_in_again(web('GET', 'auth/me'));
+    web('POST', 'auth/logout')->assertOk();
 });
 
 it('costs a patient no extra query once the roles are read, and a manager one', function () {
