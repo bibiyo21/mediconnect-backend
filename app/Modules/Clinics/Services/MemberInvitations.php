@@ -14,6 +14,7 @@ use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Models\User;
 use App\Shared\Services\Fingerprint;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -36,7 +37,8 @@ final class MemberInvitations
     public function invite(string $clinicId, ?string $locationId, Role $role, string $type, string $address, User $actor): ClinicMemberInvitation
     {
         $field = $type === 'EMAIL' ? 'email' : 'mobile';
-        // A member at this exact scope is already on the list this caller sees, so saying so tells them nothing new.
+        // A member at this exact scope is already on the list this caller sees. By mobile this does confirm a full number the list shows only
+        // masked (a stated limit of HAG-125).
         $isMember = $this->membersAt($clinicId, $locationId)
             ->whereHas('user', fn (Builder $q) => $q->where($type === 'EMAIL' ? 'email' : 'mobile_e164', $address))->exists();
         if ($isMember) {
@@ -50,10 +52,11 @@ final class MemberInvitations
                     ->whereIn('contact_hash', self::hashes($type, $address))
                     ->whereIn('status', [InvitationStatus::Pending->value, InvitationStatus::Declined->value])->lockForUpdate()->get();
                 foreach ($same as $old) {
-                    if ($old->isWaiting()) {
+                    // One whose sender has lost access can never be accepted, so it does not block a new one.
+                    if ($old->isWaiting() && $this->senderLostAccess(new Collection([$old])) === []) {
                         throw $refusal;
                     }
-                    $this->expire($old); // the sweep has not run yet
+                    $this->expire($old); // lapsed before the sweep ran, or dead
                 }
 
                 $invitation = new ClinicMemberInvitation;
@@ -77,18 +80,18 @@ final class MemberInvitations
     {
         return DB::transaction(function () use ($invitationId, $user) {
             // One accept at a time per person: two invitations accepted at once would both add the role or the membership.
-            // NO KEY UPDATE leaves foreign-key checks against this user unblocked.
-            DB::table('users')->where('id', $user->id)->lock('for no key update')->value('id');
+            // Removing a member takes the same lock first. The row is re-read: the address may have changed since the request began.
+            $user = $this->lockedUser($user->id);
             $invitation = $this->locked($invitationId);
             if (! $invitation->isOpen() || ! in_array($invitation->contact_hash, self::hashesOf($user), true)
-                || $invitation->invited_by === $user->id || ! $this->mayStillInvite($invitation)) {
+                || $invitation->invited_by === $user->id || $this->senderLostAccess(new Collection([$invitation])) !== []
+                || $this->removedSince($invitation, $user)) {
                 throw InvalidInvitationState::closed();
             }
 
             $member = $this->membersAt($invitation->clinic_id, $invitation->clinic_location_id)->where('user_id', $user->id)->first();
             $added = $member === null;
             if ($member === null) {
-                $user->unsetRelation('roles');
                 $this->roles->assign($user, Role::from($invitation->member_role));
                 $member = new ClinicMember;
                 $member->forceFill([
@@ -102,8 +105,18 @@ final class MemberInvitations
                 $this->audit->record('clinic.member_added', 'clinic_member', $member->id, ['user_id' => $user->id, 'member_role' => $invitation->member_role], clinicId: $invitation->clinic_id);
             }
 
-            return $invitation;
+            // Not saved: already a member here, the person keeps the role they have, and the answer must say that one.
+            return $invitation->forceFill(['member_role' => $member->member_role]);
         });
+    }
+
+    /**
+     * Locks an account for a change of its memberships, so that accepting and removing happen one at a time per person. NO KEY UPDATE leaves
+     * foreign-key checks against this user unblocked. Call inside a transaction.
+     */
+    public function lockedUser(string $userId): User
+    {
+        return User::withTrashed()->whereKey($userId)->lock('for no key update')->firstOrFail(); // a deleted account can still be removed from a clinic
     }
 
     /** The address is kept: to the clinic a declined invitation looks exactly like a waiting one. */
@@ -184,14 +197,36 @@ final class MemberInvitations
         return ClinicMember::query()->where('clinic_id', $clinicId)->where('clinic_location_id', $locationId)->where('status', 'ACTIVE');
     }
 
-    /** A manager who has since lost their access, or their account, cannot let anyone in. */
-    private function mayStillInvite(ClinicMemberInvitation $invitation): bool
+    /** Removed from the clinic at or after the invitation was sent: it must not let them back in. */
+    private function removedSince(ClinicMemberInvitation $invitation, User $user): bool
     {
-        $inviter = $invitation->inviter;
+        return ClinicMember::query()->where('clinic_id', $invitation->clinic_id)->where('user_id', $user->id)
+            ->where('removed_at', '>=', $invitation->created_at)->exists();
+    }
 
-        return $inviter->isActive() && ($invitation->clinic_location_id === null
-            ? $this->access->allowsClinicWide($inviter, 'clinics.manage_staff', $invitation->clinic_id)
-            : $this->access->allowsAtLocation($inviter, 'clinics.manage_staff', $invitation->clinic_location_id));
+    /**
+     * The invitations whose sender has since lost their access, or their account: they cannot let anyone in. A fixed number of queries
+     * however many are asked about.
+     *
+     * @param  Collection<int, ClinicMemberInvitation>  $invitations
+     * @return list<string> invitation ids
+     */
+    public function senderLostAccess(Collection $invitations): array
+    {
+        $invitations->load(['inviter.roles', 'inviter.permissions']);
+        $lost = $checks = [];
+        foreach ($invitations as $invitation) {
+            $inviter = $invitation->inviter; // null once the account is deleted
+            if ($inviter === null || ! $inviter->isActive()) {
+                $lost[] = $invitation->id;
+
+                continue;
+            }
+            $checks[$invitation->id] = [$inviter, $invitation->clinic_id, $invitation->clinic_location_id];
+        }
+        $allowed = $this->access->allowsEach('clinics.manage_staff', $checks);
+
+        return [...$lost, ...array_keys(array_filter($allowed, fn (bool $may) => ! $may))];
     }
 
     private function locked(string $invitationId): ClinicMemberInvitation
@@ -202,7 +237,7 @@ final class MemberInvitations
     /** @param  array<string, string>  $with */
     private function close(ClinicMemberInvitation $invitation, InvitationStatus $status, array $with = []): void
     {
-        $invitation->forceFill([...$with, 'status' => $status, 'contact_encrypted' => null, 'closed_at' => now()])->save();
+        $invitation->forceFill([...$with, 'status' => $status, 'contact_encrypted' => null, 'contact_hash' => null, 'closed_at' => now()])->save();
     }
 
     private function expire(ClinicMemberInvitation $invitation): void

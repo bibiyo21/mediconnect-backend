@@ -7,6 +7,7 @@ use App\Modules\Clinics\Models\ClinicMemberInvitation;
 use App\Modules\Clinics\Services\MemberInvitations;
 use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -18,9 +19,11 @@ final class MyClinicInvitationsController
     public function index(Request $request): JsonResponse
     {
         $data = $request->validate(['page' => ['sometimes', 'integer', 'min:1'], 'per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
-        $page = ClinicMemberInvitation::with(['clinic', 'location'])
+        // A deleted clinic's invitations are left out, and so are those whose sender may no longer invite.
+        $open = fn () => ClinicMemberInvitation::query()->whereHas('clinic')
             ->whereIn('contact_hash', MemberInvitations::hashesOf($this->user($request)))
-            ->where('status', 'PENDING')->where('expires_at', '>', now())
+            ->where('status', 'PENDING')->where('expires_at', '>', now());
+        $page = $open()->whereKeyNot($this->invitations->senderLostAccess($open()->get()))->with(['clinic', 'location'])
             ->orderByDesc('created_at')->orderByDesc('id')
             ->paginate((int) ($data['per_page'] ?? 25));
 
@@ -43,10 +46,14 @@ final class MyClinicInvitationsController
         return ApiResponse::success(new MyClinicInvitationResource($invitation->load(['clinic', 'location'])));
     }
 
-    /** 404 for an invitation addressed to someone else. */
+    /** 404 for an invitation addressed to someone else. A closed one keeps no address, so only the person who answered it still finds it. */
     private function own(Request $request, string $invitationId): ClinicMemberInvitation
     {
-        return ClinicMemberInvitation::whereIn('contact_hash', MemberInvitations::hashesOf($this->user($request)))->whereKey($invitationId)->firstOrFail();
+        $user = $this->user($request);
+
+        return ClinicMemberInvitation::whereHas('clinic')->whereKey($invitationId)
+            ->where(fn (Builder $q) => $q->whereIn('contact_hash', MemberInvitations::hashesOf($user))->orWhere('responded_by', $user->id))
+            ->firstOrFail();
     }
 
     private function user(Request $request): User

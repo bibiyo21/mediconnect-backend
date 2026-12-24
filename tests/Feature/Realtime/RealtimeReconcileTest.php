@@ -324,6 +324,11 @@ it('skips a pair whose authorization raises a database error instead of terminat
             throw new RuntimeException('db down');
         }
 
+        public function allowsEach(string $permission, array $checks): array
+        {
+            throw new RuntimeException('db down');
+        }
+
         public function memberAllowsAtLocation(User $user, string $permission, string $locationId): bool
         {
             throw new RuntimeException('db down');

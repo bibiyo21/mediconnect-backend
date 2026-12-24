@@ -75,6 +75,8 @@ final class ClinicMembersController
         }
 
         DB::transaction(function () use ($member, $clinic) {
+            // Before anything else, as accepting does: an accept of this person elsewhere then happens wholly before or after this removal.
+            $this->invitations->lockedUser($member->user_id);
             $member->forceFill(['status' => 'REMOVED', 'removed_at' => now()])->save();
             $stillHolds = ClinicMember::where('user_id', $member->user_id)->where('member_role', $member->member_role)->where('status', 'ACTIVE')->exists();
             if (! $stillHolds) {

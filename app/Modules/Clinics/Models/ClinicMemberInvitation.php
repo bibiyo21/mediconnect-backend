@@ -18,7 +18,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $clinic_location_id
  * @property string $member_role
  * @property string $contact_type
- * @property string $contact_hash
+ * @property string|null $contact_hash keyed hash of the address; null once closed
  * @property string|null $contact_encrypted what the clinic typed (decrypted by the cast); null once closed
  * @property InvitationStatus $status
  * @property string $invited_by
@@ -26,7 +26,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property CarbonImmutable $created_at
  * @property-read Clinic $clinic
  * @property-read ClinicLocation|null $location
- * @property-read User $inviter
+ * @property-read User|null $inviter null once the account is deleted
  */
 class ClinicMemberInvitation extends Model
 {

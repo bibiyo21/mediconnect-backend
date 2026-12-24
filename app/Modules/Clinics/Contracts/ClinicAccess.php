@@ -33,6 +33,15 @@ interface ClinicAccess
     public function allowsClinicWide(User $user, string $permission, string $clinicId): bool;
 
     /**
+     * allowsClinicWide() (location null) or allowsAtLocation() for many users at once, in a fixed number of queries. A location must belong to
+     * its clinic.
+     *
+     * @param  array<string, array{0: User, 1: string, 2: string|null}>  $checks  key => [user, clinic id, location id]
+     * @return array<string, bool> the same keys
+     */
+    public function allowsEach(string $permission, array $checks): array;
+
+    /**
      * Membership only, no global shortcut: an active membership that covers this location and
      * whose clinic role holds the permission. Real-time channels use this: global roles read
      * clinic data through the audited REST API, not through subscriptions.

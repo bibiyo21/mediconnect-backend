@@ -34,6 +34,21 @@ final class ClinicAccessService implements ClinicAccess
         return Str::isUuid($clinicId) && $this->grants($user, $permission, $clinicId, null, true, true);
     }
 
+    public function allowsEach(string $permission, array $checks): array
+    {
+        if ($checks === []) {
+            return [];
+        }
+        $members = ClinicMember::whereIn('user_id', array_map(fn (array $check) => $check[0]->id, array_values($checks)))->where('status', 'ACTIVE')->get();
+
+        return array_map(function (array $check) use ($permission, $members) {
+            [$user, $clinicId, $locationId] = $check;
+
+            return $this->grants($user, $permission, $clinicId, $locationId, $locationId === null, true,
+                $members->where('user_id', $user->id)->where('clinic_id', $clinicId));
+        }, $checks);
+    }
+
     public function memberAllowsAtLocation(User $user, string $permission, string $locationId): bool
     {
         $clinicId = $this->clinicOfLocation($locationId);
@@ -86,9 +101,12 @@ final class ClinicAccessService implements ClinicAccess
     /**
      * $locationId null and $clinicWide false = the clinic-level question (any active member).
      * $locationId set = the membership must cover it (null member location = all of them).
-     * $clinicWide = the membership must be unrestricted. $allowGlobal false skips global roles.
+     * $clinicWide = the membership must be unrestricted. $allowGlobal false skips global roles. $members: the user's active memberships of
+     * this clinic when the caller has already read them.
+     *
+     * @param  Collection<int, ClinicMember>|null  $members
      */
-    private function grants(User $user, string $permission, string $clinicId, ?string $locationId, bool $clinicWide, bool $allowGlobal): bool
+    private function grants(User $user, string $permission, string $clinicId, ?string $locationId, bool $clinicWide, bool $allowGlobal, ?Collection $members = null): bool
     {
         if (! $user->can($permission)) {
             return false;
@@ -98,7 +116,7 @@ final class ClinicAccessService implements ClinicAccess
             return true;
         }
 
-        foreach ($this->activeMemberships($user, $clinicId) as $member) {
+        foreach ($members ?? $this->activeMemberships($user, $clinicId) as $member) {
             $covers = match (true) {
                 $clinicWide => $member->clinic_location_id === null,
                 $locationId !== null => $this->covers($member, $locationId),

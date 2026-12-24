@@ -1,11 +1,14 @@
 <?php
 
+use App\Modules\Clinics\Exceptions\InvalidInvitationState;
 use App\Modules\Clinics\Jobs\NotifyClinicInvitee;
+use App\Modules\Clinics\Services\MemberInvitations;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
@@ -203,7 +206,7 @@ it('lets the clinic withdraw, after which nobody can accept', function () {
     invite_call('DELETE', "clinics/{$this->clinic}/member-invitations/{$id}", $this->manager)->assertOk()->assertJsonPath('data.status', 'WITHDRAWN');
 
     expect(waiting())->toBe([])->and(invite_call('GET', 'me/clinic-invitations', $headers)->json('data'))->toBe([]);
-    invite_call('POST', "me/clinic-invitations/{$id}/accept", $headers)->assertStatus(409);
+    invite_call('POST', "me/clinic-invitations/{$id}/accept", $headers)->assertStatus(404);
     expect($person->refresh()->getRoleNames()->all())->toBe(['PATIENT']);
 });
 
@@ -295,4 +298,184 @@ it('lists many waiting invitations with the same number of queries as one', func
     }
 
     expect($count())->toBe($one);
+});
+
+/* Review of HAG-125 (docs/recaps/phase-6/review-invite.md, part A). */
+
+/** Invites by email (and clinic-wide) and by mobile or branch, has the person accept the first, then the manager removes them. */
+function remove_after_accepting(User $person, array $headers, array $second): string
+{
+    invite_person(['email' => $person->email, 'clinic_location_id' => test()->locA])->assertCreated();
+    $first = waiting()[0]['id'];
+    invite_person($second)->assertCreated();
+    $open = collect(waiting())->firstWhere('id', '!=', $first)['id'];
+    invite_call('POST', "me/clinic-invitations/{$first}/accept", $headers)->assertOk();
+    $member = DB::table('clinic_members')->where('user_id', $person->id)->value('id');
+    invite_call('DELETE', 'clinics/'.test()->clinic."/members/{$member}", test()->manager)->assertOk();
+
+    return $open;
+}
+
+it('M-1: does not let a removed member back in through an older open invitation', function (string $form) {
+    $person = stranger();
+    $headers = session_for($person);
+    $open = remove_after_accepting($person, $headers, $form === 'scope' ? ['email' => $person->email] : ['mobile' => $person->mobile_e164]);
+
+    invite_call('POST', "me/clinic-invitations/{$open}/accept", $headers)->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION');
+
+    expect(DB::table('clinic_members')->where('user_id', $person->id)->where('status', 'ACTIVE')->count())->toBe(0)
+        ->and($person->refresh()->getRoleNames()->all())->toBe(['PATIENT']);
+    invite_call('GET', "clinics/{$this->clinic}/management", $headers)->assertStatus(403);
+})->with(['scope', 'mobile']);
+
+it('M-1: accepts an invitation sent after the removal', function () {
+    $person = stranger();
+    $headers = session_for($person);
+    remove_after_accepting($person, $headers, ['mobile' => $person->mobile_e164]);
+    // The removal lies before the new invitation (moving the clock would end the sessions).
+    DB::table('clinic_members')->where('user_id', $person->id)->update(['removed_at' => now()->subMinute()]);
+
+    invite_person(['email' => $person->email])->assertCreated();
+    $id = invite_call('GET', 'me/clinic-invitations', $headers)->json('data.0.id');
+    invite_call('POST', "me/clinic-invitations/{$id}/accept", $headers)->assertOk();
+
+    invite_call('GET', "clinics/{$this->clinic}/management", $headers)->assertOk();
+});
+
+it('m-2: keeps no address hash once an invitation is closed', function (string $end) {
+    $person = stranger();
+    $headers = session_for($person);
+    invite_person(['email' => $person->email])->assertCreated();
+    $id = waiting()[0]['id'];
+
+    if ($end === 'accept') {
+        invite_call('POST', "me/clinic-invitations/{$id}/accept", $headers)->assertOk();
+    } elseif ($end === 'withdraw') {
+        invite_call('DELETE', "clinics/{$this->clinic}/member-invitations/{$id}", $this->manager)->assertOk();
+    } else {
+        lapse_invitations();
+        $this->artisan('clinics:expire-member-invitations')->assertSuccessful();
+    }
+
+    $row = DB::table('clinic_member_invitations')->sole();
+    expect($row->contact_hash)->toBeNull()->and($row->contact_encrypted)->toBeNull();
+    // An accepted one is still the person's (409); the others can no longer be told from anyone else's (404).
+    invite_call('POST', "me/clinic-invitations/{$id}/accept", $headers)->assertStatus($end === 'accept' ? 409 : 404);
+    expect(fn () => DB::table('clinic_member_invitations')->update(['contact_hash' => str_repeat('a', 64)]))->toThrow(QueryException::class);
+})->with(['accept', 'withdraw', 'expire']);
+
+it('m-3: sends one notice per clinic and address in 14 days, however often the clinic invites', function () {
+    $person = stranger();
+    $headers = session_for($person);
+    $notices = fn () => DB::table('notifications')->where('notifiable_id', $person->id)->count();
+    foreach (range(1, 3) as $round) {
+        invite_person(['email' => $person->email])->assertCreated();
+        $id = waiting()[0]['id'];
+        invite_call('POST', "me/clinic-invitations/{$id}/decline", $headers)->assertOk();
+        invite_call('DELETE', "clinics/{$this->clinic}/member-invitations/{$id}", $this->manager)->assertOk();
+    }
+    invite_person(['email' => $person->email, 'clinic_location_id' => $this->locA])->assertCreated();
+
+    expect($notices())->toBe(1)->and(invite_call('GET', 'me/clinic-invitations', $headers)->json('data'))->toHaveCount(1);
+
+    // Another clinic is not silenced, and the mark runs out by itself.
+    [$other, , $otherManager] = clinic_with_manager('Reyes Clinic');
+    invite_person(['email' => $person->email], $otherManager, $other)->assertCreated();
+    expect($notices())->toBe(2);
+    $latest = DB::table('clinic_member_invitations')->where('clinic_id', $this->clinic)->where('status', 'PENDING')->value('id');
+    $this->travel(MemberInvitations::LIFETIME_DAYS)->days();
+    DB::table('clinic_member_invitations')->update(['expires_at' => now()->addDay()]);
+    app()->call([new NotifyClinicInvitee($latest), 'handle']);
+    expect($notices())->toBe(3);
+});
+
+it('n-1: leaves out an invitation of a deleted clinic', function () {
+    $person = stranger();
+    $headers = session_for($person);
+    invite_person(['email' => $person->email])->assertCreated();
+    $id = waiting()[0]['id'];
+    DB::table('clinics')->where('id', $this->clinic)->update(['deleted_at' => now()]);
+
+    invite_call('GET', 'me/clinic-invitations', $headers)->assertOk()->assertJsonPath('meta.total', 0);
+    invite_call('POST', "me/clinic-invitations/{$id}/accept", $headers)->assertStatus(404);
+});
+
+it('n-2: hides an invitation whose sender lost access, and lets the clinic invite again', function () {
+    [$second, $secondHeaders] = clinic_member($this->clinic, Role::ClinicManager);
+    $person = stranger();
+    $headers = session_for($person);
+    invite_person(['email' => $person->email], $secondHeaders)->assertCreated();
+    DB::table('clinic_members')->where('user_id', $second->id)->update(['status' => 'REMOVED', 'removed_at' => now()]);
+
+    invite_call('GET', 'me/clinic-invitations', $headers)->assertOk()->assertJsonPath('data', [])->assertJsonPath('meta.total', 0);
+
+    invite_person(['email' => $person->email])->assertCreated();
+    expect(invite_call('GET', 'me/clinic-invitations', $headers)->json('data'))->toHaveCount(1)
+        ->and(waiting())->toHaveCount(1)
+        ->and(DB::table('clinic_member_invitations')->pluck('status')->sort()->values()->all())->toBe(['EXPIRED', 'PENDING']);
+});
+
+it('n-3: checks the address the account has when it accepts, not the one it had when the request began', function () {
+    $person = stranger();
+    invite_person(['email' => $person->email])->assertCreated();
+    $id = waiting()[0]['id'];
+    DB::table('users')->where('id', $person->id)->update(['email' => 'moved@example.test']);
+
+    expect(fn () => app(MemberInvitations::class)->accept($id, $person))->toThrow(InvalidInvitationState::class);
+    expect(DB::table('clinic_members')->where('user_id', $person->id)->count())->toBe(0);
+});
+
+it('n-4: answers with the role the person really has', function () {
+    $person = stranger();
+    $headers = session_for($person);
+    invite_person(['email' => $person->email])->assertCreated();
+    $first = waiting()[0]['id'];
+    invite_person(['mobile' => $person->mobile_e164, 'member_role' => 'CLINIC_MANAGER'])->assertCreated();
+    $second = collect(waiting())->firstWhere('id', '!=', $first)['id'];
+    invite_call('POST', "me/clinic-invitations/{$first}/accept", $headers)->assertOk();
+
+    invite_call('POST', "me/clinic-invitations/{$second}/accept", $headers)->assertOk()->assertJsonPath('data.member_role', 'CLINIC_STAFF');
+
+    expect($person->refresh()->hasRole('CLINIC_MANAGER'))->toBeFalse();
+});
+
+it('n-6: refuses to let a person accept their own invitation', function () {
+    $sender = User::findOrFail(DB::table('clinic_members')->where('clinic_id', $this->clinic)->value('user_id'));
+    $sender->forceFill(['email_verified_at' => now()])->save();
+    $invitation = app(MemberInvitations::class)->invite($this->clinic, $this->locA, Role::ClinicStaff, 'EMAIL', mb_strtolower($sender->email), $sender);
+
+    invite_call('POST', "me/clinic-invitations/{$invitation->id}/accept", $this->manager)->assertStatus(409);
+});
+
+it('n-6: no longer finds an invitation after the address changed', function () {
+    $person = stranger();
+    $headers = session_for($person);
+    invite_person(['email' => $person->email])->assertCreated();
+    $id = waiting()[0]['id'];
+    $person->forceFill(['email' => 'moved@example.test'])->save();
+
+    invite_call('POST', "me/clinic-invitations/{$id}/accept", $headers)->assertStatus(404);
+});
+
+it('lists many of a person\'s invitations with the same number of queries as one', function () {
+    $person = stranger();
+    $headers = session_for($person);
+    invite_person(['email' => $person->email, 'clinic_location_id' => $this->locA])->assertCreated();
+    $count = function () use ($headers): int {
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        invite_call('GET', 'me/clinic-invitations', $headers)->assertOk();
+        DB::disableQueryLog();
+
+        return count(DB::getQueryLog());
+    };
+    $this->freezeSecond();
+    $count();
+    $one = $count();
+    foreach (['Reyes Clinic', 'Cruz Clinic', 'Lim Clinic'] as $name) {
+        [$clinic, $location, $manager] = clinic_with_manager($name);
+        invite_person(['email' => $person->email, 'clinic_location_id' => $location], $manager, $clinic)->assertCreated();
+    }
+
+    expect(invite_call('GET', 'me/clinic-invitations', $headers)->json('data'))->toHaveCount(4)->and($count())->toBe($one);
 });
