@@ -71,7 +71,7 @@ final class RefundDecisions
             $this->audit->record('refunds.approved', 'refund', $refund->id, ['payment_id' => $payment->id, 'amount' => $refund->amount, 'reason' => $note]);
             $this->notices->refundApproved($payment);
             DB::afterCommit(function () use ($refund) {
-                ProcessRefund::dispatch($refund->id);
+                ProcessRefund::dispatchOrReport($refund->id);
             });
         });
     }

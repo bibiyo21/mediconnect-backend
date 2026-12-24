@@ -5,6 +5,7 @@ namespace App\Modules\Notifications\Realtime;
 use Illuminate\Broadcasting\Channel;
 use Illuminate\Broadcasting\PresenceChannel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
+use Illuminate\Contracts\Broadcasting\ShouldRescue;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Foundation\Events\Dispatchable;
 use LogicException;
@@ -15,14 +16,15 @@ use LogicException;
  * - Queued on the `notifications` queue, never in the request.
  * - Dispatched only after the surrounding database transaction commits, so a client never
  *   hears about state that was rolled back.
- * - A hint, not a record: PostgreSQL is the truth and clients refetch after reconnecting.
+ * - A hint, not a record: PostgreSQL is the truth and clients refetch after reconnecting. So a queue that cannot take one is reported, not
+ *   thrown (ShouldRescue): it must not turn a change that committed into an error, or stop the after-commit work queued behind it.
  * - Fail closed on content. A subclass lists the payload keys it may send in ALLOWED_KEYS
  *   (empty by default: nothing). Values are ids, counts, queue numbers, statuses and
  *   timestamps: scalars or null. A key that looks like personal or clinical data (name, note,
  *   diagnosis, prescription, membership, token, phone, email, address) is refused even if
  *   listed. Channels must be presence channels (see Channels). A violation throws before anything is published.
  */
-abstract class RealtimeEvent implements ShouldBroadcast, ShouldDispatchAfterCommit
+abstract class RealtimeEvent implements ShouldBroadcast, ShouldDispatchAfterCommit, ShouldRescue
 {
     use Dispatchable;
 

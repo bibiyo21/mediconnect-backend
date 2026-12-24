@@ -42,6 +42,7 @@ use App\Modules\Users\Models\User;
 use App\Shared\Contracts\MalwareScanner;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
+use Illuminate\Broadcasting\BroadcastEvent;
 use Illuminate\Bus\UniqueLock;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Database\Events\TransactionBeginning;
@@ -50,6 +51,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
@@ -58,6 +60,7 @@ use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\FakeMalwareScanner;
 use Tests\Support\RefundStateModel;
+use Tests\Support\RefusingQueue;
 use Tests\Support\ScriptedRefundProvider;
 
 /*
@@ -4790,4 +4793,48 @@ it('clears the flag an older version left on an entry whose handled amount the p
     names($case, 500);
 
     expect(refund_row($case['refund']))->needs_review_at->toBeNull()->review_reason->toBeNull();
+});
+
+/* Review 6P-12 n-1: a queue that cannot take the refund right after the commit must not turn a decision that counts into an error. */
+
+it('answers the approval although the queue refuses the refund, and reconciliation sends it later', function () {
+    $case = mismatched($this->headers, $this->slots[0]);
+    $finance = finance();
+    Exceptions::fake();
+    $queue = RefusingQueue::install();
+    // Redis away: neither the live hint to the patient nor the refund can be queued.
+    $queue->refuse = [BroadcastEvent::class, ProcessRefund::class];
+
+    decide($finance, $case['refund'])->assertOk()->assertJsonPath('data.status', 'APPROVED');
+
+    Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The queue refused the job.');
+    $queue->refuse = [];
+    $this->travel(5)->minutes();
+    app()->call([new ReconcilePayments, 'handle']);
+    expect($queue->jobs())->toContain(ProcessRefund::class);
+});
+
+it('settles the payment although the queue refuses the refund that settling opens', function () {
+    $case = cancelled_with_open_payment($this->headers, $this->slots[0]);
+    fake_gateway()->settle(provider_id($case['payment']), PaymentStatus::Paid);
+    Exceptions::fake();
+    RefusingQueue::install()->refuse = [ProcessRefund::class];
+
+    app(PaymentSettlement::class)->sync($case['payment'], ConfirmedVia::Webhook);
+
+    expect(DB::table('refunds')->value('status'))->toBe('APPROVED');
+    Exceptions::assertReportedCount(1);
+});
+
+it('keeps an approved resend although the queue refuses it', function () {
+    $case = refused_cancellation($this);
+    [$first, $second] = finance_pair();
+    ask($first, $case['refund'], 'RESEND')->assertOk();
+    Exceptions::fake();
+    $queue = RefusingQueue::install();
+    $queue->refuse = [ProcessRefund::class];
+
+    answer_to($second, $case['refund'])->assertOk()->assertJsonPath('data.status', 'APPROVED');
+
+    Exceptions::assertReportedCount(1);
 });

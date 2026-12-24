@@ -30,6 +30,17 @@ final class ProcessRefund implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $this->afterCommit();
     }
 
+    /**
+     * For a caller whose decision has already committed: a queue that cannot take the job is reported, not turned into an error for a
+     * decision that counts. ReconcilePayments sends it.
+     */
+    public static function dispatchOrReport(string $refundId): void
+    {
+        rescue(function () use ($refundId): void {
+            self::dispatch($refundId); // a statement, so the push happens here, inside rescue
+        });
+    }
+
     public function uniqueId(): string
     {
         return $this->refundId;

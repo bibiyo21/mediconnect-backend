@@ -349,7 +349,7 @@ final class PaymentSettlement
         $refund = $this->openRefund($payment, $reason, 'APPROVED');
         $reason === 'PAYMENT_CANCELLED_BY_PAYER' ? $this->notices->returningCancelled($payment) : $this->notices->returning($payment);
         DB::afterCommit(function () use ($refund) {
-            ProcessRefund::dispatch($refund->id);
+            ProcessRefund::dispatchOrReport($refund->id);
         });
     }
 

@@ -348,7 +348,7 @@ final class FinanceActions
         $refund->forceFill(['status' => 'APPROVED', 'send_attempt' => $next, 'followed_attempt' => $next, 'resent_at' => now(),
             'watch_until' => now()->addDays(Refund::WATCH_DAYS), 'provider_refund_id' => null, ...$refund->review(null)])->save();
         DB::afterCommit(function () use ($refund) {
-            ProcessRefund::dispatch($refund->id);
+            ProcessRefund::dispatchOrReport($refund->id);
         });
     }
 
