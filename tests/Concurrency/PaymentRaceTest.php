@@ -398,7 +398,20 @@ it('keeps the money when the provider takes it after confirming a cancel to anot
     ]);
 
     expect(wi_outcomes($results))->toBe(['ok', 'ok']);
-    captured_once();
+    // Either side can win. The money is booked once either way; the cancel mark on the payment says who was first (D-10c).
+    if (DB::table('payments')->value('payer_cancel_requested_at') === null) {
+        captured_once();
+        expect(DB::table('refunds')->count())->toBe(0);
+
+        return;
+    }
+    // The cancel was asked before the money was booked: the visit is not confirmed and the whole amount goes back.
+    expect(DB::table('payment_transactions')->where('transaction_type', 'PAYMENT_CAPTURE')->count())->toBe(1)
+        ->and(DB::table('financial_ledger')->count())->toBe(2)
+        ->and(DB::table('payments')->value('status'))->toBe('PAID')
+        ->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT')
+        ->and(DB::table('refunds')->get(['reason_code', 'status', 'amount'])->map(fn (object $r) => (array) $r)->all())
+        ->toBe([['reason_code' => 'PAYMENT_CANCELLED_BY_PAYER', 'status' => 'APPROVED', 'amount' => DB::table('payments')->value('amount')]]);
 });
 
 it('leaves at most one open payment when a cancel and a retry run at once', function (PaymentMethod $retry) {
