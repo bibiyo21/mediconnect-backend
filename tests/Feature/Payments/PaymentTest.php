@@ -42,6 +42,8 @@ use App\Modules\Users\Models\User;
 use App\Shared\Contracts\MalwareScanner;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
@@ -4097,6 +4099,7 @@ function asked_after(string $refundId, int $minutes): bool
 {
     DB::table('refunds')->where('id', $refundId)->update(['updated_at' => now()->subMinutes($minutes)]);
     Queue::fake();
+    (new UniqueLock(Cache::store()))->release(new ProcessRefund($refundId));
     app(ReconcilePayments::class)->handle();
 
     return Queue::pushed(ProcessRefund::class, fn (ProcessRefund $job) => $job->refundId === $refundId)->isNotEmpty();
@@ -4194,7 +4197,7 @@ function walk_refund(object $test, string $kind, int $most, int $breaches): arra
             } elseif (! str_starts_with($input, 'provider:')) {
                 $steps++;
                 // Rule 9: a request waiting while the refund moves on by itself is withdrawn; otherwise it stays.
-                $waiting = $s['kind'] === RefundStateModel::SET_ASIDE && $s['status'] === 'FAILED' && preg_match('/^[a-z]/', $input) === 1 ? (string) Str::uuid7() : null;
+                $waiting = $s['status'] === 'FAILED' && preg_match('/^[a-z]/', $input) === 1 ? (string) Str::uuid7() : null;
                 if ($waiting !== null) {
                     DB::table('refund_actions')->insert(['id' => $waiting, 'refund_id' => $id, 'action' => 'RESEND', 'reason' => 'Waiting', 'requested_by' => $people[0]->id, 'created_at' => now(), 'updated_at' => now()]);
                 }
@@ -4235,8 +4238,8 @@ it('does what the state model says in every state, for every answer (refund-stat
     expect(array_map(fn (string $step, string $why) => "{$step}\n      {$why}", array_keys($wrong), $wrong))->toBe([])->and($steps)->toBeGreaterThan($atLeast);
 })->with([
     'set aside, two submissions' => [RefundStateModel::SET_ASIDE, 2, 1, 500],
-    'system' => [RefundStateModel::SYSTEM, 1, 1, 100],
-    'cancellation, with the doctor\'s share and commission' => [RefundStateModel::CANCELLATION, 1, 0, 50],
+    'system, two submissions' => [RefundStateModel::SYSTEM, 2, 1, 500],
+    'cancellation, two submissions, with the doctor\'s share and commission' => [RefundStateModel::CANCELLATION, 2, 1, 500],
 ]);
 
 it('does what the state model says for an entry without a usable amount', function () {
@@ -4255,15 +4258,15 @@ it('does what the state model says for an entry without a usable amount', functi
         $moves = [];
         foreach (['0' => [PaymentStatus::Paid, 0, '', null], 'expired' => [PaymentStatus::Expired, 500, '', null], '500' => [PaymentStatus::Paid, 500, '', '500'],
             '900' => [PaymentStatus::Paid, 900, '', '900'], 'usable' => [PaymentStatus::Paid, 500, 'PHP', '500 PHP'], 'refunded' => [PaymentStatus::Refunded, 700, '', false]] as $name => [$status, $amount, $currency, $named]) {
-            $moves["names {$name}"] = [function () use ($case, $provider, $status, $amount, $currency, $counts, &$before) {
-                $before = $counts();
+            $moves["names {$name}"] = [function () use ($m, $case, $provider, $status, $amount, $currency, $counts, &$before) {
+                $before = [$counts(), $m['named']];
                 $provider($status, $amount, $currency);
                 app(PaymentSettlement::class)->recordLateAmount($case['payment']);
             }, $named === false ? $m : RefundStateModel::entryNames($m, $named)];
         }
         foreach (RefundStateModel::entry($m)[3] as $action) {
             $moves[$action] = [function () use ($id, $people, $action, $m, $provider, $counts, &$before) {
-                $before = $counts();
+                $before = [$counts(), $m['named']];
                 // The provider says what we have on record, so that only the action moves anything.
                 $provider(PaymentStatus::Paid, (int) $m['named'], str_ends_with((string) $m['named'], 'PHP') ? 'PHP' : '');
                 two_people($people, $id, $action);
@@ -4277,13 +4280,14 @@ it('does what the state model says for an entry without a usable amount', functi
         $rows[$label] = true;
         $refund = Refund::query()->findOrFail($id);
         // Finance hears of every amount that is newly named, or taken back, while the entry waits for them.
-        $named = [$was->reported_amount, $was->reported_currency] !== [$refund->reported_amount, $refund->reported_currency];
+        [$told, $previous] = $before;
+        $named = $previous !== $m['named'];
         expect([$refund->status, $refund->review_reason, $refund->needs_review_at !== null, FinanceActions::possible($refund), $refund->outsideBooks()['amount'] ?? null, refund_postings()])
             ->toBe([$status, $reason, $reason !== null, $actions, $outside === null ? null : (int) $outside, 0], $path)
             ->and($refund->amount)->toBe($m['booked'] ? 500 : 0, $path)
             ->and(ledger_net())->toEqual($m['booked'] ? ['GATEWAY_CLEARING PHP' => 500, 'ADJUSTMENT PHP' => -500] : [], $path)
             ->and($refund->decidable())->toBe($m['booked'], $path)
-            ->and(array_map(fn (int $now, int $then) => $now - $then, $counts(), $before))
+            ->and(array_map(fn (int $now, int $then) => $now - $then, $counts(), $told))
             ->toBe([$named && $reason !== null ? $officers : 0, $was->status !== 'CLOSED' && $status === 'CLOSED' ? 1 : 0, $m['booked'] ? 1 : 0], $path);
     };
 
@@ -4406,6 +4410,7 @@ function at_scripted_provider(object $test, string $kind): array
 function reconcile_refunds(string $refundId): void
 {
     Queue::fake();
+    (new UniqueLock(Cache::store()))->release(new ProcessRefund($refundId));
     app(ReconcilePayments::class)->handle();
     Queue::pushed(ProcessRefund::class, fn (ProcessRefund $job) => $job->refundId === $refundId)->each(fn (ProcessRefund $job) => app()->call([$job, 'handle']));
 }
@@ -4611,3 +4616,178 @@ it('lets PostgreSQL refuse a FAILED refund that holds a return or that nobody kn
 
     expect(fn () => DB::transaction(fn () => DB::table('refunds')->where('id', $case['refund'])->update($columns)))->toThrow(QueryException::class, 'refunds_failed_check');
 })->with(['sent' => [['returns_seen' => 2]], 'on its way' => [['returns_pending' => 2]], 'no flag' => [['needs_review_at' => null]]]);
+
+/* O-1 (owner, 2026-12-24): a cancellation or system refund the provider refuses gets the two actions of set-aside money. */
+
+/**
+ * A booking cancelled and refunded in full, or by the clinic in part (10%), at 10% commission; the provider refused the approved refund.
+ *
+ * @return array{appointment: string, payment: string, refund: string}
+ */
+function refused_cancellation(object $test, ?int $percent = null): array
+{
+    set_platform_rate(1000);
+    if ($percent === null) {
+        $case = paid_then_cancelled($test->headers, $test->slots[0]);
+    } else {
+        $case = paid_with_percent($test->headers, $test->slots[0], $percent);
+        cancel_it($test->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
+        $case['refund'] = (string) DB::table('refunds')->where('payment_id', $case['payment'])->value('id');
+    }
+    fake_gateway()->settleRefunds(provider_id($case['payment']), 'FAILED');
+    decide(finance(), $case['refund'])->assertOk()->assertJsonPath('data.status', 'FAILED');
+
+    return $case;
+}
+
+/** @return array{appointment: string, payment: string, refund: string} a system refund (money for a cancelled booking) that the provider refused */
+function refused_system_refund(object $test): array
+{
+    $case = cancelled_with_open_payment($test->headers, $test->slots[0]);
+    fake_gateway()->settleRefunds(provider_id($case['payment']), 'FAILED');
+    gateway_says($case['payment'], PaymentStatus::Paid)->assertOk();
+    $case['refund'] = (string) DB::table('refunds')->value('id');
+    expect(refund_row($case['refund']))->status->toBe('FAILED')->approved_by->toBeNull();
+
+    return $case;
+}
+
+/** @return list<string> the postings of one refund, "TYPE account direction amount", sorted */
+function refund_lines(string $refundId): array
+{
+    return DB::table('financial_ledger as l')->join('payment_transactions as t', 't.id', '=', 'l.payment_transaction_id')->where('t.refund_id', $refundId)
+        ->get(['t.transaction_type', 'l.account_type', 'l.direction', 'l.amount'])
+        ->map(fn ($r) => "{$r->transaction_type} {$r->account_type} {$r->direction} {$r->amount}")->sort()->values()->all();
+}
+
+it('records a manual return of a refused cancellation refund: the doctor\'s share and the commission go back, and every posting balances', function (?int $percent, int $amount, int $commission, array $left) {
+    proof_store();
+    $case = refused_cancellation($this, $percent);
+    expect(listed_refund(finance()))->toMatchArray(['available_actions' => ['RESEND', 'MANUAL_RETURN']])->and(refund_lines($case['refund']))->toBe([]);
+
+    ask(finance(), $case['refund'], 'MANUAL_RETURN', manual_proof())->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk()->assertJsonPath('data.status', 'SUCCEEDED')->assertJsonPath('data.needs_review_at', null)->assertJsonPath('data.outside_books', null);
+
+    expect(refund_lines($case['refund']))->toBe([
+        "ADJUSTMENT DOCTOR_PAYABLE D {$amount}", "ADJUSTMENT REFUND_PAYABLE C {$amount}",
+        "REFUND MANUAL_RETURN_CLEARING C {$amount}", "REFUND REFUND_PAYABLE D {$amount}",
+        "REVERSAL DOCTOR_PAYABLE C {$commission}", "REVERSAL PLATFORM_COMMISSION D {$commission}",
+    ])->and(ledger_net())->toEqual(['GATEWAY_CLEARING PHP' => 65000, 'MANUAL_RETURN_CLEARING PHP' => -$amount] + $left)
+        ->and(ledger_total())->toBe(0)
+        ->and((int) DB::table('payments')->value('refunded_amount'))->toBe($amount)
+        ->and(DB::table('notifications')->where('type', 'payments.refunded')->count())->toBe(1);
+})->with([
+    'full' => [null, 65000, 6500, []],
+    'partial' => [10, 6500, 650, ['DOCTOR_PAYABLE PHP' => -52650, 'PLATFORM_COMMISSION PHP' => -5850]],
+]);
+
+it('sends a refused system refund again with two people, and books it once', function () {
+    $case = refused_system_refund($this);
+    fake_gateway()->settleRefund(provider_id($case['payment']), $case['refund'].'-2', 'SUCCEEDED');
+    expect(listed_refund(finance()))->toMatchArray(['available_actions' => ['RESEND', 'MANUAL_RETURN']]);
+
+    ask(finance(), $case['refund'], 'RESEND')->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk();
+
+    expect(refund_row($case['refund']))->status->toBe('SUCCEEDED')->send_attempt->toBe(2)->approved_by->toBeNull()->needs_review_at->toBeNull()
+        ->and(refund_postings())->toBe(1)->and(ledger_net())->toBe([])
+        ->and(DB::table('notifications')->where('type', 'payments.refunded')->count())->toBe(1);
+});
+
+it('runs the payout guard before a cancellation refund goes back by hand or is sent again', function () {
+    proof_store();
+    $paid = paid_out_booking($this);
+    $refund = requested_refund($paid['payment'], $this->patient->id);
+    // FIXTURE: a refused cancellation refund for money that may be in a payout.
+    DB::table('refunds')->where('id', $refund)->update(['status' => 'FAILED', 'approved_by' => (string) DB::table('users')->where('id', '<>', $this->patient->id)->value('id'), 'approved_at' => now(), 'needs_review_at' => now(), 'review_reason' => 'REFUSED']);
+    // FIXTURE: a payout holds the money of a refund opened after it was created, not of one opened before.
+    $holds = function (bool $yes) use ($paid, $refund) {
+        $made = CarbonImmutable::parse(DB::table('doctor_payouts')->where('id', $paid['payout'])->value('created_at'));
+        DB::table('refunds')->where('id', $refund)->update(['created_at' => $yes ? $made->addMinute() : $made->subMinute()]);
+    };
+    $holds(true);
+    [$maker, $checker] = [finance(), finance()];
+
+    ask($maker, $refund, 'MANUAL_RETURN', manual_proof())->assertStatus(409)->assertJsonPath('reason_code', 'doctor_already_paid');
+    expect(DB::table('refund_actions')->count())->toBe(0)->and(Storage::disk((string) config('mediconnect.credentials.disk'))->allFiles("refund-proofs/{$refund}"))->toBe([]);
+
+    $holds(false);
+    ask($maker, $refund, 'MANUAL_RETURN', manual_proof())->assertOk();
+    $holds(true); // a payout that holds it turns up between the request and the approval
+    answer_to($checker, $refund)->assertStatus(409)->assertJsonPath('reason_code', 'doctor_already_paid');
+    expect(refund_row($refund)->status)->toBe('FAILED')->and(refund_lines($refund))->toBe([]);
+    answer_to($checker, $refund, null, 'reject')->assertOk();
+
+    ask($maker, $refund, 'RESEND')->assertOk();
+    answer_to($checker, $refund)->assertOk();
+    expect(refund_row($refund))->status->toBe('APPROVED')->review_reason->toBe('DOCTOR_ALREADY_PAID')
+        ->and(fake_gateway()->refundsOf(provider_id($paid['payment'])))->toBe([])->and(refund_lines($refund))->toBe([]);
+
+    po('POST', "admin/payouts/{$paid['payout']}/cancel", $paid['maker'], ['reason' => 'Cancelled for the test', 'expected_status' => 'DRAFT'])->assertOk();
+    $this->travel(3)->minutes();
+    reconcile_refunds($refund);
+    expect(refund_row($refund))->status->toBe('SUCCEEDED')->needs_review_at->toBeNull()->and(fake_gateway()->refundsOf(provider_id($paid['payment'])))->toBe([1000]);
+});
+
+it('needs two people, neither with a part in the money, for a refused cancellation or system refund', function (string $kind) {
+    proof_store();
+    $case = $kind === 'system' ? refused_system_refund($this) : refused_cancellation($this);
+    $maker = finance();
+    ask($maker, $case['refund'], 'MANUAL_RETURN', manual_proof())->assertOk();
+    answer_to($maker, $case['refund'])->assertForbidden();
+
+    // The other officer turns out to be the payer of this money.
+    [$user, $payer] = admin_session(Role::FinanceOfficer);
+    DB::table('payments')->where('id', $case['payment'])->update(['payer_user_id' => $user->id]);
+    expect(listed_refund($payer))->toMatchArray(['available_actions' => []]);
+    answer_to($payer, $case['refund'])->assertForbidden();
+    ask($payer, $case['refund'], 'RESEND')->assertForbidden();
+    answer_to($payer, $case['refund'], null, 'reject')->assertForbidden();
+
+    expect(refund_row($case['refund'])->status)->toBe('FAILED')->and(refund_postings())->toBe(0);
+})->with(['cancellation', 'system']);
+
+it('offers nothing for a refused refund of another reason', function () {
+    $case = refused_return($this->headers, $this->slots[0], finance());
+    DB::table('refunds')->where('id', $case['refund'])->update(['reason_note' => null]);
+
+    expect(listed_refund(finance()))->toMatchArray(['status' => 'FAILED', 'available_actions' => []]);
+});
+
+it('keeps one queued check for each refund, however often reconciliation runs (review 6P-11 m-2)', function () {
+    $case = refused_return($this->headers, $this->slots[0], finance());
+    DB::table('refunds')->where('id', $case['refund'])->update(['updated_at' => now()->subDays(2)]);
+    Queue::fake();
+
+    app(ReconcilePayments::class)->handle();
+    app(ReconcilePayments::class)->handle();
+
+    Queue::assertPushed(ProcessRefund::class, 1);
+});
+
+it('gives a refund sent again its own job while a check is running (review 6P-11 m-2)', function () {
+    $case = refused_return($this->headers, $this->slots[0], finance());
+    Queue::fake();
+    ProcessRefund::dispatch($case['refund']);
+    // A worker takes it: the lock ends where processing starts.
+    (new UniqueLock(Cache::store()))->release(new ProcessRefund($case['refund']));
+
+    ask(finance(), $case['refund'], 'RESEND')->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk();
+
+    Queue::assertPushed(ProcessRefund::class, 2);
+    expect(new ProcessRefund($case['refund']))->toBeInstanceOf(ShouldBeUniqueUntilProcessing::class)
+        ->and((new ProcessRefund($case['refund']))->uniqueFor)->toBeGreaterThan(0);
+});
+
+it('clears the flag an older version left on an entry whose handled amount the provider names (review 6P-11 n-1)', function () {
+    $case = named_entry($this->headers, $this->slots[0]);
+    ask(finance(), $case['refund'], 'HANDLED_OUTSIDE', outside_fields())->assertOk();
+    answer_to(finance(), $case['refund'])->assertOk();
+    // FIXTURE: flagged by older code, while the provider names the handled amount.
+    DB::table('refunds')->where('id', $case['refund'])->update(['needs_review_at' => now(), 'review_reason' => 'REPORTED_AFTER_HANDLED']);
+
+    names($case, 500);
+
+    expect(refund_row($case['refund']))->needs_review_at->toBeNull()->review_reason->toBeNull();
+});

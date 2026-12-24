@@ -19,7 +19,6 @@ final class RefundStateModel
 
     /** States without a way out that are accepted by name. Any other one fails the test. */
     public const EXCEPTIONS = [
-        'O-1' => 'The provider refused a cancellation or system refund: no action is decided yet.',
         'O-4' => 'The provider lost a refund it had acknowledged: wait, never send again.',
         'D-10a' => 'P0f, never received: only in the model without the owner answer of 2026-12-24, which shows why it was needed.',
     ];
@@ -95,7 +94,6 @@ final class RefundStateModel
     {
         return match ($this->row($s)) {
             'F' => match (true) {
-                $s['kind'] !== self::SET_ASIDE => [],
                 $s['number'] < self::MOST_SUBMISSIONS => ['RESEND', 'MANUAL_RETURN'],
                 default => ['MANUAL_RETURN'],
             },
@@ -415,9 +413,8 @@ final class RefundStateModel
     public function exception(array $s): ?string
     {
         return match (true) {
-            // Refused, whether the next check has already found out or not.
-            $s['kind'] !== self::SET_ASIDE && array_unique($s['provider']) === [1 => 'FAILED'] => 'O-1',
-            in_array('LOST', $s['provider'], true) => 'O-4',
+            // Only a lost submission that is counted as on its way can hold a refund up; any other dead end fails under its own name.
+            array_filter(array_keys($s['provider']), fn (int $n) => $s['provider'][$n] === 'LOST' && ($s['way'] >> $n & 1) === 1) !== [] => 'O-4',
             $this->row($s) === 'P0f' && ! $this->resubmitFlagged && self::answer($s, $s['number']) === 'NEVER' => 'D-10a',
             default => null,
         };

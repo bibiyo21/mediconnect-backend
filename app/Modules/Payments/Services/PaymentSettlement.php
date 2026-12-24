@@ -293,7 +293,9 @@ final class PaymentSettlement
     private function noteReported(Refund $refund, ?GatewayPayment $answer): void
     {
         $reported = $answer !== null && $answer->amount > 0 ? $this->reported($answer) : ['reported_amount' => null, 'reported_currency' => null];
-        if ($refund->reported_amount === $reported['reported_amount'] && $refund->reported_currency === $reported['reported_currency']) {
+        // An older version could leave the flag although the handled amount is named again: that one is looked at once more (review 6P-11 n-1).
+        if ($refund->reported_amount === $reported['reported_amount'] && $refund->reported_currency === $reported['reported_currency']
+            && ! ($refund->review_reason === Refund::REPORTED_AFTER_HANDLED && $this->asHandled($refund, $reported))) {
             return;
         }
         $why = match (true) {

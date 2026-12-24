@@ -39,7 +39,7 @@ function no_way_out(RefundStateModel $model, array $nodes): array
 
 it('leaves nobody\'s money behind in any state of the model', function (string $kind, int $breaches, bool $resubmit, array $exceptions) {
     $model = new RefundStateModel($resubmit);
-    $nodes = $model->explore(RefundStateModel::start($kind), $kind === RefundStateModel::SET_ASIDE ? 3 : 1, $breaches);
+    $nodes = $model->explore(RefundStateModel::start($kind), 3, $breaches);
     $wrong = [];
     $steps = 0;
     $cells = [];
@@ -111,12 +111,14 @@ it('leaves nobody\'s money behind in any state of the model', function (string $
         fwrite(STDERR, sprintf("\n%s breaches=%d resubmit=%s: %d states, %d steps, cells reached: %d", $kind, $breaches, var_export($resubmit, true), count($nodes), $steps, count($cells)));
     }
 })->with([
-    'system' => [RefundStateModel::SYSTEM, 0, false, ['D-10a', 'O-1']],
-    'system, contract broken' => [RefundStateModel::SYSTEM, -1, false, ['D-10a', 'O-1', 'O-4']],
-    'cancellation' => [RefundStateModel::CANCELLATION, 0, false, ['D-10a', 'O-1']],
+    'system' => [RefundStateModel::SYSTEM, 0, false, ['D-10a']],
+    'system, contract broken' => [RefundStateModel::SYSTEM, -1, false, ['D-10a', 'O-4']],
+    'cancellation' => [RefundStateModel::CANCELLATION, 0, false, ['D-10a']],
     'set aside' => [RefundStateModel::SET_ASIDE, 0, false, ['D-10a']],
     'set aside, contract broken' => [RefundStateModel::SET_ASIDE, -1, false, ['D-10a', 'O-4']],
-    'system, once D-10a is answered yes' => [RefundStateModel::SYSTEM, 0, true, ['O-1']],
+    'system, once D-10a is answered yes' => [RefundStateModel::SYSTEM, 0, true, []],
+    'system, contract broken, once D-10a is answered yes' => [RefundStateModel::SYSTEM, -1, true, ['O-4']],
+    'cancellation, once D-10a is answered yes' => [RefundStateModel::CANCELLATION, 0, true, []],
     'set aside, once D-10a is answered yes' => [RefundStateModel::SET_ASIDE, 0, true, []],
     'set aside, contract broken, once D-10a is answered yes' => [RefundStateModel::SET_ASIDE, -1, true, ['O-4']],
 ]);

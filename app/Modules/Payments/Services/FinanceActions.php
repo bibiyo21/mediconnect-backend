@@ -25,7 +25,8 @@ use stdClass;
 use Throwable;
 
 /**
- * The two-person actions on money set aside for Finance (D-10e, D-10f, D-10g): one asks with a reason, a different one approves. CLOSE ends an
+ * The two-person actions on money owed back (D-10e, D-10f, D-10g): one asks with a reason, a different one approves. A return the provider refused
+ * (set aside, cancellation or system refund, O-1) can be sent again or recorded as returned by hand. CLOSE ends an
  * entry without a usable amount; RESEND sends a refused return again; MANUAL_RETURN records that it went back another way, with proof;
  * HANDLED_OUTSIDE records that Finance dealt with a second return, or an amount that cannot be booked, outside the system (no posting).
  * The provider is asked first, outside any lock; the state is judged again under the doctor, payment and refund locks, in that order.
@@ -64,10 +65,11 @@ final class FinanceActions
             // D-10g. Not while one of the returns is still on its way.
             $refund->review_reason === Refund::RETURNED_TWICE => $refund->status === 'SUCCEEDED' && $refund->returns_pending === 0 ? [self::HANDLED_OUTSIDE] : [],
             $refund->review_reason === Refund::REPORTED_AFTER_HANDLED => [self::HANDLED_OUTSIDE],
+            // D-10f and O-1: money still owed that the provider refused, whether set aside, a cancellation or a system refund.
+            $refund->status === 'FAILED' && $refund->amount > 0 && ($refund->decidable() || in_array($refund->reason_code, Refund::SYSTEM_REASONS, true)) => $refund->send_attempt < Refund::MAX_SUBMISSIONS ? [self::RESEND, self::MANUAL_RETURN] : [self::MANUAL_RETURN],
             ! $refund->setAside(), $refund->amount === 0 && $refund->handled_outside_at !== null => [],
             $refund->amount === 0 && $refund->reported_amount !== null && in_array($refund->status, ['REQUESTED', 'REJECTED', 'CLOSED'], true) => [self::HANDLED_OUTSIDE],
             $refund->amount === 0 && $refund->reported_amount === null && in_array($refund->status, ['REQUESTED', 'REJECTED'], true) => [self::CLOSE],
-            $refund->amount > 0 && $refund->status === 'FAILED' => $refund->send_attempt < Refund::MAX_SUBMISSIONS ? [self::RESEND, self::MANUAL_RETURN] : [self::MANUAL_RETURN],
             default => [],
         };
     }
@@ -97,12 +99,13 @@ final class FinanceActions
                 'proof_path' => "refund-proofs/{$refundId}/{$id}.bin", 'proof_mime' => $mime, 'proof_size' => strlen($contents), 'proof_scan_status' => 'PENDING_SCAN'];
         }
 
-        $record = function (Refund $locked) use ($action, $row, $contents) {
+        $record = function (Refund $locked, Payment $payment) use ($action, $row, $contents) {
             $this->assertPossible($locked, $action);
             if (DB::table('refund_actions')->where('refund_id', $locked->id)->where('status', 'PENDING')->exists()) {
                 throw new RefundNotDecidable('action_pending', 'A request for this refund is already waiting for a second person.');
             }
             if ($contents !== null) {
+                $this->assertNotPaidOut($locked, $payment);
                 $this->disk()->put($row['proof_path'], Crypt::encryptString($contents));
             }
             if ($action === self::HANDLED_OUTSIDE) {
@@ -354,8 +357,20 @@ final class FinanceActions
         if ($row->proof_scan_status !== 'CLEAN') {
             throw new RefundNotDecidable('proof_not_available', 'The proof has not passed the malware scan.');
         }
+        $this->assertNotPaidOut($refund, $payment);
         $refund->forceFill(['returned_manually_at' => now(), 'returns_seen' => $refund->returns_seen | 1]);
         $this->refunds->book($refund, $payment, (string) $row->id, byHand: true);
+    }
+
+    /**
+     * Returning a cancellation refund by hand releases the doctor's share, so the payout guard runs first, under the doctor's lock. (A refund
+     * sent again passes the same guard in SystemRefunds; other refunds release no share.)
+     */
+    private function assertNotPaidOut(Refund $refund, Payment $payment): void
+    {
+        if (in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true) && $this->payouts->refusal($payment->id, $refund) !== null) {
+            throw new RefundNotDecidable(PayoutCoverage::REASON, 'The doctor may already have been paid this money. It cannot be recorded as returned here.');
+        }
     }
 
     private function decide(string $actionId, string $status, string $userId, string $note): int

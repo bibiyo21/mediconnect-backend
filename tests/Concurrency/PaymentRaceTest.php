@@ -312,16 +312,16 @@ it('records a resend approved by two officers once, and sends once (D-10f)', fun
         ->and(DB::table('audit_logs')->where('action', 'refunds.action_approved')->count())->toBe(1);
 });
 
-it('submits and books one return when two checks both hear that it was never received (review 6P-10)', function () {
+it('submits and books one return when two checks both hear that it was never received (review 6P-10, 6P-11 m-1)', function (string $answer, string $status, int $sent, int $pending) {
     app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
     app(PaymentSettlement::class)->sync($this->payment->id, ConfirmedVia::Webhook);
     $id = (string) DB::table('refunds')->value('id');
     // What the provider holds lives in a file, as it must be the same for both sessions; it honours the reference (contract C3).
     $file = (string) tempnam(sys_get_temp_dir(), 'refund');
-    $check = function () use ($id, $file) {
-        $provider = new class(fake_gateway(), $file) extends ScriptedRefundProvider
+    $check = function () use ($id, $file, $answer) {
+        $provider = new class(fake_gateway(), $file, $answer) extends ScriptedRefundProvider
         {
-            public function __construct(FakePaymentGateway $payments, private readonly string $file)
+            public function __construct(FakePaymentGateway $payments, private readonly string $file, private readonly string $answer)
             {
                 parent::__construct($payments);
             }
@@ -335,14 +335,14 @@ it('submits and books one return when two checks both hear that it was never rec
                     usleep(10_000);
                 }
 
-                return $known ? new GatewayRefund('ref_1', 'SUCCEEDED') : null;
+                return $known ? new GatewayRefund('ref_1', $this->answer) : null;
             }
 
             public function refundPayment(string $providerPaymentId, string $refundReference, int $amount, string $currency): GatewayRefund
             {
                 file_put_contents($this->file, "held {$refundReference}\n", FILE_APPEND | LOCK_EX);
 
-                return new GatewayRefund('ref_1', 'SUCCEEDED');
+                return new GatewayRefund('ref_1', $this->answer);
             }
         };
         app()->instance(PaymentGatewayInterface::class, $provider);
@@ -357,10 +357,11 @@ it('submits and books one return when two checks both hear that it was never rec
 
     expect(wi_outcomes($results))->toBe(['ok', 'ok'])
         ->and(array_count_values($lines))->toBe(['never' => 2, "held {$id}" => 2]) // two submissions, one reference: one refund there
-        ->and(DB::table('refunds')->first(['status', 'returns_seen', 'send_attempt']))->toEqual((object) ['status' => 'SUCCEEDED', 'returns_seen' => 2, 'send_attempt' => 1])
-        ->and(DB::table('payment_transactions')->where('transaction_type', 'REFUND')->count())->toBe(1)
-        ->and(DB::table('notifications')->where('type', 'payments.refunded')->count())->toBe(1);
-});
+        ->and(DB::table('refunds')->first(['status', 'returns_seen', 'returns_pending', 'send_attempt']))->toEqual((object) ['status' => $status, 'returns_seen' => $sent, 'returns_pending' => $pending, 'send_attempt' => 1])
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'REFUND')->count())->toBe($status === 'SUCCEEDED' ? 1 : 0)
+        ->and(DB::table('notifications')->where('type', 'payments.refunded')->count())->toBe($status === 'SUCCEEDED' ? 1 : 0)
+        ->and(DB::table('notifications')->where('type', 'payments.refund_failed')->count())->toBe($status === 'FAILED' ? 1 : 0);
+})->with(['sent' => ['SUCCEEDED', 'SUCCEEDED', 2, 0], 'on its way' => ['PENDING', 'PROCESSING', 0, 2], 'refused' => ['FAILED', 'FAILED', 0, 0]]);
 
 it('keeps the money when the provider takes it after confirming a cancel to another worker', function () {
     fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Pending);

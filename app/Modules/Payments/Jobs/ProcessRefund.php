@@ -3,13 +3,18 @@
 namespace App\Modules\Payments\Jobs;
 
 use App\Modules\Payments\Services\SystemRefunds;
+use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
-/** Sends one system or approved refund (§24). Idempotent; ReconcilePayments dispatches it again if the job is lost. */
-final class ProcessRefund implements ShouldQueue
+/**
+ * Sends one system or approved refund (§24). Idempotent; ReconcilePayments dispatches it again if the job is lost. At most one waits per
+ * refund, so a queue that is behind does not fill with copies; a running one does not stop the next. The lock expires, so a job lost from the
+ * queue holds its refund back no longer than that.
+ */
+final class ProcessRefund implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
     use Queueable;
 
@@ -17,10 +22,17 @@ final class ProcessRefund implements ShouldQueue
 
     public int $timeout = 60;
 
+    public int $uniqueFor = 900;
+
     public function __construct(public readonly string $refundId)
     {
         $this->onQueue('payments');
         $this->afterCommit();
+    }
+
+    public function uniqueId(): string
+    {
+        return $this->refundId;
     }
 
     /** @return list<int> */

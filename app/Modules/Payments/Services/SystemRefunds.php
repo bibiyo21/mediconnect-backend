@@ -195,7 +195,8 @@ final class SystemRefunds
      */
     private function move(Refund $refund, Payment $payment, array $answers, bool $submitted, int $askedUpTo): void
     {
-        if ($submitted) {
+        // Not when another check has settled or refused it meanwhile, or it has been sent again since.
+        if ($submitted && $refund->status === 'PROCESSING' && $refund->send_attempt === $askedUpTo) {
             // It has only now reached the provider: a flag from before no longer holds, and the deadline starts again.
             $refund->forceFill(['resent_at' => now(), ...$refund->review(null)]);
         }
