@@ -56,7 +56,7 @@ final class RefreshTokenService
                 return null;
             }
 
-            $fullAccess = $this->mfa->accessIsFull($user, mfaJustVerified: false, wasFull: true);
+            $fullAccess = $this->mfa->accessIsFull($user, mfaVerified: $device->mfa_verified_at !== null, wasFull: true);
             $session = $this->issuer->rotateTokens($device, $user, $token->family_id, $fullAccess);
 
             $token->forceFill(['used_at' => now()])->save();

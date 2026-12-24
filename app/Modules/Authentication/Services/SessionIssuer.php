@@ -23,14 +23,17 @@ use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
  *
  * $fullAccess = false is used when MFA is required but not set up yet: the
  * client may only reach the MFA enrollment endpoints, and gets no refresh token.
- * $mfaVerified = true says the second factor was given in this sign-in; a web
- * session remembers it, for a role granted later (EnsureMfaSatisfied).
+ * $mfaVerified = true says the second factor was given in this sign-in. It is
+ * remembered for a role granted later: a web session keeps it in the session
+ * (EnsureMfaSatisfied), a token sign-in on its device row (RefreshTokenService).
  */
 final class SessionIssuer
 {
     public const FULL = ['*'];
 
     public const ENROLLMENT_ONLY = ['mfa:enroll'];
+
+    public function __construct(private readonly MfaService $mfa) {}
 
     /**
      * @param  array{platform?: string|null, name?: string|null, app_version?: string|null}  $deviceInfo
@@ -39,7 +42,7 @@ final class SessionIssuer
     {
         return ($web ?? $this->isWebClient($request))
             ? $this->startWebSession($request, $user, $fullAccess, $mfaVerified)
-            : $this->issueNativeTokens($request, $user, $deviceInfo, $fullAccess);
+            : $this->issueNativeTokens($request, $user, $deviceInfo, $fullAccess, $mfaVerified);
     }
 
     /**
@@ -90,10 +93,13 @@ final class SessionIssuer
     }
 
     /** @param array{platform?: string|null, name?: string|null, app_version?: string|null} $deviceInfo */
-    private function issueNativeTokens(Request $request, User $user, array $deviceInfo, bool $fullAccess): IssuedSession
+    private function issueNativeTokens(Request $request, User $user, array $deviceInfo, bool $fullAccess, bool $mfaVerified): IssuedSession
     {
-        return DB::transaction(function () use ($request, $user, $deviceInfo, $fullAccess) {
+        return DB::transaction(function () use ($request, $user, $deviceInfo, $fullAccess, $mfaVerified) {
             $device = $this->createDevice($request, $user, $deviceInfo);
+            if ($mfaVerified) {
+                $device->forceFill(['mfa_verified_at' => now()])->save();
+            }
 
             return $this->tokensFor($device, $user, $fullAccess, (string) Str::uuid7());
         });
@@ -127,6 +133,8 @@ final class SessionIssuer
             accessTokenExpiresAt: $accessExpiresAt,
             refreshToken: $refreshPlain,
             refreshTokenExpiresAt: $refreshExpiresAt,
+            // Limited although enrolled: nothing to set up, the person signs in again with the code.
+            signInAgain: ! $fullAccess && $this->mfa->isEnrolled($user),
         );
     }
 

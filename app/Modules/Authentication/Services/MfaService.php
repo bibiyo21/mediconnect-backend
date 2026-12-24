@@ -50,12 +50,13 @@ final class MfaService
     }
 
     /**
-     * Whether a new or rotated session gets full access.
+     * Whether a new or rotated session gets full access. $mfaVerified: this sign-in itself gave the second factor. With a role that
+     * needs MFA, an enrolled account is not carried over on $wasFull alone (review-book2 B-3).
      */
-    public function accessIsFull(User $user, bool $mfaJustVerified, bool $wasFull = false): bool
+    public function accessIsFull(User $user, bool $mfaVerified = false, bool $wasFull = false): bool
     {
         if ($this->isEnrolled($user)) {
-            return $mfaJustVerified || $wasFull;
+            return $mfaVerified || ($wasFull && ! $this->isRequiredByRole($user));
         }
 
         return ! $this->isRequiredByRole($user) && ! MfaFactor::where('user_id', $user->id)->whereNotNull('reset_at')->exists();

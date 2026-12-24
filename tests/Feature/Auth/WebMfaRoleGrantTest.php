@@ -1,6 +1,5 @@
 <?php
 
-use App\Modules\Authentication\Services\MfaService;
 use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Models\User;
@@ -25,21 +24,6 @@ function web(string $method, string $uri, array $data = []): TestResponse
     app('auth')->forgetGuards();
 
     return test()->json($method, '/api/v1/'.$uri, $data, ['Origin' => WEB_ORIGIN]);
-}
-
-function grant_role(User $user, Role $role): void
-{
-    app(AssignsRoles::class)->assign($user->fresh(), $role);
-}
-
-/** Two-step sign-in turned on from another device: nothing in this browser session changes. */
-function enroll_elsewhere(User $user): string
-{
-    $mfa = app(MfaService::class);
-    $secret = $mfa->startEnrollment($user)['secret'];
-    $mfa->confirmEnrollment($user, current_totp($secret));
-
-    return $secret;
 }
 
 /** Password then code, in the browser. */

@@ -61,6 +61,8 @@ final class MfaController
                 }
                 // Earlier refresh tokens of this device were issued before MFA: end them.
                 $revocation->revokeRefreshTokens($device);
+                // This sign-in has now given the second factor itself.
+                $device->forceFill(['mfa_verified_at' => now()])->save();
 
                 return $issuer->rotateTokens($device, $user, (string) Str::uuid7(), fullAccess: true)->toArray();
             });

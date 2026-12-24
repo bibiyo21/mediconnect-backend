@@ -1,7 +1,9 @@
 <?php
 
+use App\Modules\Authentication\Services\MfaService;
 use App\Modules\Notifications\Contracts\SendsOneTimeMessages;
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Users\Models\User;
@@ -82,6 +84,21 @@ function enroll_mfa(User $user): array
     app('auth')->forgetGuards();
 
     return [$secret, $confirm['recovery_codes'], $confirm['tokens']['access_token']];
+}
+
+function grant_role(User $user, Role $role): void
+{
+    app(AssignsRoles::class)->assign($user->fresh(), $role);
+}
+
+/** Two-step sign-in turned on from another device: nothing in the session or token under test changes. */
+function enroll_elsewhere(User $user): string
+{
+    $mfa = app(MfaService::class);
+    $secret = $mfa->startEnrollment($user)['secret'];
+    $mfa->confirmEnrollment($user, current_totp($secret));
+
+    return $secret;
 }
 
 /**

@@ -59,7 +59,7 @@ final class AttemptLogin
         }
 
         $session = $this->issuer->signInUnlessChanged(fn (string $hash) => $hash === $user->password, $request, $user, $deviceInfo,
-            $this->mfa->accessIsFull($user, mfaJustVerified: false));
+            $this->mfa->accessIsFull($user));
         if ($session === null) {
             $this->securityEvents->record(SecurityEventType::LoginFailed, $user->id);
 

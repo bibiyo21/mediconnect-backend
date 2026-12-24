@@ -15,15 +15,19 @@ final readonly class IssuedSession
         public ?CarbonImmutable $accessTokenExpiresAt = null,
         public ?string $refreshToken = null,
         public ?CarbonImmutable $refreshTokenExpiresAt = null,
+        public bool $signInAgain = false,
     ) {}
 
     /** @return array<string, mixed> */
     public function toArray(): array
     {
+        $setupRequired = ! $this->fullAccess && ! $this->signInAgain;
+
         $data = [
             'device_id' => $this->device->id,
-            // `setup_url`: where to set two-step sign-in up, when it is required and the address is configured.
-            'mfa' => ['setup_required' => ! $this->fullAccess, 'setup_url' => $this->fullAccess ? null : config('authentication.mfa.setup_url')],
+            // `setup_url`: where to set two-step sign-in up, when it is required and the address is configured. A renewal that is limited
+            // for an account that already has it says `setup_required: false` and gives no refresh token: sign in again.
+            'mfa' => ['setup_required' => $setupRequired, 'setup_url' => $setupRequired ? config('authentication.mfa.setup_url') : null],
         ];
 
         if (! $this->web) {

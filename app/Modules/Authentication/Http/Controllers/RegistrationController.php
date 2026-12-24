@@ -30,7 +30,7 @@ final class RegistrationController
             $request->identity(),
         );
 
-        $session = $issuer->signIn($request, $user, DeviceRules::from($request), $mfa->accessIsFull($user, mfaJustVerified: false));
+        $session = $issuer->signIn($request, $user, DeviceRules::from($request), $mfa->accessIsFull($user));
         $accounts->recordLogin($user);
 
         return ApiResponse::success(

@@ -18,6 +18,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $app_version
  * @property CarbonImmutable|null $last_seen_at
  * @property CarbonImmutable|null $revoked_at
+ * @property CarbonImmutable|null $mfa_verified_at token sign-ins: when this one gave the second factor; never set from the client
  * @property Carbon|null $created_at
  * @property-read User|null $user
  *
@@ -35,6 +36,7 @@ class UserDevice extends Model
             'platform' => DevicePlatform::class,
             'last_seen_at' => 'immutable_datetime',
             'revoked_at' => 'immutable_datetime',
+            'mfa_verified_at' => 'immutable_datetime',
         ];
     }
 
