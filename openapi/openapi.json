@@ -33581,8 +33581,8 @@
         "/admin/users/{userId}/mfa-reset": {
             "post": {
                 "operationId": "rbac.staffMfaReset",
-                "description": "An active SUPER_ADMIN with `security.manage_sessions`, a fresh step-up, a `reason` and an `Idempotency-Key`; never yourself. All the\naccount's sessions end and its next sign-in must set two-step verification up again. For a FINANCE_OFFICER or SUPER_ADMIN account\nthis answers 202 with a request that a different SUPER_ADMIN must approve within 72 hours. 409 `mfa_not_enrolled` or\n`request_already_pending`; 422 `not_staff` or `own_account`.",
-                "summary": "Reset the two-step verification of a staff member who lost it",
+                "description": "An active SUPER_ADMIN with `security.manage_sessions`, a fresh step-up, a `reason` and an `Idempotency-Key`; never yourself. All the\naccount's sessions end and its next sign-in must set two-step sign-in up again. For a FINANCE_OFFICER or SUPER_ADMIN account\nthis answers 202 with a request that a different SUPER_ADMIN must approve within 72 hours. 409 `mfa_not_enrolled` or\n`request_already_pending`; 422 `not_staff` or `own_account`.",
+                "summary": "Reset the two-step sign-in of a staff member who lost it",
                 "tags": [
                     "StaffMfaReset"
                 ],

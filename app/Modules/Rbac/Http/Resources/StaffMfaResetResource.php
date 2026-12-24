@@ -21,7 +21,7 @@ final class StaffMfaResetResource extends JsonResource
             /** The request a second SUPER_ADMIN approves at /admin/role-grant-requests; null when the reset is done. */
             'request_id' => $pending?->id,
             /**
-             * Where the person sets two-step verification up again, to tell them; null when not configured.
+             * Where the person sets two-step sign-in up again, to tell them; null when not configured.
              *
              * @var string|null
              */

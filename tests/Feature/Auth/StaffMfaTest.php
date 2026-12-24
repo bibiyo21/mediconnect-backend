@@ -92,7 +92,7 @@ it('lets a SUPER_ADMIN reset a staff member, ends their sessions and makes them 
     $key = (string) Str::uuid7();
 
     mfa_reset($headers, $target, $key)->assertOk()->assertExactJson(['success' => true, 'data' => ['status' => 'RESET', 'request_id' => null, 'setup_url' => null],
-        'message' => 'Two-step verification was reset. The person sets it up again at the next sign-in.', 'meta' => []]);
+        'message' => 'Two-step sign-in was reset. The person sets it up again at the next sign-in.', 'meta' => []]);
     mfa_reset($headers, $target, $key)->assertOk()->assertHeader('Idempotency-Replayed', 'true');
 
     app('auth')->forgetGuards();
