@@ -100,6 +100,8 @@ final class MemberInvitations
                 ])->save();
             }
             $this->close($invitation, InvitationStatus::Accepted, ['responded_by' => $user->id, 'clinic_member_id' => $member->id]);
+            // The membership stands either way: with the cache away this only costs a later notice, so it is reported, not shown.
+            DB::afterCommit(fn () => rescue(fn () => NotifyClinicInvitee::forgetNoticed($invitation->clinic_id, $user)));
             $this->audit->record('clinic.member_invitation_accepted', 'clinic_member_invitation', $invitation->id, clinicId: $invitation->clinic_id);
             if ($added) {
                 $this->audit->record('clinic.member_added', 'clinic_member', $member->id, ['user_id' => $user->id, 'member_role' => $invitation->member_role], clinicId: $invitation->clinic_id);
@@ -195,6 +197,20 @@ final class MemberInvitations
     private function membersAt(string $clinicId, ?string $locationId): Builder
     {
         return ClinicMember::query()->where('clinic_id', $clinicId)->where('clinic_location_id', $locationId)->where('status', 'ACTIVE');
+    }
+
+    /**
+     * Leaves out of a person's list the invitations a later removal from that clinic has ended: the rule of removedSince(), as a filter. The
+     * clinic's own list keeps them, or a new invitation being accepted would tell it that the address is the removed person's.
+     *
+     * @param  Builder<ClinicMemberInvitation>  $invitations
+     * @return Builder<ClinicMemberInvitation>
+     */
+    public function withoutEndedByRemoval(Builder $invitations, User $user): Builder
+    {
+        return $invitations->whereNotExists(fn ($removal) => $removal->selectRaw('1')->from('clinic_members')
+            ->whereColumn('clinic_members.clinic_id', 'clinic_member_invitations.clinic_id')->where('clinic_members.user_id', $user->id)
+            ->whereColumn('clinic_members.removed_at', '>=', 'clinic_member_invitations.created_at'));
     }
 
     /** Removed from the clinic at or after the invitation was sent: it must not let them back in. */

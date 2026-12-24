@@ -19,10 +19,10 @@ final class MyClinicInvitationsController
     public function index(Request $request): JsonResponse
     {
         $data = $request->validate(['page' => ['sometimes', 'integer', 'min:1'], 'per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
-        // A deleted clinic's invitations are left out, and so are those whose sender may no longer invite.
-        $open = fn () => ClinicMemberInvitation::query()->whereHas('clinic')
+        // Left out: a deleted clinic's invitations, those a later removal from the clinic ended, and those whose sender may no longer invite.
+        $open = fn () => $this->invitations->withoutEndedByRemoval(ClinicMemberInvitation::query()->whereHas('clinic')
             ->whereIn('contact_hash', MemberInvitations::hashesOf($this->user($request)))
-            ->where('status', 'PENDING')->where('expires_at', '>', now());
+            ->where('status', 'PENDING')->where('expires_at', '>', now()), $this->user($request));
         $page = $open()->whereKeyNot($this->invitations->senderLostAccess($open()->get()))->with(['clinic', 'location'])
             ->orderByDesc('created_at')->orderByDesc('id')
             ->paginate((int) ($data['per_page'] ?? 25));
