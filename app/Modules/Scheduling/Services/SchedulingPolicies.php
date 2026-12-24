@@ -5,6 +5,7 @@ namespace App\Modules\Scheduling\Services;
 use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use LogicException;
+use stdClass;
 
 /**
  * Booking rules (architecture.md §8.1), resolved field by field: the most
@@ -25,24 +26,8 @@ final class SchedulingPolicies
     /** @return array<string, int|bool|null> */
     public function resolve(string $doctorProfileId, ?string $clinicLocationId = null, ?string $serviceModeId = null, ?DateTimeInterface $at = null): array
     {
-        $at ??= now();
-        $scopes = array_filter([
-            ['SERVICE_MODE', $serviceModeId],
-            ['DOCTOR', $doctorProfileId],
-            ['CLINIC_LOCATION', $clinicLocationId],
-            ['PLATFORM', null],
-        ], fn (array $s) => $s[0] === 'PLATFORM' || $s[1] !== null);
-
         $resolved = array_fill_keys(self::FIELDS, null);
-        foreach ($scopes as [$type, $id]) {
-            $row = DB::table('scheduling_policies')->where('scope_type', $type)
-                ->when($id === null, fn ($q) => $q->whereNull('scope_id'), fn ($q) => $q->where('scope_id', $id))
-                ->where('effective_from', '<=', $at)
-                ->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>', $at))
-                ->orderByDesc('effective_from')->first();
-            if ($row === null) {
-                continue;
-            }
+        foreach ($this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at) as $row) {
             foreach (self::FIELDS as $field) {
                 if ($resolved[$field] === null && $row->{$field} !== null) {
                     $resolved[$field] = $field === 'allow_same_day' ? (bool) $row->{$field} : (int) $row->{$field};
@@ -56,5 +41,80 @@ final class SchedulingPolicies
         }
 
         return $resolved;
+    }
+
+    /**
+     * The booking, reservation fee and follow-up settings (booking-fees-design.md section 7). A single setting comes from the most specific
+     * level that sets it; each the reservation fee and the follow-up rule each come whole from the most specific level that sets them, never mixed.
+     * Null means no level says anything: today's behaviour. Nothing reads these yet.
+     *
+     * @return array{approval_mode: string|null, pay_at_clinic: bool|null, desk_methods: list<string>|null, cancellation_rule: string|null,
+     *     reservation_fee_type: string|null, reservation_fee_amount: int|null, reservation_fee_basis_points: int|null, reservation_fee_deductible: bool|null,
+     *     followup_rule: string|null, followup_basis_points: int|null, followup_applies_to: string|null, followup_scope: string|null, followup_window_days: int|null}
+     */
+    public function bookingRules(string $doctorProfileId, ?string $clinicLocationId = null, ?string $serviceModeId = null, ?DateTimeInterface $at = null): array
+    {
+        $rows = $this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at);
+        $first = function (string $field) use ($rows): ?stdClass {
+            foreach ($rows as $row) {
+                if ($row->{$field} !== null) {
+                    return $row;
+                }
+            }
+
+            return null;
+        };
+        $payAtClinic = $first('pay_at_clinic')?->pay_at_clinic;
+        $deskMethods = $first('desk_methods')?->desk_methods;
+        $fee = $first('reservation_fee_type');
+        $followup = $first('followup_rule');
+        $int = fn (mixed $value): ?int => $value === null ? null : (int) $value;
+
+        return [
+            'approval_mode' => $first('approval_mode')?->approval_mode,
+            'pay_at_clinic' => $payAtClinic === null ? null : (bool) $payAtClinic,
+            // A PostgreSQL array of plain codes, such as {CASH,CARD}.
+            'desk_methods' => $deskMethods === null ? null : explode(',', trim($deskMethods, '{}')),
+            'cancellation_rule' => $first('cancellation_rule')?->cancellation_rule,
+            'reservation_fee_type' => $fee?->reservation_fee_type,
+            'reservation_fee_amount' => $int($fee?->reservation_fee_amount),
+            'reservation_fee_basis_points' => $int($fee?->reservation_fee_basis_points),
+            'reservation_fee_deductible' => $fee?->reservation_fee_deductible === null ? null : (bool) $fee->reservation_fee_deductible,
+            'followup_rule' => $followup?->followup_rule,
+            'followup_basis_points' => $int($followup?->followup_basis_points),
+            'followup_applies_to' => $followup?->followup_applies_to,
+            'followup_scope' => $followup?->followup_scope,
+            'followup_window_days' => $int($followup?->followup_window_days),
+        ];
+    }
+
+    /**
+     * The row in force at each level that applies, most specific first.
+     *
+     * @return list<stdClass>
+     */
+    private function rows(string $doctorProfileId, ?string $clinicLocationId, ?string $serviceModeId, ?DateTimeInterface $at): array
+    {
+        $at ??= now();
+        $scopes = array_filter([
+            ['SERVICE_MODE', $serviceModeId],
+            ['DOCTOR', $doctorProfileId],
+            ['CLINIC_LOCATION', $clinicLocationId],
+            ['PLATFORM', null],
+        ], fn (array $s) => $s[0] === 'PLATFORM' || $s[1] !== null);
+
+        $rows = [];
+        foreach ($scopes as [$type, $id]) {
+            $row = DB::table('scheduling_policies')->where('scope_type', $type)
+                ->when($id === null, fn ($q) => $q->whereNull('scope_id'), fn ($q) => $q->where('scope_id', $id))
+                ->where('effective_from', '<=', $at)
+                ->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>', $at))
+                ->orderByDesc('effective_from')->first();
+            if ($row !== null) {
+                $rows[] = $row;
+            }
+        }
+
+        return $rows;
     }
 }

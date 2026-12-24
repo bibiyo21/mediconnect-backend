@@ -154,3 +154,65 @@ it('requires a membership for HMO appointments and a location for in-person ones
     expect(db_rejects(fn () => ($this->appointment)($this->location->id, 'IN_PERSON', '2026-12-04 01:00:00+00', '2026-12-04 01:20:00+00', 'CONFIRMED', ['payer_type' => 'HMO'])))->toBe('23514')
         ->and(db_rejects(fn () => ($this->appointment)(null, 'IN_PERSON', '2026-12-04 02:00:00+00', '2026-12-04 02:20:00+00')))->toBe('23514');
 });
+
+/** A clinic location policy row with the given values, straight into the table. */
+function policy_row(array $values): void
+{
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC_LOCATION', 'scope_id' => (string) Str::uuid7(), 'effective_from' => '2026-01-01 00:00:00+00', ...$values]);
+}
+
+it('accepts complete booking settings', function (array $values) {
+    expect(db_rejects(fn () => policy_row($values)))->toBeNull();
+})->with([
+    'none set' => [[]],
+    'no fee' => [['reservation_fee_type' => 'NONE', 'approval_mode' => 'AUTO', 'pay_at_clinic' => true, 'desk_methods' => '{CASH,CARD,BANK_TRANSFER,OTHER}']],
+    'fixed fee' => [['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 1, 'reservation_fee_deductible' => false]],
+    'whole price as a percentage' => [['reservation_fee_type' => 'PERCENT', 'reservation_fee_basis_points' => 10000, 'reservation_fee_deductible' => true]],
+    'deadline with hours' => [['cancellation_rule' => 'DEADLINE', 'free_cancellation_hours' => 0]],
+    'standard follow-up' => [['followup_rule' => 'STANDARD']],
+    'waived follow-up, any earlier visit' => [['followup_rule' => 'WAIVED', 'followup_applies_to' => 'ANY_SERVICE', 'followup_scope' => 'DOCTOR']],
+    'reduced follow-up' => [['followup_rule' => 'REDUCED', 'followup_basis_points' => 1, 'followup_applies_to' => 'FOLLOW_UP_SERVICES', 'followup_scope' => 'CLINIC', 'followup_window_days' => 3650]],
+]);
+
+it('rejects booking settings that are incomplete or contradict themselves', function (array $values) {
+    expect(db_rejects(fn () => policy_row($values)))->toBe('23514');
+})->with(function () {
+    $fixed = ['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => true];
+    $percent = ['reservation_fee_type' => 'PERCENT', 'reservation_fee_basis_points' => 2000, 'reservation_fee_deductible' => true];
+    $reduced = ['followup_rule' => 'REDUCED', 'followup_basis_points' => 5000, 'followup_applies_to' => 'ANY_SERVICE', 'followup_scope' => 'CLINIC'];
+
+    return [
+        'unknown approval mode' => [['approval_mode' => 'SOMETIMES']],
+        'unknown fee type' => [['reservation_fee_type' => 'HALF']],
+        'fixed without amount' => [[...$fixed, 'reservation_fee_amount' => null]],
+        'fixed of nothing' => [[...$fixed, 'reservation_fee_amount' => 0]],
+        'fixed below zero' => [[...$fixed, 'reservation_fee_amount' => -1]],
+        'fixed with a percentage' => [[...$fixed, 'reservation_fee_basis_points' => 1000]],
+        'fixed without deductibility' => [[...$fixed, 'reservation_fee_deductible' => null]],
+        'percentage without basis points' => [[...$percent, 'reservation_fee_basis_points' => null]],
+        'percentage of zero' => [[...$percent, 'reservation_fee_basis_points' => 0]],
+        'percentage above the price' => [[...$percent, 'reservation_fee_basis_points' => 10001]],
+        'percentage with an amount' => [[...$percent, 'reservation_fee_amount' => 100]],
+        'percentage without deductibility' => [[...$percent, 'reservation_fee_deductible' => null]],
+        'no fee with an amount' => [['reservation_fee_type' => 'NONE', 'reservation_fee_amount' => 100]],
+        'amount without a type' => [['reservation_fee_amount' => 100]],
+        'basis points without a type' => [['reservation_fee_basis_points' => 100]],
+        'deductibility without a type' => [['reservation_fee_deductible' => true]],
+        'no desk method at all' => [['desk_methods' => '{}']],
+        'unknown desk method' => [['desk_methods' => '{CASH,CRYPTO}']],
+        'empty desk method' => [['desk_methods' => '{NULL}']],
+        'unknown cancellation rule' => [['cancellation_rule' => 'NEVER']],
+        'deadline without hours' => [['cancellation_rule' => 'DEADLINE']],
+        'unknown follow-up rule' => [['followup_rule' => 'FREE']],
+        'reduced without basis points' => [[...$reduced, 'followup_basis_points' => null]],
+        'reduced by too much' => [[...$reduced, 'followup_basis_points' => 10001]],
+        'reduced without the visits it applies to' => [[...$reduced, 'followup_applies_to' => null]],
+        'reduced without where the earlier visit counts' => [[...$reduced, 'followup_scope' => null]],
+        'waived with basis points' => [[...$reduced, 'followup_rule' => 'WAIVED']],
+        'standard with a period' => [['followup_rule' => 'STANDARD', 'followup_window_days' => 30]],
+        'a period without a rule' => [['followup_window_days' => 30]],
+        'a period of zero days' => [[...$reduced, 'followup_window_days' => 0]],
+        'unknown visits' => [[...$reduced, 'followup_applies_to' => 'EVERY']],
+        'unknown earlier-visit place' => [[...$reduced, 'followup_scope' => 'CITY']],
+    ];
+});
