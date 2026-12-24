@@ -4,6 +4,7 @@ namespace App\Modules\Reporting\Services;
 
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Doctors\Models\DoctorProfile;
+use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Models\User;
 use Illuminate\Database\Query\Builder;
 
@@ -17,12 +18,7 @@ final class ReportScope
 
     public function isGlobal(User $user, string $permission): bool
     {
-        if (! $user->can($permission)) {
-            return false;
-        }
-
-        // SUPER_ADMIN holds every permission this report asks about (config rbac.super_admin_excluded is clinical only).
-        return $user->getRoleNames()->contains(fn (string $role) => $role === 'SUPER_ADMIN' || $this->grant($role, $permission) === 'G');
+        return $user->can($permission) && Role::anyHoldsGlobally($user->getRoleNames()->all(), $permission);
     }
 
     public function doctorId(User $user, string $permission): ?string

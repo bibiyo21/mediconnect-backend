@@ -21,8 +21,11 @@ use Illuminate\Http\Resources\Json\JsonResource;
  */
 final class ClinicManagementResource extends JsonResource
 {
-    /** @param array{update: bool, manage_hours: bool, manage_staff: bool, manage_doctors: bool} $abilities */
-    public function __construct(Clinic $clinic, private readonly array $abilities)
+    /**
+     * @param  array{update: bool, manage_hours: bool, manage_staff: bool, manage_doctors: bool}  $abilities
+     * @param  list<string>|null  $memberLocations  ClinicGuard::memberListLocations(); required, so no answer can forget it
+     */
+    public function __construct(Clinic $clinic, private readonly array $abilities, private readonly ?array $memberLocations)
     {
         parent::__construct($clinic);
     }
@@ -67,16 +70,19 @@ final class ClinicManagementResource extends JsonResource
                 'is_closed' => $h->is_closed, 'special_opens_at' => $h->special_opens_at !== null ? substr($h->special_opens_at, 0, 5) : null,
                 'special_closes_at' => $h->special_closes_at !== null ? substr($h->special_closes_at, 0, 5) : null,
             ])->values()->all(),
-            'members' => $c->members->where('status', 'ACTIVE')->map(fn (ClinicMember $m) => [
-                'id' => $m->id,
-                'user_id' => $m->user_id,
-                'name' => trim(($m->user->profile->first_name ?? '').' '.($m->user->profile->last_name ?? '')) ?: null,
-                'email' => $m->user->email,
-                'mobile_masked' => $m->user->mobile_e164 ? PhoneNumber::parse($m->user->mobile_e164)->masked() : null,
-                'member_role' => $m->member_role,
-                'clinic_location_id' => $m->clinic_location_id,
-                'joined_at' => $m->joined_at?->toIso8601ZuluString(),
-            ])->values()->all(),
+            'members' => $c->members->where('status', 'ACTIVE')
+                ->filter(fn (ClinicMember $m) => $this->memberLocations === null
+                    || ($this->memberLocations !== [] && ($m->clinic_location_id === null || in_array($m->clinic_location_id, $this->memberLocations, true))))
+                ->map(fn (ClinicMember $m) => [
+                    'id' => $m->id,
+                    'user_id' => $m->user_id,
+                    'name' => trim(($m->user->profile->first_name ?? '').' '.($m->user->profile->last_name ?? '')) ?: null,
+                    'email' => $m->user->email,
+                    'mobile_masked' => $m->user->mobile_e164 ? PhoneNumber::parse($m->user->mobile_e164)->masked() : null,
+                    'member_role' => $m->member_role,
+                    'clinic_location_id' => $m->clinic_location_id,
+                    'joined_at' => $m->joined_at?->toIso8601ZuluString(),
+                ])->values()->all(),
             'abilities' => $this->abilities,
         ];
     }

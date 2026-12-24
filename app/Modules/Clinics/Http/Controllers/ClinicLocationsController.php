@@ -115,6 +115,6 @@ final class ClinicLocationsController
 
     private function respond(Request $request, Clinic $clinic, int $status = 200): JsonResponse
     {
-        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic->refresh()), $this->guard->abilities($request, $clinic->id)), status: $status);
+        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic->refresh()), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)), status: $status);
     }
 }

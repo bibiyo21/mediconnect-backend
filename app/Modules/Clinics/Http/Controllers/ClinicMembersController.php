@@ -69,7 +69,7 @@ final class ClinicMembersController
             $this->audit->record('clinic.member_added', 'clinic_member', $member->id, ['user_id' => $user->id, 'member_role' => $role->value], clinicId: $clinic->id);
         });
 
-        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id)), status: 201);
+        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)), status: 201);
     }
 
     public function destroy(Request $request, string $clinicId, string $memberId): JsonResponse
@@ -101,7 +101,7 @@ final class ClinicMembersController
             $this->realtime->terminateForUser($member->user_id, 'membership_removed');
         });
 
-        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id)));
+        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)));
     }
 
     private function findAccount(AddMemberRequest $request): User

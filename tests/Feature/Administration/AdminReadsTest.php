@@ -41,7 +41,7 @@ it('answers the six admin reads for an administrator only', function () {
     // The medical administrator may read users (matrix: users.view), but nothing of the HMO directory.
     hmo_call('GET', "admin/users/{$admin->id}", $medical)->assertOk();
     foreach ($reads as $read) {
-        // A clinic manager holds users.view in the matrix only for their own staff list; that case is not asserted here (reported).
+        // A clinic manager holds users.view in the matrix only for their own staff list; AdminUsersScopeTest asserts the refusal here.
         $others = str_starts_with($read, 'admin/users') ? [$doctor, $patient] : [$medical, $manager, $doctor, $patient];
         foreach ($others as $who) {
             hmo_call('GET', $read, $who)->assertForbidden();

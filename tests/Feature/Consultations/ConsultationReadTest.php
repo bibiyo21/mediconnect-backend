@@ -1,6 +1,8 @@
 <?php
 
 use App\Modules\Consultations\Models\Consultation;
+use App\Modules\Consultations\Services\ConsultationScope;
+use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use Database\Seeders\SpecialtySeeder;
 use Illuminate\Support\Facades\DB;
@@ -280,4 +282,16 @@ it('records the ids of the listed consultations on the global list audit row (L-
 
     $changes = json_decode((string) DB::table('audit_logs')->where('action', 'consultations.listed')->value('changes'), true);
     expect($changes['consultation_ids'])->toBe([$consultation]);
+});
+
+it('does not make a SUPER_ADMIN a platform-wide consultation reader through another role that holds consultations.view', function () {
+    $user = account(Role::SuperAdmin);
+    app(AssignsRoles::class)->assign($user, Role::ClinicStaff);
+    $user = $user->refresh();
+
+    // can() is true through CLINIC_STAFF (scope AC); SUPER_ADMIN does not hold it (rbac.super_admin_excluded).
+    expect($user->can('consultations.view'))->toBeTrue()
+        ->and(app(ConsultationScope::class)->for($user)->global)->toBeFalse()
+        ->and(Role::anyHoldsGlobally(['SUPER_ADMIN'], 'consultations.view'))->toBeFalse()
+        ->and(Role::anyHoldsGlobally(['SUPER_ADMIN'], 'users.view'))->toBeTrue();
 });

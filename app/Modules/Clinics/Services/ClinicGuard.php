@@ -64,6 +64,20 @@ final class ClinicGuard
         ];
     }
 
+    /**
+     * Whose membership rows (with contact details) the caller may see: null = all of them; otherwise clinic-wide rows and rows at these
+     * locations; an empty list = none. Needs `users.view` for the clinic (rbac-permissions.md §5), which clinic staff do not hold.
+     *
+     * @return list<string>|null
+     */
+    public function memberListLocations(Request $request, string $clinicId): ?array
+    {
+        $user = $this->user($request);
+
+        // Clinic-wide first: a clinic with no location yet has no location ids, and its manager still sees the list.
+        return $this->access->allowsClinicWide($user, 'users.view', $clinicId) ? null : $this->access->allowedLocationIds($user, 'users.view', $clinicId);
+    }
+
     private function user(Request $request): User
     {
         /** @var User $user */

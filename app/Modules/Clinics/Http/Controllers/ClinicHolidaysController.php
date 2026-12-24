@@ -28,7 +28,7 @@ final class ClinicHolidaysController
         $holiday = $clinic->holidays()->create($request->validated());
         $this->audit->record('clinic.holiday_created', 'clinic_holiday', $holiday->id, ['date' => $holiday->date->toDateString()], clinicId: $clinic->id);
 
-        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id)), status: 201);
+        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)), status: 201);
     }
 
     public function destroy(Request $request, string $clinicId, string $holidayId): JsonResponse
@@ -43,6 +43,6 @@ final class ClinicHolidaysController
         $holiday->delete();
         $this->audit->record('clinic.holiday_deleted', 'clinic_holiday', $holidayId, ['date' => $holiday->date->toDateString()], clinicId: $clinic->id);
 
-        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id)));
+        return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)));
     }
 }

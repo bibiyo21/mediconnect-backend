@@ -55,7 +55,7 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
         Route::get('doctor-assignments/{assignmentId}/walkin-policy', [WalkInPolicyController::class, 'show'])->whereUuid('assignmentId')->middleware('throttle:walkin-read');
         Route::patch('doctor-assignments/{assignmentId}/walkin-policy', [WalkInPolicyController::class, 'update'])->whereUuid('assignmentId')->middleware('throttle:walkin-write');
 
-        Route::post('members', [ClinicMembersController::class, 'store']);
+        Route::post('members', [ClinicMembersController::class, 'store'])->middleware('throttle:clinic-member-add');
         Route::delete('members/{memberId}', [ClinicMembersController::class, 'destroy'])->whereUuid('memberId');
     });
 });

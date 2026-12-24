@@ -72,7 +72,7 @@ final class AdminClinicsController
             return $clinic;
         });
 
-        return ApiResponse::success(new ClinicManagementResource($this->load($clinic), $guard->abilities($request, $clinic->id)), status: 201);
+        return ApiResponse::success(new ClinicManagementResource($this->load($clinic), $guard->abilities($request, $clinic->id), $guard->memberListLocations($request, $clinic->id)), status: 201);
     }
 
     private function uniqueSlug(string $name): string

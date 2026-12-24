@@ -11,6 +11,9 @@ use App\Modules\Clinics\Models\ClinicService;
 use App\Modules\Clinics\Models\DoctorClinicAssignment;
 use App\Modules\Clinics\Observers\DirectoryObserver;
 use App\Modules\Clinics\Services\ClinicAccessService;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 
@@ -27,6 +30,8 @@ final class ClinicsServiceProvider extends ServiceProvider
         foreach ([Clinic::class, ClinicLocation::class, ClinicService::class, DoctorClinicAssignment::class, ClinicOperatingHour::class, ClinicHoliday::class] as $model) {
             $model::observe(DirectoryObserver::class);
         }
+        // Stopgap for review userscope M-1: adding a member looks up an account by email or mobile. 30 an hour per user.
+        RateLimiter::for('clinic-member-add', fn (Request $request) => Limit::perHour(30)->by('clinic-member-add:'.$request->user()?->getAuthIdentifier()));
         Route::middleware('api')->prefix('api/v1')->group(__DIR__.'/../Routes/api.php');
     }
 }

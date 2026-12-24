@@ -38,7 +38,7 @@ final class ClinicManagementController
     {
         $clinic = $this->guard->authorize($request, 'clinics.view', $clinicId);
 
-        return ApiResponse::success(new ClinicManagementResource(self::loaded($clinic), $this->guard->abilities($request, $clinic->id)));
+        return ApiResponse::success(new ClinicManagementResource(self::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)));
     }
 
     public function update(UpdateClinicRequest $request, string $clinicId): JsonResponse
@@ -54,7 +54,7 @@ final class ClinicManagementController
             $this->audit->record('clinic.updated', 'clinic', $clinic->id, ['fields' => $changed], clinicId: $clinic->id);
         }
 
-        return ApiResponse::success(new ClinicManagementResource(self::loaded($clinic), $this->guard->abilities($request, $clinic->id)));
+        return ApiResponse::success(new ClinicManagementResource(self::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)));
     }
 
     public static function loaded(Clinic $clinic): Clinic

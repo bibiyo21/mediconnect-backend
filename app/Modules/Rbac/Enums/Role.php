@@ -21,14 +21,19 @@ enum Role: string
 
     /**
      * Whether the matrix (config/rbac.php) gives any of these roles the permission platform-wide (G). Only the scope is read: check `can()`
-     * too, which also applies what SUPER_ADMIN does not hold. A missing or unknown scope or role is refused.
+     * too (permissions held directly or not yet seeded). SUPER_ADMIN counts only for what it holds (`rbac.super_admin_excluded`), so another
+     * role's `can()` cannot make it a platform-wide reader of clinical content. A missing or unknown scope or role is refused.
      *
      * @param  array<array-key, string>  $roleNames
      */
     public static function anyHoldsGlobally(array $roleNames, string $permission): bool
     {
         // Permission names contain dots, so config() dot notation cannot reach them.
-        return array_any($roleNames, fn (string $role) => $role === self::SuperAdmin->value || (((array) config("rbac.grants.{$role}", []))[$permission] ?? null) === 'G');
+        $superAdminHolds = ! in_array($permission, (array) config('rbac.super_admin_excluded'), true);
+
+        return array_any($roleNames, fn (string $role) => $role === self::SuperAdmin->value
+            ? $superAdminHolds
+            : (((array) config("rbac.grants.{$role}", []))[$permission] ?? null) === 'G');
     }
 
     /** Roles that must use MFA (rbac-permissions.md §2). */

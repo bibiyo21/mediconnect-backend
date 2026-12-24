@@ -9,6 +9,7 @@ use App\Modules\Consultations\Models\Consultation;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Patients\Models\Dependent;
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -91,10 +92,7 @@ final class ConsultationScope
     /** A global-scope role holds consultations.view with scope G in config/rbac.php. */
     private function globalReader(User $user): bool
     {
-        // The permission key holds a dot, so it is read from the role's array, not by dot notation.
-        $grants = config('rbac.grants');
-
-        return $user->getRoleNames()->contains(fn (string $role): bool => ($grants[$role]['consultations.view'] ?? null) === 'G');
+        return $user->can('consultations.view') && Role::anyHoldsGlobally($user->getRoleNames()->all(), 'consultations.view');
     }
 
     /** @return list<string> the locations where the user may read consultations as clinic staff */
