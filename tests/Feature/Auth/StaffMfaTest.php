@@ -1,6 +1,10 @@
 <?php
 
+use App\Modules\Authentication\Services\MfaReset;
+use App\Modules\Authentication\Services\MfaService;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Rbac\Services\RoleGrantNotices;
+use App\Modules\Rbac\Services\RoleGrantRequests;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -304,3 +308,7 @@ it('refuses a code confirmed right after a reset, before any new setup, without 
 
     $this->postJson('/api/v1/auth/mfa/totp/confirm', ['code' => '123456'], $limited)->assertStatus(422);
 });
+
+it('calls it two-step sign-in in its notices and refusals', function (string $class) {
+    expect(file_get_contents((new ReflectionClass($class))->getFileName()))->not->toContain('two-step verification')->not->toContain('Two-step verification');
+})->with([MfaReset::class, MfaService::class, RoleGrantNotices::class, RoleGrantRequests::class]);

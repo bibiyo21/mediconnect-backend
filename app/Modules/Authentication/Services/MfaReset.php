@@ -11,7 +11,7 @@ use PragmaRX\Google2FA\Google2FA;
 
 final class MfaReset implements ResetsMfa
 {
-    private const NOTICE = 'Two-step verification on your MediConnect account was reset and you were signed out. Set it up again at your next sign-in. If you did not expect this, contact your administrator.';
+    private const NOTICE = 'Two-step sign-in on your MediConnect account was reset and you were signed out. Set it up again at your next sign-in. If you did not expect this, contact your administrator.';
 
     public function __construct(
         private readonly MfaService $mfa,

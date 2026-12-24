@@ -30,7 +30,7 @@ final class MfaService
 {
     private const WINDOW = 1; // accept the previous/next 30-second step for clock drift
 
-    private const CODES_NOTICE = 'New recovery codes were made for two-step verification on your MediConnect account. The old ones no longer work. If you did not do this, contact your administrator.';
+    private const CODES_NOTICE = 'New recovery codes were made for two-step sign-in on your MediConnect account. The old ones no longer work. If you did not do this, contact your administrator.';
 
     public function __construct(
         private readonly Google2FA $google2fa,

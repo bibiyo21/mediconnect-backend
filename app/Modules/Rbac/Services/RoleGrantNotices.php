@@ -29,11 +29,11 @@ final class RoleGrantNotices
 
     public const RESET_TITLE = 'Sign-in security reset';
 
-    public const RESET_BODY = 'Two-step verification on your account was reset. Set it up again when you sign in. Contact your administrator if you did not expect this.';
+    public const RESET_BODY = 'Two-step sign-in on your account was reset. Set it up again when you sign in. Contact your administrator if you did not expect this.';
 
-    public const ADMIN_RESET_BODY = 'A two-step verification reset was carried out. Open MediConnect to review it. Tell the other SUPER_ADMINs if you did not expect this.';
+    public const ADMIN_RESET_BODY = 'A two-step sign-in reset was carried out. Open MediConnect to review it. Tell the other SUPER_ADMINs if you did not expect this.';
 
-    public const RESET_REQUESTED_BODY = 'A reset of your two-step verification was requested. Contact your administrator now if you did not ask for it.';
+    public const RESET_REQUESTED_BODY = 'A reset of your two-step sign-in was requested. Contact your administrator now if you did not ask for it.';
 
     public function __construct(private readonly SendsNotifications $notifications) {}
 

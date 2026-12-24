@@ -64,7 +64,7 @@ final class RoleGrantRequests
     public function resetMfa(User $actor, string $targetUserId, string $reason): ?RoleGrantRequest
     {
         if ($actor->id === $targetUserId) {
-            throw RoleGrantRefused::field('user_id', 'own_account', 'You cannot reset your own two-step verification.');
+            throw RoleGrantRefused::field('user_id', 'own_account', 'You cannot reset your own two-step sign-in.');
         }
 
         return DB::transaction(function () use ($actor, $targetUserId, $reason) {
@@ -90,7 +90,7 @@ final class RoleGrantRequests
     private function applyMfaReset(User $target, array $audit): void
     {
         if (! $this->mfa->isEnrolled($target)) {
-            throw new RoleGrantRefused('mfa_not_enrolled', 'This account has no two-step verification to reset.', ErrorCode::InvalidStateTransition);
+            throw new RoleGrantRefused('mfa_not_enrolled', 'This account has no two-step sign-in to reset.', ErrorCode::InvalidStateTransition);
         }
         $this->mfa->reset($target);
         $this->audit->record('user.mfa_reset', 'user', $target->id, $audit);
@@ -125,7 +125,7 @@ final class RoleGrantRequests
             } elseif (! $target->hasRole($role->value) && ! ($action === self::MFA_RESET && $this->lostRecently($target, $role))) {
                 throw RoleGrantRefused::field('user_id', 'does_not_hold_role', 'This account does not hold the role.');
             } elseif ($action === self::MFA_RESET && ! $this->mfa->isEnrolled($target)) {
-                throw new RoleGrantRefused('mfa_not_enrolled', 'This account has no two-step verification to reset.', ErrorCode::InvalidStateTransition);
+                throw new RoleGrantRefused('mfa_not_enrolled', 'This account has no two-step sign-in to reset.', ErrorCode::InvalidStateTransition);
             }
             // An old request that nobody decided is closed first, so it does not block a new one. The user row is already locked (L-1 order).
             RoleGrantRequest::query()->where('target_user_id', $target->id)->where('role', $role->value)->where('action', $action)->where('status', 'PENDING')
