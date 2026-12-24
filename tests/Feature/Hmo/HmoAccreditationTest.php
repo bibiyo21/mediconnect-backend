@@ -292,3 +292,20 @@ it('caps accreditation submissions per location: one waiting row per HMO, an ope
     DB::table('hmo_clinic_accreditations')->update(['created_at' => now()->subHours(25)]);
     $submit($c, '2026-02-01')->assertStatus(201);
 });
+
+it('lets no other clinic end an accreditation (T1)', function () {
+    [$clinic, $location, $manager] = clinic_with_manager();
+    [$otherClinic, $otherLocation, $otherManager] = clinic_with_manager('Cruz Medical Clinic');
+    $hmo = hmo_org();
+    $id = hmo_call('POST', "clinics/{$clinic}/locations/{$location}/hmo-accreditations", $manager, ['hmo_id' => $hmo, 'effective_from' => now('Asia/Manila')->toDateString()])->assertStatus(201)->json('data.id');
+    // Published, so that an end would be seen by patients.
+    DB::table('hmo_clinic_accreditations')->where('id', $id)->update(['verification_status' => 'VERIFIED']);
+    $before = DB::table('hmo_clinic_accreditations')->where('id', $id)->first();
+    $public = hmo_call('GET', "clinics/{$clinic}/accredited-hmos", [])->assertOk()->assertJsonCount(1, 'data')->json('data');
+
+    hmo_call('DELETE', "clinics/{$clinic}/locations/{$location}/hmo-accreditations/{$id}", $otherManager)->assertStatus(403);
+    hmo_call('DELETE', "clinics/{$otherClinic}/locations/{$otherLocation}/hmo-accreditations/{$id}", $otherManager)->assertStatus(404);
+
+    expect(DB::table('hmo_clinic_accreditations')->where('id', $id)->first())->toEqual($before)
+        ->and(hmo_call('GET', "clinics/{$clinic}/accredited-hmos", [])->json('data'))->toBe($public);
+});

@@ -3,6 +3,7 @@
 use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
+use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Contracts\PaymentGatewayInterface;
 use App\Modules\Payments\DTOs\GatewayRefund;
@@ -13,24 +14,32 @@ use App\Modules\Payments\Exceptions\PaymentNotAllowed;
 use App\Modules\Payments\Exceptions\RefundNotDecidable;
 use App\Modules\Payments\Gateways\FakePaymentGateway;
 use App\Modules\Payments\Jobs\ProcessPaymentWebhook;
+use App\Modules\Payments\Jobs\ScanRefundProof;
 use App\Modules\Payments\Services\FinanceActions;
 use App\Modules\Payments\Services\PaymentCheckout;
 use App\Modules\Payments\Services\PaymentSettlement;
 use App\Modules\Payments\Services\RefundDecisions;
 use App\Modules\Payments\Services\SystemRefunds;
+use App\Modules\Payouts\Exceptions\PayoutRefused;
+use App\Modules\Payouts\Services\PayoutAccounts;
+use App\Modules\Payouts\Services\PayoutOperations;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Exceptions\SlotBusy;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
 use App\Modules\Scheduling\Services\SlotHolds;
 use App\Modules\Users\Models\User;
+use App\Shared\Contracts\MalwareScanner;
 use Carbon\CarbonImmutable;
 use Database\Seeders\RbacSeeder;
 use Database\Seeders\SchedulingPolicySeeder;
 use Database\Seeders\SpecialtySeeder;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Tests\Support\FakeMalwareScanner;
 use Tests\Support\ScriptedRefundProvider;
 
 /*
@@ -462,4 +471,111 @@ it('keeps one outcome when the payer cancels while the money is being captured (
     } elseif ($payment->paid_at !== null) {
         expect(DB::table('refunds')->pluck('reason_code')->all())->toBe(['PAYMENT_CANCELLED_BY_PAYER']);
     }
+});
+
+/**
+ * A cancellation refund the provider refused, with a MANUAL_RETURN request whose proof is clean, waiting for a second person.
+ *
+ * @return array{0: string, 1: string} refund id, request id
+ */
+function manual_return_waiting(string $paymentId, string $providerPaymentId, string $appointmentId, User $patient): array
+{
+    Storage::fake((string) config('mediconnect.credentials.disk'));
+    app()->instance(MalwareScanner::class, new FakeMalwareScanner);
+    app(PaymentSettlement::class)->sync($paymentId, ConfirmedVia::Webhook);
+    app(AppointmentActions::class)->cancel($appointmentId, $patient, CancellationReason::Other);
+    $refund = (string) DB::table('refunds')->value('id');
+    fake_gateway()->settleRefund($providerPaymentId, $refund, 'FAILED');
+    app(RefundDecisions::class)->approve($refund, account(Role::FinanceOfficer), 'Checked the cancellation');
+    app(SystemRefunds::class)->send($refund);
+    app(FinanceActions::class)->request($refund, account(Role::FinanceOfficer), ['action' => 'MANUAL_RETURN', 'reason' => 'Returned by bank transfer', 'method' => 'BANK_TRANSFER', 'reference' => 'SYN-TRF-001', 'returned_on' => now('Asia/Manila')->toDateString()],
+        UploadedFile::fake()->createWithContent('slip.pdf', '%PDF-1.4 synthetic transfer slip'));
+    $action = (string) DB::table('refund_actions')->value('id');
+    app()->call([new ScanRefundProof($action), 'handle']);
+    expect(DB::table('refunds')->value('status'))->toBe('FAILED')->and(DB::table('refund_actions')->value('proof_scan_status'))->toBe('CLEAN');
+
+    return [$refund, $action];
+}
+
+/** True when this officer's approval counted. */
+function approve_return(string $refundId, string $actionId): Closure
+{
+    $staff = account(Role::FinanceOfficer);
+
+    return function () use ($refundId, $actionId, $staff) {
+        try {
+            app(FinanceActions::class)->approve($refundId, $actionId, $staff, 'Agreed');
+
+            return true;
+        } catch (RefundNotDecidable) {
+            return false;
+        }
+    };
+}
+
+/** The money went back once and the doctor's share was released once. */
+function returned_once(): void
+{
+    expect(DB::table('refunds')->value('status'))->toBe('SUCCEEDED')
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'REFUND')->count())->toBe(1)
+        ->and(DB::table('payment_transactions')->where('transaction_type', 'ADJUSTMENT')->count())->toBe(1);
+}
+
+it('returns a refused cancellation refund by hand once when two officers approve at once (review 6P-12 n-3)', function () {
+    [$refund, $action] = manual_return_waiting($this->payment->id, (string) $this->payment->provider_payment_id, $this->appointment, $this->user);
+
+    $results = wi_race([approve_return($refund, $action), approve_return($refund, $action)]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(array_values(array_filter(array_column($results, 'ok'))))->toBe([true])
+        ->and(DB::table('audit_logs')->where('action', 'refunds.action_approved')->count())->toBe(1);
+    returned_once();
+});
+
+it('returns it once when the provider names it sent while the approval runs (review 6P-12 n-3)', function () {
+    $pid = (string) $this->payment->provider_payment_id;
+    [$refund, $action] = manual_return_waiting($this->payment->id, $pid, $this->appointment, $this->user);
+    fake_gateway()->settleRefund($pid, $refund, 'SUCCEEDED');
+    $check = function () use ($refund) {
+        app(SystemRefunds::class)->send($refund);
+
+        return true;
+    };
+
+    $results = wi_race([approve_return($refund, $action), $check]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok']);
+    returned_once();
+});
+
+it('never pays the doctor the share of a refund being returned by hand, whichever of approval and payout wins (review 6P-12 n-3)', function () {
+    [$refund, $action] = manual_return_waiting($this->payment->id, (string) $this->payment->provider_payment_id, $this->appointment, $this->user);
+    config(['payouts.account_change_hold_hours' => 0, 'payouts.hold_days_after_completion' => 0]); // so the cancelled booking is old enough to be paid
+    $doctor = DoctorProfile::query()->findOrFail(DB::table('appointments')->where('id', $this->appointment)->value('doctor_profile_id'));
+    [$maker, $checker] = [account(Role::FinanceOfficer), account(Role::FinanceOfficer)];
+    $account = app(PayoutAccounts::class)->set($doctor->id, ['method' => 'BANK', 'bank_code' => 'BDO', 'account_name' => 'Ana Santos', 'account_number' => PAYOUT_ACCOUNT_NUMBER], $maker, 'Verified against the letter');
+    app(PayoutAccounts::class)->verify($doctor->id, $account->id, $checker, 'Checked the holder name and last four digits');
+    $share = account_balance('DOCTOR_PAYABLE', $doctor->id); // of the cancelled booking, still on the books
+    earn($doctor, 100000);
+    expect($share)->toBeGreaterThan(0)->and(app(PayoutOperations::class)->withdrawable($doctor->id))->toBe(100000);
+    $payout = function (int $amount) use ($doctor, $maker) {
+        return function () use ($doctor, $maker, $amount) {
+            try {
+                app(PayoutOperations::class)->create($doctor->id, $amount, $maker);
+
+                return true;
+            } catch (PayoutRefused) {
+                return false;
+            }
+        };
+    };
+
+    // One payout asks for the doctor's other money, one for that plus the share being returned.
+    $results = wi_race([approve_return($refund, $action), $payout(100000 + $share), $payout(100000)]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok', 'ok'])
+        ->and(array_column($results, 'ok'))->toBe([true, false, true])
+        ->and((int) DB::table('doctor_payouts')->sum('net_amount'))->toBe(100000)
+        ->and(account_balance('DOCTOR_PAYABLE', $doctor->id))->toBe(0);
+    returned_once();
 });

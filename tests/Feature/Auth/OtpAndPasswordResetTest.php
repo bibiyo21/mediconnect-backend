@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Testing\TestResponse;
 
 beforeEach(function () {
     seed_roles();
@@ -324,4 +325,76 @@ it('verifies the signed-in user\'s own mobile number', function () {
     $this->postJson('/api/v1/auth/verify-mobile', ['verification_token' => $token], bearer($access))->assertOk();
 
     expect($user->refresh()->mobile_verified_at)->not->toBeNull();
+});
+
+/** A signed-in patient with an unverified email address. @return array{0: User, 1: string} */
+function unverified_email_account(): array
+{
+    $user = account(Role::Patient);
+    $user->forceFill(['email_verified_at' => null])->save();
+
+    return [$user, native_login($user)->json('data.tokens.access_token')];
+}
+
+/** A verification token from the public or signed-in OTP routes. */
+function email_token(string $purpose, string $email, string $access): string
+{
+    app('auth')->forgetGuards();
+    $challenge = test()->postJson('/api/v1/auth/otp', ['purpose' => $purpose], bearer($access))->assertStatus(202)->json('data.challenge_id');
+
+    return test()->postJson('/api/v1/auth/otp/verify', ['challenge_id' => $challenge, 'code' => test()->messages->lastCodeFor($email)])->assertOk()->json('data.verification_token');
+}
+
+function verify_email(string $token, string $access): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson('/api/v1/auth/verify-email', ['verification_token' => $token], bearer($access));
+}
+
+it('verifies the signed-in user\'s own email address once (T2)', function () {
+    [$user, $access] = unverified_email_account();
+    $token = email_token('VERIFY_EMAIL', $user->email, $access);
+
+    verify_email($token, $access)->assertOk();
+    expect($user->refresh()->email_verified_at)->not->toBeNull();
+
+    $user->forceFill(['email_verified_at' => null])->save();
+    verify_email($token, $access)->assertStatus(422);
+    expect($user->refresh()->email_verified_at)->toBeNull();
+});
+
+it('does not verify an email address with a token for another purpose (T2)', function () {
+    [$user, $access] = unverified_email_account();
+    $token = request_reset($user->email);
+    $token = $this->postJson('/api/v1/auth/otp/verify', ['challenge_id' => $token, 'code' => $this->messages->lastCodeFor($user->email)])->assertOk()->json('data.verification_token');
+
+    verify_email($token, $access)->assertStatus(422);
+    expect($user->refresh()->email_verified_at)->toBeNull();
+});
+
+it('does not verify an email address with another account\'s token (T2)', function () {
+    [$owner, $ownerAccess] = unverified_email_account();
+    [$user, $access] = unverified_email_account();
+    $token = email_token('VERIFY_EMAIL', $owner->email, $ownerAccess);
+
+    verify_email($token, $access)->assertStatus(422);
+
+    // The same address moved to another account: the token still belongs to the account that asked for it.
+    $address = $owner->email;
+    $owner->forceFill(['email' => 'moved-'.$address])->save();
+    $user->forceFill(['email' => $address])->save();
+    verify_email($token, $access)->assertStatus(422);
+
+    expect($user->refresh()->email_verified_at)->toBeNull()->and($owner->refresh()->email_verified_at)->toBeNull();
+});
+
+it('does not verify an email address with an expired token (T2)', function () {
+    [$user, $access] = unverified_email_account();
+    $token = email_token('VERIFY_EMAIL', $user->email, $access);
+
+    $this->travel((int) config('authentication.otp.verification_token_minutes') + 1)->minutes();
+
+    verify_email($token, $access)->assertStatus(422);
+    expect($user->refresh()->email_verified_at)->toBeNull();
 });
