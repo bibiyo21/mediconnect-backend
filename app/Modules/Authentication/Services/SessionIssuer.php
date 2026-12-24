@@ -23,6 +23,8 @@ use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
  *
  * $fullAccess = false is used when MFA is required but not set up yet: the
  * client may only reach the MFA enrollment endpoints, and gets no refresh token.
+ * $mfaVerified = true says the second factor was given in this sign-in; a web
+ * session remembers it, for a role granted later (EnsureMfaSatisfied).
  */
 final class SessionIssuer
 {
@@ -33,10 +35,10 @@ final class SessionIssuer
     /**
      * @param  array{platform?: string|null, name?: string|null, app_version?: string|null}  $deviceInfo
      */
-    public function signIn(Request $request, User $user, array $deviceInfo, bool $fullAccess, ?bool $web = null): IssuedSession
+    public function signIn(Request $request, User $user, array $deviceInfo, bool $fullAccess, ?bool $web = null, bool $mfaVerified = false): IssuedSession
     {
         return ($web ?? $this->isWebClient($request))
-            ? $this->startWebSession($request, $user, $fullAccess)
+            ? $this->startWebSession($request, $user, $fullAccess, $mfaVerified)
             : $this->issueNativeTokens($request, $user, $deviceInfo, $fullAccess);
     }
 
@@ -47,12 +49,12 @@ final class SessionIssuer
      * @param  array{platform?: string|null, name?: string|null, app_version?: string|null}  $deviceInfo
      * @param  callable(string): bool  $unchanged  given the stored password hash
      */
-    public function signInUnlessChanged(callable $unchanged, Request $request, User $user, array $deviceInfo, bool $fullAccess, ?bool $web = null): ?IssuedSession
+    public function signInUnlessChanged(callable $unchanged, Request $request, User $user, array $deviceInfo, bool $fullAccess, ?bool $web = null, bool $mfaVerified = false): ?IssuedSession
     {
-        return DB::transaction(function () use ($unchanged, $request, $user, $deviceInfo, $fullAccess, $web) {
+        return DB::transaction(function () use ($unchanged, $request, $user, $deviceInfo, $fullAccess, $web, $mfaVerified) {
             $hash = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail()->password;
 
-            return $unchanged($hash) ? $this->signIn($request, $user, $deviceInfo, $fullAccess, $web) : null;
+            return $unchanged($hash) ? $this->signIn($request, $user, $deviceInfo, $fullAccess, $web, $mfaVerified) : null;
         });
     }
 
@@ -73,7 +75,7 @@ final class SessionIssuer
         });
     }
 
-    private function startWebSession(Request $request, User $user, bool $fullAccess): IssuedSession
+    private function startWebSession(Request $request, User $user, bool $fullAccess, bool $mfaVerified): IssuedSession
     {
         $device = $this->createDevice($request, $user, ['platform' => DevicePlatform::Web->value]);
 
@@ -81,6 +83,8 @@ final class SessionIssuer
         $request->session()->regenerate();
         $request->session()->put('auth.device_id', $device->id);
         $request->session()->put('auth.mfa_satisfied', $fullAccess);
+        // Written at every sign-in: an earlier account's proof in the same browser must not carry over.
+        $request->session()->put('auth.mfa_verified', $mfaVerified);
 
         return new IssuedSession($device, web: true, fullAccess: $fullAccess);
     }

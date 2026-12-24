@@ -66,6 +66,7 @@ final class MfaController
             });
         } elseif ($request->hasSession()) {
             $request->session()->put('auth.mfa_satisfied', true);
+            $request->session()->put('auth.mfa_verified', true);
             $request->session()->regenerate();
         }
 
