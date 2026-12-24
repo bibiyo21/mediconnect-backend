@@ -31,6 +31,8 @@ Schedule::job(new ExpireSlotReservations)->everyMinute();
 Schedule::job(new ExpireRescheduleProposals)->everyMinute();
 // Role grant requests nobody decided within 72 hours (HAG-87): closed and audited. Every decision also checks the time itself.
 Schedule::command('rbac:expire-grant-requests')->everyMinute()->withoutOverlapping();
+// Clinic team invitations past 14 days (HAG-125): closed, audited, stored address dropped. Every accept checks the time itself.
+Schedule::command('clinics:expire-member-invitations')->hourly()->withoutOverlapping();
 // Unfinished payments, and webhook or refund work whose job was lost (6.2, §14.4).
 Schedule::job(new ReconcilePayments)->everyFiveMinutes();
 // Guest walk-in data (A5, plan Q6): names, phones, typed HMO names and priority notes are cleared after the retention period.

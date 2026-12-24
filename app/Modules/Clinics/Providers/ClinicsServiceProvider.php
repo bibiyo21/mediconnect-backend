@@ -2,6 +2,7 @@
 
 namespace App\Modules\Clinics\Providers;
 
+use App\Modules\Clinics\Console\ExpireMemberInvitations;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Models\Clinic;
 use App\Modules\Clinics\Models\ClinicHoliday;
@@ -30,7 +31,10 @@ final class ClinicsServiceProvider extends ServiceProvider
         foreach ([Clinic::class, ClinicLocation::class, ClinicService::class, DoctorClinicAssignment::class, ClinicOperatingHour::class, ClinicHoliday::class] as $model) {
             $model::observe(DirectoryObserver::class);
         }
-        // Stopgap for review userscope M-1: adding a member looks up an account by email or mobile. 30 an hour per user.
+        if ($this->app->runningInConsole()) {
+            $this->commands([ExpireMemberInvitations::class]);
+        }
+        // Inviting sends a notice to whoever owns the address (review userscope M-1): 30 an hour per user.
         RateLimiter::for('clinic-member-add', fn (Request $request) => Limit::perHour(30)->by('clinic-member-add:'.$request->user()?->getAuthIdentifier()));
         Route::middleware('api')->prefix('api/v1')->group(__DIR__.'/../Routes/api.php');
     }

@@ -155,11 +155,15 @@ it('adds staff by existing account, assigns the role label, and removes it with 
     $person = account(Role::Patient);
 
     $this->postJson("/api/v1/clinics/{$clinic}/members", ['email' => strtoupper($person->email), 'member_role' => 'CLINIC_STAFF'], $admin)
-        ->assertCreated()->assertJsonPath('data.members.0.user_id', $person->id)->assertJsonPath('data.members.0.member_role', 'CLINIC_STAFF');
+        ->assertCreated()->assertJsonCount(0, 'data.members');
+    accept_invitation($person);
+    app('auth')->forgetGuards();
+    $this->getJson("/api/v1/clinics/{$clinic}/management", $admin)->assertJsonPath('data.members.0.user_id', $person->id)->assertJsonPath('data.members.0.member_role', 'CLINIC_STAFF');
     expect($person->refresh()->hasRole('CLINIC_STAFF'))->toBeTrue();
+    app('auth')->forgetGuards();
 
     $this->postJson("/api/v1/clinics/{$clinic}/members", ['email' => $person->email, 'member_role' => 'CLINIC_STAFF'], $admin)->assertStatus(422);
-    $this->postJson("/api/v1/clinics/{$clinic}/members", ['email' => 'nobody@example.test', 'member_role' => 'CLINIC_STAFF'], $admin)->assertStatus(422)->assertJsonValidationErrors('email', 'errors');
+    $this->postJson("/api/v1/clinics/{$clinic}/members", ['email' => 'nobody@example.test', 'member_role' => 'CLINIC_STAFF'], $admin)->assertCreated(); // the same answer as for an account (HAG-125)
 
     $memberId = ClinicMember::where('user_id', $person->id)->value('id');
     $this->deleteJson("/api/v1/clinics/{$clinic}/members/{$memberId}", [], $admin)->assertOk()->assertJsonCount(0, 'data.members');

@@ -2,7 +2,7 @@
 
 namespace App\Modules\Clinics\Http\Requests;
 
-/** POST /clinics/{id}/members: an existing MediConnect account, by email or mobile. */
+/** POST /clinics/{id}/members: an invitation to an email or mobile (HAG-125). */
 final class AddMemberRequest extends ClinicScopedRequest
 {
     protected function locationId(): ?string

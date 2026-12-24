@@ -7,10 +7,10 @@ use App\Modules\Clinics\Http\Requests\AddMemberRequest;
 use App\Modules\Clinics\Http\Resources\ClinicManagementResource;
 use App\Modules\Clinics\Models\ClinicMember;
 use App\Modules\Clinics\Services\ClinicGuard;
+use App\Modules\Clinics\Services\MemberInvitations;
 use App\Modules\Notifications\Contracts\TerminatesRealtimeSessions;
 use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
-use App\Modules\Users\Contracts\Accounts;
 use App\Modules\Users\Models\User;
 use App\Shared\Exceptions\InvalidValue;
 use App\Shared\Http\ApiResponse;
@@ -22,15 +22,15 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Clinic staff (`clinics.manage_staff`, clinic-scoped). Membership is the
- * source of truth for clinic access (D-17); the global role label
- * (CLINIC_MANAGER or CLINIC_STAFF) is added with the first membership and
- * removed with the last.
+ * source of truth for clinic access (D-17). Adding is an invitation the person
+ * accepts (MemberInvitations, HAG-125); the global role label (CLINIC_MANAGER
+ * or CLINIC_STAFF) comes with the first membership and goes with the last.
  */
 final class ClinicMembersController
 {
     public function __construct(
         private readonly ClinicGuard $guard,
-        private readonly Accounts $accounts,
+        private readonly MemberInvitations $invitations,
         private readonly AssignsRoles $roles,
         private readonly RecordsAudit $audit,
         private readonly TerminatesRealtimeSessions $realtime,
@@ -45,29 +45,14 @@ final class ClinicMembersController
             ? $this->guard->authorizeAtLocation($request, 'clinics.manage_staff', $clinicId, $locationId)
             : $this->guard->authorizeWide($request, 'clinics.manage_staff', $clinicId);
 
-        $user = $this->findAccount($request);
+        [$type, $address] = $this->typedAddress($request);
         /** @var User $actor */
         $actor = $request->user();
-        if ($user->id === $actor->id) {
+        if ($address === ($type === 'EMAIL' ? mb_strtolower((string) $actor->email) : $actor->mobile_e164)) {
             throw ValidationException::withMessages(['member' => ['You cannot change your own membership. Ask another manager.']]);
         }
-        $role = Role::from((string) $request->input('member_role'));
-
-        $exists = ClinicMember::where('clinic_id', $clinic->id)->where('user_id', $user->id)->where('status', 'ACTIVE')
-            ->where(fn ($q) => $locationId === null ? $q->whereNull('clinic_location_id') : $q->where('clinic_location_id', $locationId))->exists();
-        if ($exists) {
-            throw ValidationException::withMessages(['email' => ['This person is already a member here.']]);
-        }
-
-        DB::transaction(function () use ($clinic, $user, $role, $locationId, $actor) {
-            $this->roles->assign($user, $role);
-            $member = new ClinicMember;
-            $member->forceFill([
-                'clinic_id' => $clinic->id, 'clinic_location_id' => $locationId, 'user_id' => $user->id, 'member_role' => $role->value,
-                'status' => 'ACTIVE', 'invited_by' => $actor->id, 'joined_at' => now(),
-            ])->save();
-            $this->audit->record('clinic.member_added', 'clinic_member', $member->id, ['user_id' => $user->id, 'member_role' => $role->value], clinicId: $clinic->id);
-        });
+        // Nothing is looked up by account here: the answer is the same whether or not one uses the address (HAG-125).
+        $this->invitations->invite($clinic->id, is_string($locationId) ? $locationId : null, Role::from((string) $request->input('member_role')), $type, $address, $actor);
 
         return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)), status: 201);
     }
@@ -104,22 +89,17 @@ final class ClinicMembersController
         return ApiResponse::success(new ClinicManagementResource(ClinicManagementController::loaded($clinic), $this->guard->abilities($request, $clinic->id), $this->guard->memberListLocations($request, $clinic->id)));
     }
 
-    private function findAccount(AddMemberRequest $request): User
+    /** @return array{0: 'EMAIL'|'MOBILE', 1: string} the typed address, normalised */
+    private function typedAddress(AddMemberRequest $request): array
     {
         $email = $request->input('email');
+        if (is_string($email) && $email !== '') {
+            return ['EMAIL', mb_strtolower(trim($email))];
+        }
         try {
-            $user = is_string($email) && $email !== ''
-                ? $this->accounts->findByEmail(mb_strtolower(trim($email)))
-                : $this->accounts->findByMobile(PhoneNumber::parse((string) $request->input('mobile')));
+            return ['MOBILE', PhoneNumber::parse((string) $request->input('mobile'))->e164];
         } catch (InvalidValue $e) {
             throw ValidationException::withMessages(['mobile' => [$e->getMessage()]]);
         }
-
-        if ($user === null || ! $user->isActive()) {
-            $field = is_string($email) && $email !== '' ? 'email' : 'mobile';
-            throw ValidationException::withMessages([$field => ['No active MediConnect account uses this address. Ask the person to create an account first.']]);
-        }
-
-        return $user;
     }
 }

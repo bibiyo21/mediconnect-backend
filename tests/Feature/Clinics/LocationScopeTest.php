@@ -61,6 +61,7 @@ it('stops a location-restricted manager adding clinic-wide staff, adding themsel
 
     // At their own location they can.
     $this->postJson("/api/v1/clinics/{$this->clinic}/members", [...$base, 'clinic_location_id' => $this->locA], as_caller($this->restricted))->assertCreated();
+    accept_invitation($person);
     expect(ClinicMember::where('user_id', $person->id)->value('clinic_location_id'))->toBe($this->locA);
 });
 

@@ -29,9 +29,10 @@ it('stops the 31st add in an hour, counted per user and including refused attemp
     $add = fn (string $email, array $headers) => $this->postJson("/api/v1/clinics/{$this->clinic}/members", ['email' => $email, 'member_role' => 'CLINIC_STAFF'], $headers);
     [, $other] = clinic_member($this->clinic, Role::ClinicManager);
 
+    // One invitation and 29 refused repeats of it: both count.
     foreach (range(1, 30) as $i) {
         app('auth')->forgetGuards();
-        $add("nobody{$i}@example.test", $this->manager)->assertStatus(422);
+        $add('nobody@example.test', $this->manager)->assertStatus($i === 1 ? 201 : 422);
     }
     $person = patient_account();
     app('auth')->forgetGuards();
@@ -75,7 +76,8 @@ it('narrows the list in the answer to a change as well', function () {
     $emails = collect($this->postJson("/api/v1/clinics/{$this->clinic}/members", ['email' => $person->email, 'member_role' => 'CLINIC_STAFF', 'clinic_location_id' => $this->locA], $managerA)
         ->assertCreated()->json('data.members'))->pluck('email');
 
-    expect($emails->contains($person->email))->toBeTrue()->and($emails->contains($atB->email))->toBeFalse();
+    // The invited person is not a member yet (HAG-125); the list in the answer is still narrowed to location A.
+    expect($emails->contains($person->email))->toBeFalse()->and($emails)->toHaveCount(2)->and($emails->contains($atB->email))->toBeFalse();
 });
 
 it('lists many members with the same number of queries as one', function () {

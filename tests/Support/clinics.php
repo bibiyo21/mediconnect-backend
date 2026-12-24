@@ -80,6 +80,16 @@ function add_location(string $clinicId, array $managerHeaders, string $name = 'S
     return (string) collect($clinic['locations'])->firstWhere('name', $name)['id'];
 }
 
+/** The person accepts their one waiting clinic invitation through the API (HAG-125). */
+function accept_invitation(User $person): void
+{
+    $headers = session_for($person);
+    $id = test()->getJson('/api/v1/me/clinic-invitations', $headers)->assertOk()->json('data.0.id');
+    app('auth')->forgetGuards();
+    test()->postJson("/api/v1/me/clinic-invitations/{$id}/accept", [], $headers)->assertOk();
+    app('auth')->forgetGuards();
+}
+
 /**
  * A clinic member with the given role: all locations of the clinic when $locationId is null,
  * otherwise only that location (clinic_members.clinic_location_id, database-schema.md §4).

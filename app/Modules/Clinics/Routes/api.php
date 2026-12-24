@@ -5,8 +5,10 @@ use App\Modules\Clinics\Http\Controllers\ClinicDoctorAssignmentsController;
 use App\Modules\Clinics\Http\Controllers\ClinicHolidaysController;
 use App\Modules\Clinics\Http\Controllers\ClinicLocationsController;
 use App\Modules\Clinics\Http\Controllers\ClinicManagementController;
+use App\Modules\Clinics\Http\Controllers\ClinicMemberInvitationsController;
 use App\Modules\Clinics\Http\Controllers\ClinicMembersController;
 use App\Modules\Clinics\Http\Controllers\MyAssignmentsController;
+use App\Modules\Clinics\Http\Controllers\MyClinicInvitationsController;
 use App\Modules\Clinics\Http\Controllers\PublicClinicsController;
 use App\Modules\Clinics\Http\Controllers\WalkInPolicyController;
 use Illuminate\Support\Facades\Route;
@@ -28,6 +30,11 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
     Route::post('admin/clinics', [AdminClinicsController::class, 'store'])->middleware('can:clinics.create');
 
     Route::get('me/clinics', [ClinicManagementController::class, 'mine']);
+
+    // The invited person's side of clinic team invitations (HAG-125).
+    Route::get('me/clinic-invitations', [MyClinicInvitationsController::class, 'index']);
+    Route::post('me/clinic-invitations/{invitationId}/accept', [MyClinicInvitationsController::class, 'accept'])->whereUuid('invitationId');
+    Route::post('me/clinic-invitations/{invitationId}/decline', [MyClinicInvitationsController::class, 'decline'])->whereUuid('invitationId');
 
     // The doctor's side of clinic assignments (2.10).
     Route::get('doctors/me/assignments', [MyAssignmentsController::class, 'index']);
@@ -56,6 +63,8 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
         Route::patch('doctor-assignments/{assignmentId}/walkin-policy', [WalkInPolicyController::class, 'update'])->whereUuid('assignmentId')->middleware('throttle:walkin-write');
 
         Route::post('members', [ClinicMembersController::class, 'store'])->middleware('throttle:clinic-member-add');
+        Route::get('member-invitations', [ClinicMemberInvitationsController::class, 'index']);
+        Route::delete('member-invitations/{invitationId}', [ClinicMemberInvitationsController::class, 'destroy'])->whereUuid('invitationId');
         Route::delete('members/{memberId}', [ClinicMembersController::class, 'destroy'])->whereUuid('memberId');
     });
 });

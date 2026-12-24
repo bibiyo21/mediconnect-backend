@@ -133,6 +133,9 @@ function narrowed_in_code(): array
         'GET api/v1/doctors/me/service-modes' => OWN_RECORDS,
         'PUT api/v1/doctors/me/services/{serviceId}/mode' => OWN_RECORDS,
         'GET api/v1/presence/me' => OWN_RECORDS,
+        'GET api/v1/me/clinic-invitations' => OWN_RECORDS,
+        'POST api/v1/me/clinic-invitations/{invitationId}/accept' => OWN_RECORDS,
+        'POST api/v1/me/clinic-invitations/{invitationId}/decline' => OWN_RECORDS,
         'GET api/v1/presence/me/day' => OWN_RECORDS,
         'DELETE api/v1/availability/holds/{reservationId}' => OWN_RECORDS,
         // Clinic console: the clinic or location in the request is checked against the caller's memberships.
@@ -152,6 +155,8 @@ function narrowed_in_code(): array
         'PATCH api/v1/clinics/{clinicId}/doctor-assignments/{assignmentId}/walkin-policy' => ClinicGuard::class,
         'POST api/v1/clinics/{clinicId}/members' => ClinicGuard::class,
         'DELETE api/v1/clinics/{clinicId}/members/{memberId}' => ClinicGuard::class,
+        'GET api/v1/clinics/{clinicId}/member-invitations' => ClinicGuard::class,
+        'DELETE api/v1/clinics/{clinicId}/member-invitations/{invitationId}' => ClinicGuard::class,
         'GET api/v1/clinics/{clinicId}/service-modes' => ClinicAccess::class,
         'PUT api/v1/clinics/{clinicId}/services/{serviceId}/mode' => ClinicAccess::class,
         'GET api/v1/schedules' => ScheduleAccess::class,
