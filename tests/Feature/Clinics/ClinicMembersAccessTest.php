@@ -88,6 +88,8 @@ it('lists many members with the same number of queries as one', function () {
 
         return count(DB::getQueryLog());
     };
+    // One frozen second: Sanctum's last_used_at write happens only when the second changes, which made the count differ by one.
+    $this->freezeSecond();
     $count();
     $one = $count();
     foreach (range(1, 4) as $i) {
