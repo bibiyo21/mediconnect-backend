@@ -199,3 +199,22 @@ it('audits clinic changes against the clinic', function () {
 
     expect(DB::table('audit_logs')->where('clinic_id', $clinic)->pluck('action')->all())->toBe(['clinic.created', 'clinic.location_updated']);
 });
+
+it('removes a member whose account was deleted, with one audit row (review-book2 A-3)', function () {
+    $admin = clinic_headers(account(Role::Admin));
+    [$clinic] = make_clinic($admin);
+    [$gone] = clinic_member($clinic, Role::ClinicStaff);
+    [$other] = clinic_member($clinic, Role::ClinicStaff);
+    $gone->delete();
+    $other->delete(); // a second deleted member stays in the list of the answer
+    $memberId = ClinicMember::where('user_id', $gone->id)->value('id');
+    app('auth')->forgetGuards();
+
+    $this->getJson("/api/v1/clinics/{$clinic}/management", $admin)->assertOk()->assertJsonCount(2, 'data.members');
+    $this->deleteJson("/api/v1/clinics/{$clinic}/members/{$memberId}", [], $admin)->assertOk()
+        ->assertJsonCount(1, 'data.members')->assertJsonPath('data.members.0.user_id', $other->id)->assertJsonPath('data.members.0.email', null);
+
+    expect(ClinicMember::find($memberId)->status)->toBe('REMOVED')
+        ->and(DB::table('audit_logs')->where('action', 'clinic.member_removed')->count())->toBe(1)
+        ->and(User::withTrashed()->find($gone->id)->hasRole('CLINIC_STAFF'))->toBeFalse();
+});

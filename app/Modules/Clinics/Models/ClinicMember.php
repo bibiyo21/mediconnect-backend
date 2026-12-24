@@ -18,7 +18,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $member_role
  * @property string $status
  * @property CarbonImmutable|null $joined_at
- * @property-read User $user
+ * @property-read User|null $user null once the account is deleted (soft delete); the membership stays until removed
  */
 class ClinicMember extends Model
 {

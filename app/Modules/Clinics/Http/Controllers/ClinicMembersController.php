@@ -76,13 +76,13 @@ final class ClinicMembersController
 
         DB::transaction(function () use ($member, $clinic) {
             // Before anything else, as accepting does: an accept of this person elsewhere then happens wholly before or after this removal.
-            $this->invitations->lockedUser($member->user_id);
+            $user = $this->invitations->lockedUser($member->user_id);
             // Read again: another removal may have committed while this one waited. One removal, one audit row.
             $member = ClinicMember::where('status', 'ACTIVE')->whereKey($member->id)->firstOrFail();
             $member->forceFill(['status' => 'REMOVED', 'removed_at' => now()])->save();
             $stillHolds = ClinicMember::where('user_id', $member->user_id)->where('member_role', $member->member_role)->where('status', 'ACTIVE')->exists();
             if (! $stillHolds) {
-                $this->roles->revoke($member->user, Role::from($member->member_role));
+                $this->roles->revoke($user, Role::from($member->member_role));
             }
             $this->audit->record('clinic.member_removed', 'clinic_member', $member->id, ['user_id' => $member->user_id], clinicId: $clinic->id);
             // M-3: the clinic and queue channels they joined must not outlive the membership (after commit).
