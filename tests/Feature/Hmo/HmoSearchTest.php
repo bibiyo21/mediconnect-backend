@@ -5,6 +5,8 @@ use App\Modules\Discovery\Services\SearchCollections;
 use App\Modules\Discovery\Services\SearchIndexer;
 use App\Shared\Contracts\SearchEngine;
 use Database\Seeders\RbacSeeder;
+use Illuminate\Console\Scheduling\Event;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\DB;
 
 /* 7A-5: the `hmos` index and public autocomplete. Only active, verified organizations and verified aliases, ever (D-29). */
@@ -120,4 +122,11 @@ it('gives a signed-in patient verified suggestions plus only their own pending n
     $this->getJson('/api/v1/hmos/search?q=sample')->assertStatus(401);
     hmo_call('GET', 'hmos/search?q=sample', $patient)->assertOk()->assertJsonPath('data.hmos.0.id', $id)
         ->assertJsonCount(1, 'data.pending_submissions')->assertJsonPath('data.pending_submissions.0.submitted_name', 'Unlisted Sample Care');
+});
+
+it('rebuilds the HMO index every night, like the other search collections (review-book2 A-4)', function () {
+    $scheduled = collect(app(Schedule::class)->events())
+        ->mapWithKeys(fn (Event $e) => [(string) preg_replace('/^.* search:rebuild /', '', (string) $e->command) => $e->expression]);
+
+    expect($scheduled->get('hmos'))->toBe('20 3 * * *');
 });
