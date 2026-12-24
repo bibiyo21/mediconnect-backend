@@ -21,12 +21,13 @@ final readonly class IssuedSession
     /** @return array<string, mixed> */
     public function toArray(): array
     {
+        // A renewal limited for an account that already has two-step sign-in says `setup_required: false` and gives no refresh
+        // token: the person signs in again.
         $setupRequired = ! $this->fullAccess && ! $this->signInAgain;
 
         $data = [
             'device_id' => $this->device->id,
-            // `setup_url`: where to set two-step sign-in up, when it is required and the address is configured. A renewal that is limited
-            // for an account that already has it says `setup_required: false` and gives no refresh token: sign in again.
+            // `setup_url`: where to set two-step sign-in up, when it is required and the address is configured.
             'mfa' => ['setup_required' => $setupRequired, 'setup_url' => $setupRequired ? config('authentication.mfa.setup_url') : null],
         ];
 
