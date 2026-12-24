@@ -61,13 +61,14 @@ it('is for doctors only', function (string $who) {
     $headers = match ($who) {
         'patient' => signed_in(patient_account()),
         'finance' => $this->makerHeaders,
+        'clinic manager' => clinic_with_manager()[2],
         'nobody' => [],
     };
 
     foreach (['earnings', 'payouts'] as $path) {
         mine($path, $headers)->assertStatus($who === 'nobody' ? 401 : 403);
     }
-})->with(['patient', 'finance', 'nobody']);
+})->with(['patient', 'finance', 'clinic manager', 'nobody']);
 
 it('shows money still on hold and money waiting on a refund apart from what is owed', function () {
     earn($this->doctor, 100000);

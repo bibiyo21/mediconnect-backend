@@ -19,6 +19,18 @@ enum Role: string
     case SupportAgent = 'SUPPORT_AGENT';
     case Moderator = 'MODERATOR';
 
+    /**
+     * Whether the matrix (config/rbac.php) gives any of these roles the permission platform-wide (G). Only the scope is read: check `can()`
+     * too, which also applies what SUPER_ADMIN does not hold. A missing or unknown scope or role is refused.
+     *
+     * @param  array<array-key, string>  $roleNames
+     */
+    public static function anyHoldsGlobally(array $roleNames, string $permission): bool
+    {
+        // Permission names contain dots, so config() dot notation cannot reach them.
+        return array_any($roleNames, fn (string $role) => $role === self::SuperAdmin->value || (((array) config("rbac.grants.{$role}", []))[$permission] ?? null) === 'G');
+    }
+
     /** Roles that must use MFA (rbac-permissions.md §2). */
     public function requiresMfa(): bool
     {

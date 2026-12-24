@@ -11,10 +11,10 @@ use Illuminate\Support\Facades\Route;
  * changes also need a fresh step-up and a reason (rbac-permissions.md §7).
  */
 Route::prefix('admin')->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(function () {
-    Route::get('overview', AdminOverviewController::class)->middleware('can:users.view');
+    Route::get('overview', AdminOverviewController::class)->middleware(['can:users.view', 'can:view-platform-users']);
 
-    Route::get('users', [AdminUsersController::class, 'index'])->middleware('can:users.view');
-    Route::get('users/{userId}', [AdminUsersController::class, 'show'])->whereUuid('userId')->middleware('can:users.view');
+    Route::get('users', [AdminUsersController::class, 'index'])->middleware(['can:users.view', 'can:view-platform-users']);
+    Route::get('users/{userId}', [AdminUsersController::class, 'show'])->whereUuid('userId')->middleware(['can:users.view', 'can:view-platform-users']);
     Route::post('users/{userId}/suspend', [AdminUsersController::class, 'suspend'])->whereUuid('userId')->middleware(['can:users.suspend', 'step-up']);
     Route::post('users/{userId}/reactivate', [AdminUsersController::class, 'reactivate'])->whereUuid('userId')->middleware(['can:users.suspend', 'step-up']);
     Route::put('users/{userId}/roles', [AdminUsersController::class, 'updateRoles'])->whereUuid('userId')->middleware(['can:roles.manage', 'step-up']);

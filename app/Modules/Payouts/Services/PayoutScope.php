@@ -3,6 +3,7 @@
 namespace App\Modules\Payouts\Services;
 
 use App\Modules\Doctors\Models\DoctorProfile;
+use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Models\User;
 
 /**
@@ -13,11 +14,7 @@ final class PayoutScope
 {
     public function isGlobal(User $user, string $permission): bool
     {
-        if (! $user->can($permission)) {
-            return false;
-        }
-
-        return $user->getRoleNames()->contains(fn (string $role) => $role === 'SUPER_ADMIN' || $this->grant($role, $permission) === 'G');
+        return $user->can($permission) && Role::anyHoldsGlobally($user->getRoleNames()->all(), $permission);
     }
 
     public function doctorId(User $user, string $permission): ?string

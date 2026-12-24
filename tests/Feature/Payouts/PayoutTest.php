@@ -186,6 +186,7 @@ describe('withdrawable balance', function () {
         po_read("admin/doctors/{$this->doctor->id}/payout-account", $this->makerHeaders)->assertOk()->assertJsonPath('data.account', null)
             ->assertJsonPath('data.minimum_amount.amount', 50000)->assertJsonPath('data.hold_days_after_completion', 3);
         po_read("admin/doctors/{$this->doctor->id}/payout-account", $this->doctorHeaders)->assertForbidden();
+        po_read("admin/doctors/{$this->doctor->id}/payout-account", clinic_with_manager()[2])->assertForbidden();
         po_read('admin/doctors/'.Str::uuid7().'/payout-account', $this->makerHeaders)->assertNotFound();
     });
 });
@@ -576,6 +577,7 @@ describe('who may do what', function () {
         po_read("admin/payouts/{$mine}", $otherHeaders)->assertNotFound();
         po_read('admin/payouts/'.Str::uuid7(), $this->doctorHeaders)->assertNotFound();
         po_read('admin/payouts', clinic_with_manager()[2])->assertForbidden();
+        po_read("admin/payouts/{$mine}", clinic_with_manager('Reyes Clinic')[2])->assertNotFound();
         po_read('admin/payouts', admin_session(Role::SupportAgent)[1])->assertForbidden();
         po_read('admin/payouts', session_for(patient_account()))->assertForbidden();
         app('auth')->forgetGuards();
