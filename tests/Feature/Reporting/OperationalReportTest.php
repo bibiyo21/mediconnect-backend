@@ -53,12 +53,12 @@ function report_booking(string $doctorId, ?string $locationId, string $status, s
     return $id;
 }
 
-function report_payment(string $appointmentId, int $amount, ?string $paidAt = '2027-03-02 12:05'): string
+function report_payment(string $appointmentId, int $amount, ?string $paidAt = '2027-03-02 12:05', string $currency = 'PHP'): string
 {
     $id = (string) Str::uuid7();
     DB::table('payments')->insert([
         'id' => $id, 'payable_type' => 'APPOINTMENT', 'payable_id' => $appointmentId, 'payer_user_id' => test()->doctor->user_id,
-        'provider' => 'fake', 'method' => 'GCASH', 'amount' => $amount, 'currency' => 'PHP',
+        'provider' => 'fake', 'method' => 'GCASH', 'amount' => $amount, 'currency' => $currency,
         'status' => $paidAt === null ? 'FAILED' : 'PAID', 'paid_at' => $paidAt === null ? null : report_at($paidAt),
         'expires_at' => report_at('2027-03-02 13:00'),
     ]);
@@ -260,8 +260,7 @@ it('groups money by currency and keeps each currency apart', function () {
     $usd = report_booking($this->doctor->id, $this->locationA, 'COMPLETED');
     $php = report_booking($this->doctor->id, $this->locationA, 'COMPLETED');
     report_payment($php, 150000);
-    $paymentId = report_payment($usd, 2500);
-    DB::table('payments')->where('id', $paymentId)->update(['currency' => 'USD']);
+    report_payment($usd, 2500, currency: 'USD');
 
     $money = get_report(session_for(account(Role::FinanceOfficer)))->assertOk()->json('data.money');
 

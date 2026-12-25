@@ -814,9 +814,11 @@ it('asks for nothing when the policy gives nothing or nothing was paid', functio
 });
 
 /** @return array{appointment: string, payment: string} a paid booking whose snapshot holds this provider-cancel percentage */
-function paid_with_percent(array $headers, string $slotId, ?int $percent): array
+function paid_with_percent(array $headers, string $slotId, ?int $percent, int $fee = 65000): array
 {
     $booking = pay_booking($headers, $slotId);
+    // A payment's amount never changes, so another one is booked before the payment is made.
+    DB::table('appointments')->where('id', $booking['appointment'])->update(['fee_amount' => $fee]);
     $payment = pay($headers, $booking['appointment'])->json('data.id');
     gateway_says($payment, PaymentStatus::Paid, 'evt_'.$payment)->assertOk();
     $snapshot = $percent === null ? "policy_snapshot - 'doctor_cancel_refund_percent'" : "jsonb_set(policy_snapshot, '{doctor_cancel_refund_percent}', '{$percent}')";
@@ -826,9 +828,8 @@ function paid_with_percent(array $headers, string $slotId, ?int $percent): array
 }
 
 it('opens a request for the snapshot percentage rounded down, and returns only that after approval', function () {
-    $case = paid_with_percent($this->headers, $this->slots[0], 33);
     // 33% of 65001 centavos is 21450.33.
-    DB::table('payments')->where('id', $case['payment'])->update(['amount' => 65001]);
+    $case = paid_with_percent($this->headers, $this->slots[0], 33, 65001);
     $key = (string) Str::uuid7();
 
     cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE', $key)->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
@@ -854,7 +855,6 @@ it('opens a request for the snapshot percentage rounded down, and returns only t
     expect(refund_row($refund->id)->status)->toBe('SUCCEEDED')
         ->and(fake_gateway()->refundsOf(provider_id($case['payment'])))->toBe([21450])
         ->and(DB::table('payments')->where('id', $case['payment'])->first(['status', 'refunded_amount']))->status->toBe('PARTIALLY_REFUNDED')->refunded_amount->toBe(21450)
-        // The capture posting keeps the booked 65000 (only the stored payment amount was changed above).
         ->and(array_slice(ledger_lines(), 2))->toBe([
             'ADJUSTMENT DOCTOR_PAYABLE D 21450', 'ADJUSTMENT REFUND_PAYABLE C 21450',
             'REFUND REFUND_PAYABLE D 21450', 'REFUND GATEWAY_CLEARING C 21450',
@@ -862,8 +862,7 @@ it('opens a request for the snapshot percentage rounded down, and returns only t
 });
 
 it('opens nothing for a partial amount that rounds down to zero', function () {
-    $case = paid_with_percent($this->headers, $this->slots[0], 1);
-    DB::table('payments')->where('id', $case['payment'])->update(['amount' => 99]);
+    $case = paid_with_percent($this->headers, $this->slots[0], 1, 99);
 
     cancel_it($this->managerHeaders, $case['appointment'], 'DOCTOR_UNAVAILABLE')->assertOk()->assertJsonPath('data.refund_eligibility', 'PARTIAL');
 
@@ -1229,10 +1228,11 @@ it('opens a refund request for a late patient cancel after the doctor blocked th
 it('previews exactly what the patient cancel then records and asks for, writing nothing', function (string $at, bool $flagged, ?string $kept, bool $paid, ?string $eligibility, ?int $amount, ?string $until) {
     $booking = pay_booking($this->headers, $this->slots[0]); // Monday 09:00; free cancel until Sunday 09:00 Manila
     if ($paid) {
+        DB::table('appointments')->where('id', $booking['appointment'])->update(['fee_amount' => 65001]);
         $payment = pay($this->headers, $booking['appointment'])->json('data.id');
         gateway_says($payment, PaymentStatus::Paid)->assertOk();
         // The amount must come from the captured payment, not from the booked fee.
-        DB::table('payments')->where('id', $payment)->update(['amount' => 65001]);
+        DB::table('appointments')->where('id', $booking['appointment'])->update(['fee_amount' => 65000]);
     }
     DB::table('appointments')->where('id', $booking['appointment'])->update(['needs_rescheduling' => $flagged, 'free_cancel_until' => $kept]);
     $this->travelTo(CarbonImmutable::parse($at, 'Asia/Manila'));
@@ -1312,10 +1312,10 @@ it('previews only the money a cancel would ask for', function (string $case, ?st
         $refund->forceFill(['payment_id' => $first, 'amount' => 100, 'currency' => 'PHP', 'reason_code' => 'SERVICE_ISSUE', 'status' => 'REQUESTED'])->save();
     } elseif ($case === 'duplicate capture') {
         gateway_says($first, PaymentStatus::Failed);
+        DB::table('appointments')->where('id', $id)->update(['fee_amount' => 65001]);
         $second = pay($this->headers, $id)->json('data.id');
         gateway_says($second, PaymentStatus::Paid, 'evt_2')->assertOk();
         gateway_says($first, PaymentStatus::Paid, 'evt_3')->assertOk();
-        DB::table('payments')->where('id', $second)->update(['amount' => 65001]);
     } else {
         fake_gateway()->settle(provider_id($first), PaymentStatus::Paid, 100);
         post_webhook(...fake_gateway()->webhook(provider_id($first), 'payment.paid', 'evt_1'))->assertOk();

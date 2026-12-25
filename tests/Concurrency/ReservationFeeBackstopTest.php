@@ -436,9 +436,29 @@ it('goes down and up for these guards, and refuses no row that is already there'
 
     $run('migrate:rollback');
     DB::table('appointment_terms')->insert([...$terms, 'appointment_id' => $other, 'payment_choice' => 'FULL_ONLINE', 'online_due' => 0]);
-    DB::table('payments')->where('id', $this->payment->id)->update(['amount' => 20001]);
     $run('migrate');
 
     expect(DB::table('appointment_terms')->where('appointment_id', $other)->value('online_due'))->toBe(0)
-        ->and(fn () => DB::transaction(fn () => DB::table('payments')->where('id', $this->payment->id)->update(['amount' => 20000])))->toThrow(QueryException::class, 'cannot be changed');
+        ->and(fn () => DB::transaction(fn () => DB::table('payments')->where('id', $this->payment->id)->update(['amount' => 20001])))->toThrow(QueryException::class, 'cannot be changed');
+});
+
+it('freezes the amount and currency of a payment whose booking has no accepted terms (review book12 B-4)', function () {
+    app(Settings::class)->set('booking.clinic_settings_enabled', false);
+    [$other] = rfr_book($this->slots[1], patient_account(), null);
+    $user = User::findOrFail((string) DB::table('appointments')->where('id', $other)->value('booked_by_user_id'));
+    $payment = app(PaymentCheckout::class)->start($other, PaymentMethod::Gcash, $user, null);
+    $migration = 'database/migrations/2027_01_23_060000_freeze_the_amount_of_every_payment.php';
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
+    $change = fn (array $to) => fn () => DB::transaction(fn () => DB::table('payments')->where('id', $payment->id)->update($to));
+
+    expect(DB::table('appointment_terms')->where('appointment_id', $other)->exists())->toBeFalse()
+        ->and($change(['amount' => 99900]))->toThrow(QueryException::class, 'cannot be changed')
+        ->and($change(['currency' => 'USD']))->toThrow(QueryException::class, 'cannot be changed');
+
+    // Down restores what it was; up freezes again and refuses no row that is already there.
+    $run('migrate:rollback');
+    $change(['amount' => 99900])();
+    $run('migrate');
+    expect((int) DB::table('payments')->where('id', $payment->id)->value('amount'))->toBe(99900)
+        ->and($change(['amount' => 65000]))->toThrow(QueryException::class, 'cannot be changed');
 });
