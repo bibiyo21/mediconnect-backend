@@ -386,3 +386,59 @@ it('goes down and up for the waiver rule, and will not go down over a waived boo
     expect($rows())->toEqual($before)->and(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeFalse()
         ->and(fn () => $run('migrate:rollback'))->toThrow(RuntimeException::class);
 });
+
+/* Review book8 A-3: what direct SQL as the app's own database user could still do. No application path does any of it. */
+
+it('lets nobody move a payment to another booking or change what it was for', function (array $change) {
+    [$other] = rfr_book($this->slots[1], patient_account(), null);
+    rfr_sync($this->payment->id)();
+    $change = isset($change['payable_id']) ? ['payable_id' => $other] : $change;
+
+    expect(fn () => DB::transaction(fn () => DB::table('payments')->where('id', $this->payment->id)->update($change)))
+        ->toThrow(QueryException::class, 'cannot be changed');
+})->with([[['payable_id' => null]], [['amount' => 65000]], [['currency' => 'USD']]]);
+
+it('keeps the booking of any payment, with or without accepted terms', function () {
+    [$other] = rfr_book($this->slots[1], patient_account(), null);
+    [$third] = rfr_book($this->slots[2], patient_account(), null);
+    $user = User::findOrFail((string) DB::table('appointments')->where('id', $other)->value('booked_by_user_id'));
+    $payment = app(PaymentCheckout::class)->start($other, PaymentMethod::Gcash, $user, null);
+
+    expect(fn () => DB::transaction(fn () => DB::table('payments')->where('id', $payment->id)->update(['payable_id' => $third])))
+        ->toThrow(QueryException::class, 'cannot be changed');
+});
+
+it('takes no terms that say full online with nothing online, or at the clinic with something', function (array $changes) {
+    [$other] = rfr_book($this->slots[1], patient_account(), null);
+    $terms = (array) DB::table('appointment_terms')->where('appointment_id', $this->appointment)->sole();
+
+    expect(fn () => DB::transaction(fn () => DB::table('appointment_terms')->insert([...$terms, 'appointment_id' => $other, ...$changes])))
+        ->toThrow(QueryException::class, 'appointment_terms_whole_choice_check');
+})->with([
+    'full online, nothing online' => [['payment_choice' => 'FULL_ONLINE', 'online_due' => 0]],
+    'full online, a part online' => [['payment_choice' => 'FULL_ONLINE', 'online_due' => 20000]],
+    'at the clinic, something online' => [['payment_choice' => 'CLINIC', 'online_due' => 20000]],
+]);
+
+it('keeps a cancelled booking cancelled, paid or not', function (string $status) {
+    rfr_sync($this->payment->id)();
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+
+    expect(fn () => DB::transaction(fn () => rfr_status($this->appointment, $status)))->toThrow(PDOException::class, 'stays cancelled')
+        ->and(DB::table('appointments')->value('status'))->toBe('CANCELLED');
+})->with(['CONFIRMED', 'PENDING_PAYMENT', 'COMPLETED']);
+
+it('goes down and up for these guards, and refuses no row that is already there', function () {
+    $migration = 'database/migrations/2027_01_21_060000_guard_payments_terms_and_cancelled_bookings.php';
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
+    [$other] = rfr_book($this->slots[1], patient_account(), null);
+    $terms = (array) DB::table('appointment_terms')->where('appointment_id', $this->appointment)->sole();
+
+    $run('migrate:rollback');
+    DB::table('appointment_terms')->insert([...$terms, 'appointment_id' => $other, 'payment_choice' => 'FULL_ONLINE', 'online_due' => 0]);
+    DB::table('payments')->where('id', $this->payment->id)->update(['amount' => 20001]);
+    $run('migrate');
+
+    expect(DB::table('appointment_terms')->where('appointment_id', $other)->value('online_due'))->toBe(0)
+        ->and(fn () => DB::transaction(fn () => DB::table('payments')->where('id', $this->payment->id)->update(['amount' => 20000])))->toThrow(QueryException::class, 'cannot be changed');
+});
