@@ -4,6 +4,7 @@ namespace App\Modules\Appointments\Services;
 
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
+use App\Modules\Appointments\Enums\PaymentChoice;
 use App\Modules\Appointments\Exceptions\AppointmentBusy;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
@@ -37,6 +38,7 @@ final class AppointmentRescheduling
         private readonly AppointmentNotices $notices,
         private readonly BookableSlots $slots,
         private readonly CoverageChecks $coverage,
+        private readonly SlotTermsResolver $terms,
     ) {}
 
     /**
@@ -131,6 +133,10 @@ final class AppointmentRescheduling
 
         $slot = $this->slots->lockForBooking($hold->doctor_availability_slot_id);
         $this->assertSameTerms($appointment, $slot);
+        // The patient's own move only: a time the clinic or doctor proposed is their answer to it.
+        if ($holdFor === null) {
+            $this->assertStillWithoutPayment($appointment, $slot);
+        }
         // HMO never blocks a visit (owner, 2026-12-22): a card, acceptance or accreditation that does not hold on the new date still moves, and
         // the clinic answers again. Once the patient agreed to pay, nothing is asked again. The check is locked before the card.
         $covered = null;
@@ -151,6 +157,26 @@ final class AppointmentRescheduling
             $this->slots->release([$oldSlotId]);
         }
         $this->notices->rescheduled($appointment);
+    }
+
+    /**
+     * A booking with nothing paid online (free, or to be paid at the clinic) may be moved by its patient only where the clinic would take
+     * it for the new time as it is now: that way to pay still offered, and no approval by hand (review book7 B-1, as book6 A-1). Without
+     * the platform switch there are no such rules.
+     */
+    private function assertStillWithoutPayment(Appointment $appointment, BookableSlot $slot): void
+    {
+        if ($appointment->payer_type === 'HMO' || ($appointment->fee_amount > 0 && ! $appointment->paysAtClinic())) {
+            return;
+        }
+        $terms = $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now());
+        if ($terms === null) {
+            return;
+        }
+        $approval = $appointment->fee_amount === 0 ? $terms->approvalMode : $terms->option(PaymentChoice::Clinic)?->approvalMode;
+        if ($approval !== 'AUTO') {
+            throw new InvalidAppointmentTransition('The clinic\'s booking rules for this time are different. Ask the clinic for a new time, or cancel and book again.', 'reschedule_terms_changed');
+        }
     }
 
     /** 404 without any standing, 403 for someone who may only read it; a doctor or clinic who may reschedule is told to propose instead. */

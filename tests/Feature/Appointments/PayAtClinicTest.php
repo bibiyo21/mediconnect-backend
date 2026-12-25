@@ -406,3 +406,56 @@ it('reads a list of pay-at-clinic bookings with as many queries as one', functio
 
     expect($queries())->toBe($one);
 });
+
+/*
+ * Review book7 B-1: the patient's own move of a booking with nothing paid online follows the clinic's rules for the new time. That way to
+ * pay has to be offered still, and a clinic that approves by hand must give the new time itself.
+ */
+
+function desk_move(array $headers, string $id, int $slot): TestResponse
+{
+    $hold = desk_hold($headers, test()->slots[$slot]);
+    $response = desk_act($headers, $id, 'reschedule', ['reservation_id' => $hold]);
+    app('auth')->forgetGuards();
+    if ($response->status() !== 200) {
+        test()->deleteJson("/api/v1/availability/holds/{$hold}", [], $headers)->assertSuccessful();
+    }
+
+    return $response;
+}
+
+it('B-1: does not let a pay-at-clinic booking be moved to a time that needs a fee or the clinic\'s approval', function (array $policy) {
+    desk_switch();
+    $id = desk_book_clinic()->assertCreated()->json('data.id');
+    $startsAt = DB::table('appointments')->value('starts_at');
+    desk_policy($policy);
+
+    desk_move($this->headers, $id, 3)->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
+
+    expect(DB::table('appointments')->value('starts_at'))->toBe($startsAt)->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+})->with([
+    'a fee' => [['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => true]],
+    'approval by hand' => [['approval_mode' => 'MANUAL']],
+    'online only' => [['pay_at_clinic' => false]],
+]);
+
+it('B-1: does not let a free visit be moved at a clinic that now approves by hand', function () {
+    desk_switch();
+    $hold = desk_hold($this->headers, $this->freeSlots[0]);
+    $id = desk_book($this->headers, $hold)->assertCreated()->json('data.id');
+    desk_policy(['approval_mode' => 'MANUAL']);
+    $hold = desk_hold($this->headers, $this->freeSlots[2]);
+
+    desk_act($this->headers, $id, 'reschedule', ['reservation_id' => $hold])->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
+});
+
+it('B-1: moves it when the clinic\'s settings did not change, and when the switch is off', function (bool $switch) {
+    desk_switch();
+    $id = desk_book_clinic()->assertCreated()->json('data.id');
+    if (! $switch) {
+        desk_policy(['approval_mode' => 'MANUAL']);
+        desk_switch(false);
+    }
+
+    desk_move($this->headers, $id, 3)->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+})->with([true, false]);
