@@ -72,6 +72,8 @@ final class PaymentReader
         $attempt = $open && ! $cancelRequested && $payment->expires_at->gt(CarbonImmutable::now())
             ? DB::table('payment_attempts')->where('payment_id', $payment->id)->orderByDesc('attempt_no')->first(['next_action_type', 'next_action_url'])
             : null;
+        // Paying now would only end the booking and send the money back: the clinic can no longer be given its hour (review book9 B-5).
+        $nextAction = $attempt !== null && $this->appointments->approvalTimeGone($payment->payable_id) ? null : $attempt;
 
         return [
             'payment' => $payment,
@@ -79,7 +81,7 @@ final class PaymentReader
             'expiry_reason' => $booking['expiry_reason'],
             'cancel_requested' => $cancelRequested,
             'due_at_clinic' => $booking['due_at_clinic'],
-            'next_action' => $attempt,
+            'next_action' => $nextAction,
             'refund' => Refund::query()->where('payment_id', $payment->id)->latest('id')->first(),
             'can_start_payment' => $this->checkout->offered($user, $payment->payable_id)
                 && ! Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $payment->payable_id)->whereIn('status', PaymentStatus::open())->exists(),

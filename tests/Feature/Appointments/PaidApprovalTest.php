@@ -308,6 +308,23 @@ it('does not start a payment the clinic could no longer be given its open hour f
     expect(DB::table('payments')->count())->toBe(0);
 });
 
+it('hands out no payment link once the clinic can no longer be given its open hour (review book9 B-5)', function () {
+    pa_at('2027-03-08 08:05');
+    $appointment = pa_book(3); // 10:15
+    $payment = pa_start($appointment)->assertCreated()->json('data.id');
+    pa_at('2027-03-08 08:13');
+    $mine = session_for($this->patient);
+    expect(pa_get("/api/v1/payments/{$payment}", $mine)->assertOk()->json('data.next_action'))->not->toBeNull();
+    pa_at('2027-03-08 08:17');
+
+    pa_get("/api/v1/payments/{$payment}", $mine)->assertOk()->assertJsonPath('data.next_action', null);
+    pa_get("/api/v1/appointments/{$appointment}/payment", $mine)->assertOk()->assertJsonPath('data.next_action', null);
+
+    // Money that still arrives is returned in full.
+    pa_capture($payment);
+    expect(pa_status($appointment))->toBe('EXPIRED')->and(array_map(fn (array $r) => [$r['status'], $r['amount']], pa_refunds()))->toBe([['SUCCEEDED', 20000]]);
+});
+
 it('never brings back an unanswered booking with a second payment: it goes to Finance', function () {
     $appointment = pa_book();
     $first = pa_start($appointment)->assertCreated()->json('data.id');
