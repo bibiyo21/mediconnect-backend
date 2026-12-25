@@ -29,14 +29,14 @@ final class BookingPolicies
     public function __construct(private readonly RecordsAudit $audit) {}
 
     /**
-     * The settings in force: every location, set or not, then each service mode that has a row.
+     * The settings in force: every location, set or not, then each service mode in use that has a row.
      *
      * @param  list<string>  $locationIds
      * @return list<Current>
      */
     public function current(array $locationIds): array
     {
-        $modes = $this->modes($locationIds);
+        $modes = $this->modes($locationIds, activeOnly: true);
         /** @var list<stdClass> $rows */
         $rows = $this->scoped($locationIds, array_keys($modes))
             ->selectRaw('DISTINCT ON (scope_type, scope_id) *, count(*) OVER (PARTITION BY scope_type, scope_id) AS version')
@@ -112,6 +112,7 @@ final class BookingPolicies
             }
             $latest = $rows->orderByDesc('effective_from')->first();
             $inForce = $this->inForce($latest);
+            $this->refuseRowsSetByHand($latest, $inForce);
             $before = SchedulingPolicies::settings($inForce === null ? [] : [$inForce]);
             // The hours are not written here: they stay the row's, and show only with a DEADLINE rule.
             $hours = $inForce?->free_cancellation_hours;
@@ -164,12 +165,31 @@ final class BookingPolicies
     }
 
     /**
-     * @param  list<string>  $locationIds
-     * @return array<string, string> service mode id => its location, ended modes included (their history stays)
+     * This API adds rows with no end that start now, or a few seconds ahead when saves follow each other within a second. A row with an end
+     * date, or one planned for later, was set by hand: a new version would make a temporary value permanent, or wait for the planned one.
+     *
+     * @throws ValidationException
      */
-    private function modes(array $locationIds): array
+    private function refuseRowsSetByHand(?stdClass $latest, ?stdClass $inForce): void
     {
-        return DoctorServiceMode::whereIn('clinic_location_id', $locationIds)->pluck('clinic_location_id', 'id')->all();
+        $why = match (true) {
+            $latest !== null && CarbonImmutable::parse($latest->effective_from)->gt(CarbonImmutable::now()->addMinute()) => 'a change planned for later',
+            $inForce !== null && $inForce->effective_until !== null => 'settings with an end date',
+            default => null,
+        };
+        if ($why !== null) {
+            throw ValidationException::withMessages(['scope_id' => ["These settings have {$why}, set up outside this screen. They cannot be saved here until then."]]);
+        }
+    }
+
+    /**
+     * @param  list<string>  $locationIds
+     * @return array<string, string> service mode id => its location; ended modes too unless $activeOnly (their history stays)
+     */
+    private function modes(array $locationIds, bool $activeOnly = false): array
+    {
+        return DoctorServiceMode::whereIn('clinic_location_id', $locationIds)->when($activeOnly, fn ($q) => $q->where('status', 'ACTIVE'))
+            ->pluck('clinic_location_id', 'id')->all();
     }
 
     /**

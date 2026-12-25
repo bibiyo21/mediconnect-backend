@@ -289,3 +289,43 @@ it('reads the settings and the history with as many queries for several rows as 
 
     expect($count(''))->toBe($list)->and($count('/history'))->toBe($history);
 });
+
+/** A location row made by hand, with the given dates. No endpoint makes one with an end or a later start. */
+function dated_policy_row(string $from, ?string $until = null): void
+{
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC_LOCATION', 'scope_id' => test()->locationId,
+        'effective_from' => $from, 'effective_until' => $until, 'reservation_hold_minutes' => 3, 'max_advance_booking_days' => 5]);
+}
+
+it('refuses to save over a row that ends, which would make it permanent (review book4 B-1)', function () {
+    dated_policy_row('2026-01-01 00:00:00+00', now()->addDays(7)->toIso8601String());
+    $later = fn () => app(SchedulingPolicies::class)->resolve((string) Str::uuid7(), $this->locationId, at: now()->addDays(8));
+    $before = $later();
+
+    put_policy($this->manager, ['expected_version' => 1, 'approval_mode' => 'MANUAL'])->assertStatus(422)->assertJsonValidationErrors('scope_id');
+
+    expect(DB::table('scheduling_policies')->where('scope_id', $this->locationId)->count())->toBe(1)->and($later())->toBe($before);
+});
+
+it('refuses to save while a row is planned for later (review book4 B-2)', function () {
+    dated_policy_row(now()->addDays(30)->toIso8601String());
+
+    put_policy($this->manager, ['expected_version' => 1, 'approval_mode' => 'MANUAL'])->assertStatus(422)->assertJsonValidationErrors('scope_id');
+
+    expect(DB::table('scheduling_policies')->where('scope_id', $this->locationId)->count())->toBe(1);
+});
+
+it('still takes saves that follow each other within a second', function () {
+    foreach (['MANUAL', 'AUTO', 'MANUAL', 'AUTO'] as $version => $mode) {
+        put_policy($this->manager, ['expected_version' => $version, 'approval_mode' => $mode])->assertOk()->assertJsonPath('data.version', $version + 1);
+    }
+});
+
+it('lists no settings of an ended service mode, and keeps them in the history (review book4 B-3)', function () {
+    [$mode] = policy_modes();
+    put_policy($this->manager, ['scope_type' => 'SERVICE_MODE', 'scope_id' => $mode, 'approval_mode' => 'MANUAL'])->assertOk();
+    DB::table('doctor_service_modes')->where('id', $mode)->update(['status' => 'INACTIVE']);
+
+    expect(array_column(get_policies($this->manager)->assertOk()->json('data'), 'scope_id'))->toBe([$this->locationId])
+        ->and(array_column(get_policies($this->manager, path: '/history')->assertOk()->json('data'), 'scope_id'))->toBe([$mode]);
+});
