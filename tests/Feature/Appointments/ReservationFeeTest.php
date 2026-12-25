@@ -739,4 +739,22 @@ it('does not ask whether a patient may act for themselves at the desk on their o
     expect($profiles)->toBeLessThanOrEqual(PROFILE_LOOKUPS_OF_A_PATIENT_READ);
 });
 
+it('does not ask it where no desk action is possible, for staff or the doctor (review book12 N-1)', function (string $who) {
+    rf_policy();
+    $id = rf_confirmed()['appointment'];
+    rf_act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk();
+    $headers = $who === 'the doctor' ? $this->doctorHeaders : clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    rf_show($id, $headers); // warms the caches
+    $profiles = 0;
+    DB::listen(function ($query) use (&$profiles) {
+        $profiles += (int) str_contains($query->sql, 'from "patient_profiles" where "patient_profiles"."id" =');
+    });
+    rf_show($id, $headers);
+
+    expect($profiles)->toBeLessThanOrEqual(PROFILE_LOOKUPS_OF_A_CLOSED_VISIT);
+})->with(['clinic staff', 'the doctor']);
+
+// The standing checks of viewing, cancelling and moving; none for desk actions that the status rules out.
+const PROFILE_LOOKUPS_OF_A_CLOSED_VISIT = 5;
+
 const PROFILE_LOOKUPS_OF_A_PATIENT_READ = 6;

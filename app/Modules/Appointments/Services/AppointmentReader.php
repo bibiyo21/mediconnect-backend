@@ -245,9 +245,14 @@ final class AppointmentReader
     {
         $from = AppointmentStatus::from($appointment->status);
         $actions = $this->payments->offered($user, $appointment->id) ? ['pay'] : [];
+        // isOwnVisit reads the database: asked once, and only where an action depends on it (review book12 N-1).
+        $own = null;
+        $ownVisit = function () use (&$own, $user, $appointment): bool {
+            return $own ??= $this->access->isOwnVisit($user, $appointment);
+        };
         $party = $this->access->party($user, $appointment, 'appointments.cancel');
         if ($party !== null && AppointmentStateMachine::allows($from, AppointmentStatus::Cancelled)
-            && ($party === CancellationParty::Patient ? AppointmentStateMachine::patientMayCancel($appointment) : ! $this->access->isOwnVisit($user, $appointment))) {
+            && ($party === CancellationParty::Patient ? AppointmentStateMachine::patientMayCancel($appointment) : ! $ownVisit())) {
             $actions[] = 'cancel';
         }
         if ($this->access->party($user, $appointment, 'appointments.reschedule') === CancellationParty::Patient && AppointmentRescheduling::refusal($appointment) === null) {
@@ -259,10 +264,12 @@ final class AppointmentReader
             }
             $actions[] = 'decline_reschedule';
         }
-        $provider = $this->proposals->providerParty($user, $appointment);
+        // Nothing to propose or withdraw: the doctor's and clinic's side is not asked at all.
+        $movable = $proposal !== null || AppointmentRescheduling::refusal($appointment, window: false) === null;
+        $provider = $movable ? $this->proposals->providerParty($user, $appointment) : null;
         if ($provider !== null && $proposal !== null) {
             $actions[] = 'withdraw_reschedule';
-        } elseif ($provider !== null && $this->proposals->mayPropose($provider, $appointment) && AppointmentRescheduling::refusal($appointment, window: false) === null) {
+        } elseif ($provider !== null && $this->proposals->mayPropose($provider, $appointment)) {
             $actions[] = 'propose_reschedule';
         }
         // Asked only of a waiting booking, so other reads cost nothing more.
@@ -272,22 +279,10 @@ final class AppointmentReader
         if ($this->cancellations->mayWaive($user, $appointment)) {
             $actions[] = 'waive_fee';
         }
-        $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
-        $completer = $this->access->providerParty($user, $appointment, 'appointments.complete');
-        // As the desk actions themselves: never on one's own visit (isOwnVisit). Asked only of a doctor or clinic.
-        $own = ($desk !== null || $completer !== null) && $this->access->isOwnVisit($user, $appointment);
-        if (! $own && ($desk === CancellationParty::Clinic || ($desk === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))) {
-            foreach (['check_in' => AppointmentStatus::CheckedIn, 'no_show' => AppointmentStatus::NoShow] as $name => $to) {
-                if (AppointmentStateMachine::allows($from, $to) && ($name !== 'no_show' || $appointment->getAttribute('consultation_type') !== 'ONLINE')) {
-                    $actions[] = $name;
-                }
+        foreach ($this->deskActions($user, $appointment, $from) as $name) {
+            if (! $ownVisit()) {
+                $actions[] = $name;
             }
-        }
-
-        if (! $own && ($completer === CancellationParty::Clinic || ($completer === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))
-            && in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true) && CarbonImmutable::now()->gte($appointment->starts_at)
-            && ! $this->consultations->awaitsEnd($appointment->id)) {
-            $actions[] = 'complete';
         }
 
         if ($this->clinicPayments->mayRecord($user, $appointment->id)) {
@@ -295,6 +290,34 @@ final class AppointmentReader
         }
 
         return $actions;
+    }
+
+    /**
+     * Check-in, no-show and completion as the status and the caller's capacity allow them; the caller still leaves them out on one's own
+     * visit, as the actions themselves do.
+     *
+     * @return list<string>
+     */
+    private function deskActions(User $user, Appointment $appointment, AppointmentStatus $from): array
+    {
+        $stands = fn (string $permission) => match ($this->access->providerParty($user, $appointment, $permission)) {
+            CancellationParty::Clinic => true,
+            CancellationParty::Doctor => $this->access->doctorStillAssigned($appointment),
+            default => false,
+        };
+        $names = [];
+        $open = array_filter(['check_in' => AppointmentStatus::CheckedIn, 'no_show' => AppointmentStatus::NoShow],
+            fn (AppointmentStatus $to, string $name) => AppointmentStateMachine::allows($from, $to)
+                && ($name !== 'no_show' || $appointment->getAttribute('consultation_type') !== 'ONLINE'), ARRAY_FILTER_USE_BOTH);
+        if ($open !== [] && $stands('appointments.cancel')) {
+            $names = array_keys($open);
+        }
+        if (in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true) && CarbonImmutable::now()->gte($appointment->starts_at)
+            && $stands('appointments.complete') && ! $this->consultations->awaitsEnd($appointment->id)) {
+            $names[] = 'complete';
+        }
+
+        return $names;
     }
 
     /** @param Builder<Appointment> $query */
