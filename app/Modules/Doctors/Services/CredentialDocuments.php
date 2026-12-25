@@ -85,7 +85,8 @@ final class CredentialDocuments
             return $credential;
         });
 
-        if ($credential->wasRecentlyCreated) {
+        // Also for a row still waiting: the queue may have refused the first try, and the job leaves a decided row alone (review book7 B-3).
+        if ($credential->wasRecentlyCreated || $credential->scan_status === ScanStatus::PendingScan) {
             ScanCredentialDocument::dispatch($credential->id)->afterCommit();
         }
 

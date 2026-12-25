@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\FakeMalwareScanner;
+use Tests\Support\RefusingQueue;
 
 /*
  * Increment 2.8 security exit tests (phase-2-implementation-plan.md):
@@ -296,7 +297,8 @@ it('m-4: keeps one row and one stored file when the same file is sent twice', fu
 
     expect($second)->toBe($first)->and(DoctorCredential::count())->toBe(1)->and(Storage::disk('documents')->allFiles())->toHaveCount(1)
         ->and(DB::table('audit_logs')->where('action', 'doctor.credential_uploaded')->count())->toBe(1);
-    Queue::assertPushed(ScanCredentialDocument::class, 1);
+    // Queued again while the first scan is still waiting (review book7 B-3): the job leaves a decided row alone.
+    Queue::assertPushed(ScanCredentialDocument::class, 2);
 })->with([[PDF, 'prc.pdf'], [fn () => photo(), 'prc.jpg']]);
 
 it('m-4: stores the same file again when the first copy is of no use, or says something else', function () {
@@ -324,3 +326,20 @@ it('m-4: says to remove a document only while one can be removed', function (str
     ['REGISTERED', 'You can keep up to 1 documents. Remove one first.'],
     ['DOCUMENTS_SUBMITTED', 'You can keep up to 1 documents. You cannot add more until the review is finished.'],
 ]);
+
+/* Review book7 findings B-3 (a scan that was never queued) and B-5 (a photo crafted to cost memory and time). */
+
+it('B-3: queues the scan again when the first try to queue it failed', function () {
+    $headers = doctor_headers();
+    $queue = RefusingQueue::install();
+    $queue->refuse = [ScanCredentialDocument::class];
+    upload($headers)->assertStatus(500);
+    // The file and its row are saved; only the scan is missing.
+    expect(DoctorCredential::sole()->scan_status->value)->toBe('PENDING_SCAN');
+    config(['queue.default' => 'sync']);
+    app('auth')->forgetGuards();
+
+    upload($headers)->assertCreated()->assertJsonPath('data.scan_status', 'CLEAN');
+
+    expect(DoctorCredential::count())->toBe(1)->and($this->scanner->calls)->toBe(1);
+});
