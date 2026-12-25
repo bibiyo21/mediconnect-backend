@@ -72,6 +72,24 @@ final class SchedulingPolicies
     }
 
     /**
+     * bookingRules() of one scope a clinic writes, with `$proposed` in place of that scope's own row. A proposed scope is always the most
+     * specific one asked about (a location is asked without a doctor), so its row goes first.
+     *
+     * @param  array<string, mixed>|null  $proposed  the settings by name, one not given is not set; null = the saved ones
+     * @return Settings
+     */
+    public function bookingRulesOf(string $scopeType, ?string $doctorProfileId, string $clinicLocationId, ?string $serviceModeId, ?array $proposed): array
+    {
+        $rows = $this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, null);
+        if ($proposed !== null) {
+            $rows = array_values(array_filter($rows, fn (stdClass $row) => $row->scope_type !== $scopeType));
+            array_unshift($rows, (object) [...self::settings([]), ...$proposed, 'booking_cancellation_hours' => null]);
+        }
+
+        return self::settings($rows);
+    }
+
+    /**
      * The booking settings of these rows, most specific first, by the rules of bookingRules(). One row gives that row's own settings.
      *
      * @param  list<stdClass>  $rows
@@ -121,7 +139,7 @@ final class SchedulingPolicies
      *
      * @return list<stdClass>
      */
-    private function rows(string $doctorProfileId, ?string $clinicLocationId, ?string $serviceModeId, ?DateTimeInterface $at): array
+    private function rows(?string $doctorProfileId, ?string $clinicLocationId, ?string $serviceModeId, ?DateTimeInterface $at): array
     {
         $at ??= now();
         $scopes = array_filter([

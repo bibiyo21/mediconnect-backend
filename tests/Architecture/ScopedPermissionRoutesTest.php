@@ -161,6 +161,7 @@ function narrowed_in_code(): array
         'GET api/v1/clinics/{clinicId}/booking-policies' => BookingPolicyAccess::class,
         'GET api/v1/clinics/{clinicId}/booking-policies/history' => BookingPolicyAccess::class,
         'PUT api/v1/clinics/{clinicId}/booking-policies' => BookingPolicyAccess::class,
+        'POST api/v1/clinics/{clinicId}/booking-policies/example' => BookingPolicyAccess::class,
         'GET api/v1/clinics/{clinicId}/service-modes' => ClinicAccess::class,
         'PUT api/v1/clinics/{clinicId}/services/{serviceId}/mode' => ClinicAccess::class,
         'GET api/v1/schedules' => ScheduleAccess::class,

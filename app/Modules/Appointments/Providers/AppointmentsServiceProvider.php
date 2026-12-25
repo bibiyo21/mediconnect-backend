@@ -2,12 +2,14 @@
 
 namespace App\Modules\Appointments\Providers;
 
+use App\Modules\Appointments\Contracts\BookingTermsQuote;
 use App\Modules\Appointments\Contracts\CheckOutAppointments;
 use App\Modules\Appointments\Contracts\ConsultationVisits;
 use App\Modules\Appointments\Contracts\CoverageAppointments;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Appointments\Contracts\UnpaidAppointments;
 use App\Modules\Appointments\Jobs\ClearUndoneReschedulingFlags;
+use App\Modules\Appointments\Services\BookingTermsCalculator;
 use App\Modules\Appointments\Services\CheckOutAppointmentsService;
 use App\Modules\Appointments\Services\ConsultationVisitsService;
 use App\Modules\Appointments\Services\CoverageAppointmentsService;
@@ -28,6 +30,7 @@ final class AppointmentsServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->bind(BookingTermsQuote::class, BookingTermsCalculator::class);
         $this->app->bind(ConsultationVisits::class, ConsultationVisitsService::class);
         $this->app->bind(CoverageAppointments::class, CoverageAppointmentsService::class);
         $this->app->bind(CheckOutAppointments::class, CheckOutAppointmentsService::class);

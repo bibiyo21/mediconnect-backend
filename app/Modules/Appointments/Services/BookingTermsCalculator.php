@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Services;
 
+use App\Modules\Appointments\Contracts\BookingTermsQuote;
 use App\Modules\Appointments\DTOs\BookingTerms;
 use App\Modules\Appointments\DTOs\PaymentOption;
 use App\Modules\Appointments\Enums\PaymentChoice;
@@ -12,9 +13,9 @@ use InvalidArgumentException;
  * no database, no clock. Integer centavos and basis points only; a share is rounded down.
  *
  * A required reservation fee is always paid online. With no fee, or a waived one, the patient may also pay at the clinic, unless the clinic
- * takes money online only. A clinic with no settings gets no fee and both ways to pay (D-47 Q6). Nothing calls this yet.
+ * takes money online only. A clinic with no settings gets no fee and both ways to pay (D-47 Q6).
  */
-final class BookingTermsCalculator
+final class BookingTermsCalculator implements BookingTermsQuote
 {
     private const BASIS = 10_000;
 

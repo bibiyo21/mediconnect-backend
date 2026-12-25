@@ -12,12 +12,15 @@ use Illuminate\Validation\Rule;
 
 /**
  * PUT /clinics/{clinicId}/booking-policies. The settings sent replace the scope's settings; one left out is not set and inherits. The API
- * refuses what the database allows: a non-deductible fee (D-47) and a DOCTOR or PLATFORM row. Unknown keys are refused.
+ * refuses what the database allows: a non-deductible fee (D-47) and a DOCTOR or PLATFORM row. Unknown keys are refused. The example
+ * amounts take the same settings (BookingPolicyExampleRequest).
  */
 final class UpdateBookingPolicyRequest extends FormRequest
 {
-    private const KEYS = [
-        'scope_type', 'scope_id', 'expected_version', 'approval_mode', 'pay_at_clinic', 'desk_methods', 'cancellation_rule',
+    private const SCOPE_KEYS = ['scope_type', 'scope_id', 'expected_version'];
+
+    private const SETTING_KEYS = [
+        'approval_mode', 'pay_at_clinic', 'desk_methods', 'cancellation_rule',
         'reservation_fee_type', 'reservation_fee_amount', 'reservation_fee_basis_points', 'reservation_fee_deductible',
         'followup_rule', 'followup_basis_points', 'followup_applies_to', 'followup_scope', 'followup_window_days',
     ];
@@ -74,9 +77,7 @@ final class UpdateBookingPolicyRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $v) {
-            // While the switch is off the hours are not a setting, as before it existed.
-            $keys = app(BookableSlots::class)->bookingSettingsEnabled() ? [...self::KEYS, 'free_cancellation_hours'] : self::KEYS;
-            foreach (array_diff(array_keys($this->all()), $keys) as $key) {
+            foreach (array_diff(array_keys($this->all()), [...self::SCOPE_KEYS, ...self::settingKeys()]) as $key) {
                 $v->errors()->add((string) $key, 'This setting is not supported.');
             }
         });
@@ -85,12 +86,42 @@ final class UpdateBookingPolicyRequest extends FormRequest
     /** @return array<string, mixed> the settings sent, typed */
     public function settings(): array
     {
-        $settings = array_diff_key($this->validated(), array_flip(['scope_type', 'scope_id', 'expected_version']));
+        return self::typed(array_diff_key($this->validated(), array_flip(self::SCOPE_KEYS)));
+    }
+
+    /** @return list<string> the settings that can be sent. While the switch is off the hours are not a setting, as before it existed. */
+    public static function settingKeys(): array
+    {
+        return app(BookableSlots::class)->bookingSettingsEnabled() ? [...self::SETTING_KEYS, 'free_cancellation_hours'] : self::SETTING_KEYS;
+    }
+
+    /**
+     * The rules of the settings of a save, for a body that carries them under `$at` ('settings.').
+     *
+     * @return array<string, mixed>
+     */
+    public static function settingRules(string $at): array
+    {
+        $rules = [];
+        foreach (array_diff_key((new self)->rules(), array_flip(self::SCOPE_KEYS)) as $name => $list) {
+            // Conditions name other settings, so they move under the same prefix.
+            $rules[$at.$name] = array_map(fn (mixed $rule) => is_string($rule) ? (string) preg_replace('/^(required_if|prohibited_unless):/', '$1:'.$at, $rule) : $rule, (array) $list);
+        }
+
+        return $rules;
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings  validated by the rules of a save
+     * @return array<string, mixed>
+     */
+    public static function typed(array $settings): array
+    {
         foreach ($settings as $name => $value) {
             $settings[$name] = match (true) {
                 $value === null => null,
-                in_array($name, ['pay_at_clinic', 'reservation_fee_deductible'], true) => $this->boolean($name),
-                in_array($name, ['reservation_fee_amount', 'reservation_fee_basis_points', 'followup_basis_points', 'followup_window_days'], true) => $this->integer($name),
+                in_array($name, ['pay_at_clinic', 'reservation_fee_deductible'], true) => filter_var($value, FILTER_VALIDATE_BOOLEAN),
+                in_array($name, ['reservation_fee_amount', 'reservation_fee_basis_points', 'followup_basis_points', 'followup_window_days', 'free_cancellation_hours'], true) => (int) $value,
                 $name === 'desk_methods' => array_values((array) $value),
                 default => $value,
             };
@@ -101,7 +132,7 @@ final class UpdateBookingPolicyRequest extends FormRequest
 
     private function deductibleOnly(string $attribute, mixed $value, Closure $fail): void
     {
-        if ($value !== null && ! $this->boolean($attribute)) {
+        if ($value !== null && ! filter_var($value, FILTER_VALIDATE_BOOLEAN)) {
             $fail('A reservation fee must be part of the consultation fee; an extra charge is not available yet.');
         }
     }

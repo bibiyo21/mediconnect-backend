@@ -26,7 +26,23 @@ use stdClass;
  */
 final class BookingPolicies
 {
-    public function __construct(private readonly RecordsAudit $audit) {}
+    public function __construct(private readonly RecordsAudit $audit, private readonly SchedulingPolicies $policies) {}
+
+    /**
+     * The settings a booking of this scope would get, saved or with unsaved ones in place of the scope's own. Reads only. The caller has
+     * checked that the scope belongs to this clinic and that the actor may manage it.
+     *
+     * @param  'CLINIC_LOCATION'|'SERVICE_MODE'  $scopeType
+     * @param  array<string, mixed>|null  $proposed
+     * @return Settings
+     */
+    public function rulesOf(string $scopeType, string $scopeId, string $locationId, ?array $proposed): array
+    {
+        $mode = $scopeType === 'SERVICE_MODE' ? $scopeId : null;
+        $doctor = $mode === null ? null : (string) DoctorServiceMode::whereKey($mode)->value('doctor_profile_id');
+
+        return $this->policies->bookingRulesOf($scopeType, $doctor, $locationId, $mode, $proposed);
+    }
 
     /**
      * The settings in force: every location, set or not, then each service mode in use that has a row.

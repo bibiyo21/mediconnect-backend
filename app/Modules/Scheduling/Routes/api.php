@@ -30,6 +30,8 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
     // Booking settings of a clinic (booking fees increment 4): its manager only; every write is a new version.
     Route::get('clinics/{clinicId}/booking-policies', [ClinicBookingPoliciesController::class, 'index'])->whereUuid('clinicId')->middleware('throttle:booking-policy-read');
     Route::get('clinics/{clinicId}/booking-policies/history', [ClinicBookingPoliciesController::class, 'history'])->whereUuid('clinicId')->middleware('throttle:booking-policy-read');
+    // Example amounts (HAG-149): a read, sent as POST because it carries the unsaved form.
+    Route::post('clinics/{clinicId}/booking-policies/example', [ClinicBookingPoliciesController::class, 'example'])->whereUuid('clinicId')->middleware('throttle:booking-policy-read');
     Route::put('clinics/{clinicId}/booking-policies', [ClinicBookingPoliciesController::class, 'update'])->whereUuid('clinicId')->middleware(['idempotent', 'throttle:booking-policy-write']);
 
     // Weekly schedules (4.3): the doctor's own or a clinic's; version via If-Match.
