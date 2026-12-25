@@ -37792,6 +37792,10 @@
                             "currency"
                         ]
                     },
+                    "reservation_fee_waived_by_clinic": {
+                        "type": "boolean",
+                        "description": "The clinic's staff waived the reservation fee of this booking: nothing was to be paid online. Neither why nor who is told.\nFalse for a reduction the clinic's follow-up rule gave."
+                    },
                     "hold_expires_at": {
                         "type": [
                             "string",
@@ -38108,6 +38112,7 @@
                     "service",
                     "payer_type",
                     "fee",
+                    "reservation_fee_waived_by_clinic",
                     "hold_expires_at",
                     "cancelled_by_party",
                     "cancellation_reason",
@@ -38316,6 +38321,10 @@
                             "currency"
                         ]
                     },
+                    "reservation_fee_waived_by_clinic": {
+                        "type": "boolean",
+                        "description": "The clinic's staff waived the reservation fee of this booking: nothing was to be paid online. Neither why nor who is told.\nFalse for a reduction the clinic's follow-up rule gave."
+                    },
                     "hold_expires_at": {
                         "type": [
                             "string",
@@ -38392,6 +38401,7 @@
                     "service",
                     "payer_type",
                     "fee",
+                    "reservation_fee_waived_by_clinic",
                     "hold_expires_at",
                     "cancelled_by_party",
                     "cancellation_reason",

@@ -104,6 +104,7 @@ final class AppointmentReader
             'due_at_clinic' => $money[$a->id]['due_at_clinic'] ?? null,
             'paid_online' => $money[$a->id]['paid_online'] ?? null,
             'due_online' => $money[$a->id]['due_online'] ?? null,
+            'fee_waived_by_clinic' => $money[$a->id]['fee_waived_by_clinic'] ?? false,
             'patient' => $patients->get($a->patient_profile_id),
             'doctor' => $doctors->get($a->doctor_profile_id),
             'location' => $a->clinic_location_id === null ? null : $locations->get($a->clinic_location_id),
@@ -120,7 +121,7 @@ final class AppointmentReader
      * without one reads nothing, and Payments is asked once, for the bookings of the page that pay online.
      *
      * @param  list<Appointment>  $appointments
-     * @return array<string, array{due_at_clinic: int, paid_online: int|null, due_online: int|null}>
+     * @return array<string, array{due_at_clinic: int, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool}>
      */
     private function clinicMoney(array $appointments): array
     {
@@ -156,6 +157,7 @@ final class AppointmentReader
                 'due_at_clinic' => $status->isOff() ? 0 : (int) $row->total_due - (int) $row->online_due,
                 'paid_online' => $online ? ($held[$id] ?? 0) : null,
                 'due_online' => $online ? ($status === AppointmentStatus::PendingPayment ? (int) $row->online_due : 0) : null,
+                'fee_waived_by_clinic' => $row->source !== null,
             ];
         }
 

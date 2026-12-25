@@ -477,6 +477,25 @@ it('waives the fee for the clinic manager: confirmed, nothing paid online, the w
     expect(DB::table('payments')->count())->toBe(0)->and(rf_ledger())->toBe([]);
 });
 
+it('says on every read that the clinic waived the fee, without who or why', function () {
+    rf_policy();
+    $waived = rf_book(0)['appointment'];
+    $paid = rf_confirmed(1)['appointment'];
+    expect(rf_show($waived)->json('data.reservation_fee_waived_by_clinic'))->toBeFalse();
+    rf_waive($this->manager, $waived)->assertOk()->assertJsonPath('data.reservation_fee_waived_by_clinic', true);
+
+    foreach ([[$this->headers, 'patient'], [$this->manager, 'clinic'], [$this->doctorHeaders, 'doctor']] as [$headers, $as]) {
+        expect(rf_show($waived, $headers)->json('data.reservation_fee_waived_by_clinic'))->toBeTrue()
+            ->and(rf_show($paid, $headers)->json('data.reservation_fee_waived_by_clinic'))->toBeFalse();
+        app('auth')->forgetGuards();
+        $query = $as === 'clinic' ? "?as=clinic&clinic_id={$this->clinicId}" : "?as={$as}";
+        $listed = array_column($this->getJson("/api/v1/appointments{$query}", $headers)->assertOk()->json('data'), 'reservation_fee_waived_by_clinic', 'id');
+        expect($listed[$waived])->toBeTrue()->and($listed[$paid])->toBeFalse();
+    }
+    // Neither the reason nor the manager is told to anybody.
+    expect((string) rf_show($waived)->getContent())->not->toContain('GOODWILL')->not->toContain((string) DB::table('reservation_fee_waivers')->value('authorized_by'));
+});
+
 it('records it once: the same key answers again, a new one is refused', function () {
     rf_policy();
     $id = rf_book()['appointment'];

@@ -17,7 +17,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
  * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, has_open_reschedule_proposal: bool} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, has_open_reschedule_proposal: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
@@ -76,6 +76,13 @@ class AppointmentResource extends JsonResource
              * @var array{amount: int, currency: string}|null
              */
             'due_online' => $this->when($dueOnline !== null, fn () => $seesPayment ? ['amount' => (int) $dueOnline, 'currency' => $a->currency] : null),
+            /**
+             * The clinic's staff waived the reservation fee of this booking: nothing was to be paid online. Neither why nor who is told.
+             * False for a reduction the clinic's follow-up rule gave.
+             *
+             * @var bool
+             */
+            'reservation_fee_waived_by_clinic' => $this->resource['fee_waived_by_clinic'],
             /** For PENDING_PAYMENT: when the time is released if payment is not completed. */
             'hold_expires_at' => $hold === null || ! $seesPayment ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
             /**
