@@ -177,11 +177,11 @@ final class BookingPolicies
     {
         $why = match (true) {
             $latest !== null && CarbonImmutable::parse($latest->effective_from)->gt(CarbonImmutable::now()->addMinute()) => 'a change planned for later',
-            $inForce !== null && $inForce->effective_until !== null => 'settings with an end date',
+            $inForce !== null && $inForce->effective_until !== null => 'a temporary change with an end date',
             default => null,
         };
         if ($why !== null) {
-            throw ValidationException::withMessages(['scope_id' => ["These settings have {$why}, set up outside this screen. They cannot be saved here until then."]]);
+            throw ValidationException::withMessages(['scope_id' => ["This cannot be saved yet because {$why} was set up outside this screen."]]);
         }
     }
 
