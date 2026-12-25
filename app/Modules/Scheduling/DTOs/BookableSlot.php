@@ -24,5 +24,7 @@ final readonly class BookableSlot
         public int $feeAmount,
         public string $currency,
         public array $policy,
+        /** Whether the doctor marked the service as a follow-up. */
+        public bool $isFollowUp = false,
     ) {}
 }

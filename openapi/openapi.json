@@ -42869,6 +42869,22 @@
                         "type": "boolean",
                         "description": "Whether the reservation fee is part of the consultation fee."
                     },
+                    "follow_up_reduction": {
+                        "type": "object",
+                        "description": "What the clinic's follow-up rule took off the reservation fee, because the records show an earlier completed visit; 0 when\nit took nothing. With `reservation_fee` 0 this is the whole fee: waived.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
                     "total_due": {
                         "type": "object",
                         "description": "What the visit costs in all, wherever it is paid. For payer_type HMO it is the consultation fee the HMO is asked to cover,\nnot money the patient owes: do not show it as due.",
@@ -42983,6 +42999,7 @@
                     "consultation_fee",
                     "reservation_fee",
                     "reservation_fee_deductible",
+                    "follow_up_reduction",
                     "total_due",
                     "payment_options",
                     "approval_mode",

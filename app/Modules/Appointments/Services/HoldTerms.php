@@ -37,7 +37,7 @@ final class HoldTerms
             throw new SlotUnavailable('Your hold on this time has ended. Please choose a time again.');
         }
         $slot = $this->slots->describe($hold->doctor_availability_slot_id, $now);
-        $terms = $this->terms->for($slot, $payerType === 'HMO', $now);
+        $terms = $this->terms->for($slot, $hold->patient_profile_id, $payerType === 'HMO', $now);
         abort_if($terms === null, 404);
 
         return ['terms' => $terms, 'payer_type' => $payerType, 'starts_at' => $slot->startsAt, 'hold_expires_at' => $expiresAt];

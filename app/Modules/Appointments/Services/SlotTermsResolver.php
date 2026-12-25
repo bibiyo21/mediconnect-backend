@@ -14,34 +14,45 @@ use Carbon\CarbonImmutable;
  * The only judge of a booking's terms (booking fees increment 5). The terms endpoint and the booking both ask here, so they cannot differ.
  *
  * The terms state only what a booking does today: a priced self-pay visit is paid online in full, or at the clinic when the clinic asks for
- * no reservation fee and takes money there (paying the reservation fee alone is increment 8), there is no follow-up waiver yet (increment
- * 11), and the only cancellation rule applied is a deadline in hours (the other rules change refunds, increment 10). A clinic's approval
+ * no reservation fee and takes money there (paying the reservation fee alone is increment 8), a follow-up that `FollowUpProof` finds pays
+ * less or no reservation fee (increment 11), and the only cancellation rule applied is a deadline in hours (the other rules change refunds, increment 10). A clinic's approval
  * applies to a visit with nothing due online, free or paid at the clinic: an HMO visit is confirmed at once (D-10), and one paid online
  * waits for the clinic from increment 9.
  */
 final class SlotTermsResolver
 {
-    public function __construct(private readonly BookableSlots $slots, private readonly BookingTermsCalculator $calculator) {}
+    public function __construct(
+        private readonly BookableSlots $slots,
+        private readonly BookingTermsCalculator $calculator,
+        private readonly FollowUpProof $followUps,
+    ) {}
 
     /**
      * The terms in force at $at, the time the slot was read at. Null while the platform switch is off: there are then no terms to accept.
      *
      * @throws SlotUnavailable a free visit of a clinic that approves by hand starts too soon for it to answer
      */
-    public function for(BookableSlot $slot, bool $hmo, CarbonImmutable $at): ?SlotTerms
+    public function for(BookableSlot $slot, string $patientProfileId, bool $hmo, CarbonImmutable $at): ?SlotTerms
     {
         $policy = $this->slots->bookingPolicy($slot, $at);
         if ($policy === null) {
             return null;
         }
         $rules = $policy->rules;
+        // Looked up only where it can change something: a self-pay visit with a price, a fee and a rule that reduces it.
+        $proof = ! $hmo && $slot->feeAmount > 0 && in_array($rules['followup_rule'], ['REDUCED', 'WAIVED'], true)
+            && in_array($rules['reservation_fee_type'], ['FIXED', 'PERCENT'], true)
+                ? $this->followUps->find($patientProfileId, $slot, $rules) : null;
         // Asked of the clinic's rules as they are: a required fee rules out paying at the clinic, also one that cannot be charged yet.
-        $atClinic = in_array(PaymentChoice::Clinic, array_column($this->calculator->calculate($slot->feeAmount, $hmo, $rules)->options, 'choice'), true);
+        $asked = $this->calculator->calculate($slot->feeAmount, $hmo, $rules, $proof !== null);
+        $atClinic = in_array(PaymentChoice::Clinic, array_column($asked->options, 'choice'), true);
+        // A fee on top that is only reduced cannot be charged and still closes the desk: the rule changed nothing for the patient.
+        $reduction = $rules['reservation_fee_deductible'] === false && $asked->reservationFee > 0 ? 0 : $asked->reduction;
         // A fee on top of the consultation fee cannot be charged yet (D-47 Q1), so it is not shown as due.
         if ($rules['reservation_fee_deductible'] === false) {
             $rules['reservation_fee_type'] = null;
         }
-        $terms = $this->calculator->calculate($slot->feeAmount, $hmo, $rules);
+        $terms = $this->calculator->calculate($slot->feeAmount, $hmo, $rules, $proof !== null);
         $options = array_values(array_filter($terms->options, fn ($option) => $option->choice === PaymentChoice::FullOnline));
 
         $hours = $rules['cancellation_rule'] === 'DEADLINE' ? $rules['free_cancellation_hours'] : null;
@@ -59,12 +70,13 @@ final class SlotTermsResolver
         }
 
         $hash = hash('sha256', (string) json_encode([
-            $hmo ? 'HMO' : 'SELF_PAY', $slot->currency, $terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue,
+            $hmo ? 'HMO' : 'SELF_PAY', $slot->currency, $terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $reduction,
             array_map(fn ($option) => [$option->choice->value, $option->onlineDue, $option->atClinicDue, $option->approvalMode], $options), $mode, 'DEADLINE', $hours,
         ]));
 
         return new SlotTerms($terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $options,
-            $slot->currency, $mode, 'DEADLINE', $hours, $policy->policyIds, $hash, $confirmBy);
+            $slot->currency, $mode, 'DEADLINE', $hours, $policy->policyIds, $hash, $confirmBy,
+            $reduction, $reduction > 0 ? $proof : null, $reduction > 0 ? $policy->followupPolicyId : null);
     }
 
     /** How long the clinic has (D-10): the confirmation hours, but never past the start less the booking notice. Null when that has passed. */

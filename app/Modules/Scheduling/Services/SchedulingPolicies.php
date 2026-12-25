@@ -68,7 +68,10 @@ final class SchedulingPolicies
     {
         $rows = $this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at);
 
-        return new BookingPolicy(self::settings($rows), array_map(fn (stdClass $row) => (string) $row->id, $rows));
+        // The same "first row that sets it" as settings().
+        $followup = array_find($rows, fn (stdClass $row) => $row->followup_rule !== null);
+
+        return new BookingPolicy(self::settings($rows), array_map(fn (stdClass $row) => (string) $row->id, $rows), $followup === null ? null : (string) $followup->id);
     }
 
     /**

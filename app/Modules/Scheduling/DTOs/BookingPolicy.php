@@ -12,5 +12,10 @@ final readonly class BookingPolicy
      *     free_cancellation_hours: int|null}  $rules
      * @param  list<string>  $policyIds
      */
-    public function __construct(public array $rules, public array $policyIds) {}
+    public function __construct(
+        public array $rules,
+        public array $policyIds,
+        /** The row whose follow-up rule is in `rules`; null when none sets one. */
+        public ?string $followupPolicyId = null,
+    ) {}
 }

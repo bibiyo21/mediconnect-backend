@@ -52,7 +52,7 @@ final class BookableSlotsService implements BookableSlots
         $row = DB::table('doctor_service_modes as m')->join('doctor_services as ds', 'ds.id', '=', 'm.doctor_service_id')
             ->leftJoin('clinic_locations as l', 'l.id', '=', 'm.clinic_location_id')
             ->where('m.id', $slot->doctor_service_mode_id)->where('m.status', 'ACTIVE')->where('ds.status', 'ACTIVE')
-            ->first(['ds.id as service_id', 'ds.consultation_type', 'ds.fee_amount', 'ds.currency', 'l.timezone']) ?? throw new SlotUnavailable;
+            ->first(['ds.id as service_id', 'ds.is_follow_up', 'ds.consultation_type', 'ds.fee_amount', 'ds.currency', 'l.timezone']) ?? throw new SlotUnavailable;
         $policy = $this->policies->resolve((string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id, $at);
 
         $rules = [];
@@ -64,7 +64,7 @@ final class BookableSlotsService implements BookableSlots
             (string) $slot->id, (string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id,
             (string) $row->service_id, (string) $row->consultation_type,
             CarbonImmutable::parse((string) $slot->starts_at)->utc(), CarbonImmutable::parse((string) $slot->ends_at)->utc(),
-            (string) ($row->timezone ?? config('mediconnect.timezone')), (int) $row->fee_amount, (string) $row->currency, $rules
+            (string) ($row->timezone ?? config('mediconnect.timezone')), (int) $row->fee_amount, (string) $row->currency, $rules, (bool) $row->is_follow_up
         );
     }
 

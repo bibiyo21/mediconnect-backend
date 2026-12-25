@@ -43,6 +43,13 @@ final class HoldTermsResource extends JsonResource
              */
             'reservation_fee_deductible' => $terms->deductible,
             /**
+             * What the clinic's follow-up rule took off the reservation fee, because the records show an earlier completed visit; 0 when
+             * it took nothing. With `reservation_fee` 0 this is the whole fee: waived.
+             *
+             * @var array{amount: int, currency: string}
+             */
+            'follow_up_reduction' => $money($terms->followUpReduction),
+            /**
              * What the visit costs in all, wherever it is paid. For payer_type HMO it is the consultation fee the HMO is asked to cover,
              * not money the patient owes: do not show it as due.
              *

@@ -109,7 +109,7 @@ final class AppointmentBooking
         // The clinic's settings count only for a patient who accepted them; anyone else books as before.
         $accepted = null;
         if ($acceptedTerms !== null) {
-            $accepted = $this->terms->for($slot, $covered !== null, $now);
+            $accepted = $this->terms->for($slot, $hold->patient_profile_id, $covered !== null, $now);
             if ($accepted === null || ! hash_equals($accepted->hash, $acceptedTerms)) {
                 throw new InvalidAppointmentTransition('The terms of this booking changed. Please read them again.', 'terms_changed');
             }
@@ -185,9 +185,15 @@ final class AppointmentBooking
             'payment_choice' => $option?->choice->value, 'approval_mode' => $approvalMode,
             'cancellation_rule' => $terms->cancellationRule, 'free_cancellation_hours' => $terms->freeCancellationHours,
         ];
-        DB::table('appointment_terms')->insert(['appointment_id' => $appointment->id, ...$values, 'policy_ids' => json_encode($terms->policyIds)]);
-        $this->audit->record('appointments.terms_accepted', 'appointment', $appointment->id, $values,
-            clinicId: ClinicLocation::whereKey($appointment->clinic_location_id)->value('clinic_id'));
+        DB::table('appointment_terms')->insert(['appointment_id' => $appointment->id, ...$values, 'policy_ids' => json_encode($terms->policyIds),
+            'followup_proof_appointment_id' => $terms->followUpProofId]);
+        $clinicId = ClinicLocation::whereKey($appointment->clinic_location_id)->value('clinic_id');
+        $this->audit->record('appointments.terms_accepted', 'appointment', $appointment->id, $values, clinicId: $clinicId);
+        if ($terms->followUpReduction > 0) {
+            $waiver = ['source' => 'POLICY', 'reason_code' => 'FOLLOW_UP', 'amount_waived' => $terms->followUpReduction];
+            DB::table('reservation_fee_waivers')->insert(['appointment_id' => $appointment->id, ...$waiver, 'policy_id' => $terms->followUpPolicyId]);
+            $this->audit->record('appointments.fee_waived', 'appointment', $appointment->id, $waiver, clinicId: $clinicId);
+        }
     }
 
     /**

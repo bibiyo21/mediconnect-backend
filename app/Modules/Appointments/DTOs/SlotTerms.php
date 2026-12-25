@@ -29,6 +29,11 @@ final readonly class SlotTerms
         public array $policyIds,
         public string $hash,
         public ?CarbonImmutable $confirmBy = null,
+        /** What the follow-up rule took off the reservation fee; 0 when it took nothing. */
+        public int $followUpReduction = 0,
+        /** The completed visit that proved the follow-up; set only when the rule changed the terms. */
+        public ?string $followUpProofId = null,
+        public ?string $followUpPolicyId = null,
     ) {}
 
     /** The way to pay the patient chose; null when these terms do not offer it (a free or an HMO visit offers none). */
