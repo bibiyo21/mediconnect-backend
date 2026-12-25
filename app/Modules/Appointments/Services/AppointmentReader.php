@@ -201,6 +201,10 @@ final class AppointmentReader
         } elseif ($provider !== null && $this->proposals->mayPropose($provider, $appointment) && AppointmentRescheduling::refusal($appointment, window: false) === null) {
             $actions[] = 'propose_reschedule';
         }
+        // Asked only of a waiting booking, so other reads cost nothing more.
+        if (AppointmentActions::waitingUntil($appointment)?->isFuture() === true && $this->cancellations->approverParty($user, $appointment) !== null) {
+            array_push($actions, 'approve', 'decline');
+        }
         $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
         if ($desk === CancellationParty::Clinic || ($desk === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment))) {
             foreach (['check_in' => AppointmentStatus::CheckedIn, 'no_show' => AppointmentStatus::NoShow] as $name => $to) {

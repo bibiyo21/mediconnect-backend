@@ -11719,7 +11719,7 @@
             },
             "post": {
                 "operationId": "appointments.store",
-                "description": "Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are\nno longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,\n`membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:\nthe regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
+                "description": "Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are\nno longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED, or PENDING_CONFIRMATION until `confirm_by` when the accepted terms say `approval_mode` MANUAL. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,\n`membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:\nthe regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
                 "summary": "Book an appointment from your hold",
                 "tags": [
                     "Appointments"
@@ -12884,6 +12884,294 @@
                     },
                     "404": {
                         "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/approve": {
+            "post": {
+                "operationId": "appointments.approve",
+                "description": "Needs an `Idempotency-Key`. PENDING_CONFIRMATION becomes CONFIRMED and the patient is told. `409 INVALID_STATE_TRANSITION` with\nreason_code `not_waiting_approval` (already answered, cancelled or expired; `errors.current_status` is the status now) or\n`approval_deadline_passed`; `409 CONCURRENT_MODIFICATION`: retry with the same key. 404 without standing at the appointment, 403 when\nthe caller can see it but may not answer it.",
+                "summary": "Approve a booking that waits for the clinic (clinic or doctor)",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/appointments/{id}/decline": {
+            "post": {
+                "operationId": "appointments.decline",
+                "description": "Needs an `Idempotency-Key`. The booking is CANCELLED with `cancellation_reason` BOOKING_DECLINED, the time is released and the patient\nis told. Refusals as for approve.",
+                "summary": "Decline a booking that waits for the clinic (clinic or doctor)",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -36924,6 +37212,10 @@
                         ],
                         "description": "For PENDING_PAYMENT: when the time is released if payment is not completed."
                     },
+                    "confirm_by": {
+                        "type": "string",
+                        "description": "Sent only while the booking waits for the clinic (PENDING_CONFIRMATION): the last moment it can be approved or declined;\nunanswered, the booking then expires."
+                    },
                     "cancelled_by_party": {
                         "type": [
                             "string",
@@ -37020,7 +37312,9 @@
                                 "check_in",
                                 "no_show",
                                 "complete",
-                                "record_clinic_payment"
+                                "record_clinic_payment",
+                                "approve",
+                                "decline"
                             ]
                         }
                     },
@@ -37382,6 +37676,10 @@
                             "null"
                         ],
                         "description": "For PENDING_PAYMENT: when the time is released if payment is not completed."
+                    },
+                    "confirm_by": {
+                        "type": "string",
+                        "description": "Sent only while the booking waits for the clinic (PENDING_CONFIRMATION): the last moment it can be approved or declined;\nunanswered, the booking then expires."
                     },
                     "cancelled_by_party": {
                         "type": [
@@ -38268,8 +38566,17 @@
                 "type": "object",
                 "properties": {
                     "reason": {
+                        "type": "string",
                         "description": "Patients: SCHEDULE_CONFLICT, NO_LONGER_NEEDED, BOOKED_BY_MISTAKE, OTHER. Doctors: DOCTOR_UNAVAILABLE, CLINIC_CLOSED, OTHER. Clinic staff: the same and PATIENT_REQUEST.",
-                        "$ref": "#/components/schemas/CancellationReason"
+                        "enum": [
+                            "SCHEDULE_CONFLICT",
+                            "NO_LONGER_NEEDED",
+                            "BOOKED_BY_MISTAKE",
+                            "DOCTOR_UNAVAILABLE",
+                            "CLINIC_CLOSED",
+                            "PATIENT_REQUEST",
+                            "OTHER"
+                        ]
                     },
                     "expected_refund_eligibility": {
                         "anyOf": [
@@ -38337,20 +38644,6 @@
                     "reason_code"
                 ],
                 "title": "CancelWalkInRequest"
-            },
-            "CancellationReason": {
-                "type": "string",
-                "description": "Why an appointment was cancelled. A code only: free text could carry clinical detail. The patient and the provider each have their own list. Only clinic staff may use PATIENT_REQUEST (a patient who phoned; refunds then follow the patient's rule), so a doctor cannot turn their own cancel into one.\n",
-                "enum": [
-                    "SCHEDULE_CONFLICT",
-                    "NO_LONGER_NEEDED",
-                    "BOOKED_BY_MISTAKE",
-                    "DOCTOR_UNAVAILABLE",
-                    "CLINIC_CLOSED",
-                    "PATIENT_REQUEST",
-                    "OTHER"
-                ],
-                "title": "CancellationReason"
             },
             "CapacityMode": {
                 "type": "string",

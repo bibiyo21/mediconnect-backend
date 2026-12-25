@@ -15,6 +15,8 @@ enum CancellationReason: string
     case DoctorUnavailable = 'DOCTOR_UNAVAILABLE';
     case ClinicClosed = 'CLINIC_CLOSED';
     case PatientRequest = 'PATIENT_REQUEST';
+    /** The clinic or doctor declined a booking that waited for approval. Written by the decline action only, never sent to cancel. */
+    case BookingDeclined = 'BOOKING_DECLINED';
     case Other = 'OTHER';
 
     /** @return list<self> */

@@ -217,6 +217,8 @@ function narrowed_in_code(): array
         'POST api/v1/appointments/{id}/reschedule-proposals/{proposalId}/accept' => AppointmentAccess::class,
         'POST api/v1/appointments/{id}/reschedule-proposals/{proposalId}/decline' => AppointmentAccess::class,
         'POST api/v1/appointments/{id}/reschedule-proposals/{proposalId}/withdraw' => AppointmentAccess::class,
+        'POST api/v1/appointments/{id}/approve' => AppointmentAccess::class,
+        'POST api/v1/appointments/{id}/decline' => AppointmentAccess::class,
         'POST api/v1/appointments/{id}/check-in' => AppointmentAccess::class,
         'POST api/v1/appointments/{id}/complete' => AppointmentAccess::class,
         'POST api/v1/appointments/{id}/no-show' => AppointmentAccess::class,

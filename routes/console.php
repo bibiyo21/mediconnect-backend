@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Appointments\Jobs\ExpireRescheduleProposals;
+use App\Modules\Appointments\Jobs\ExpireUnansweredBookings;
 use App\Modules\Payments\Jobs\ReconcilePayments;
 use App\Modules\Scheduling\Jobs\ExpireSlotReservations;
 use App\Modules\WalkIns\Jobs\PruneFailedHints;
@@ -30,6 +31,8 @@ Schedule::command('availability:generate')->dailyAt('02:30')->withoutOverlapping
 Schedule::job(new ExpireSlotReservations)->everyMinute();
 // Reschedule proposals nobody answered (D-22b).
 Schedule::job(new ExpireRescheduleProposals)->everyMinute();
+// Bookings the clinic did not approve or decline in time (booking fees increment 6).
+Schedule::job(new ExpireUnansweredBookings)->everyMinute();
 // Role grant requests nobody decided within 72 hours (HAG-87): closed and audited. Every decision also checks the time itself.
 Schedule::command('rbac:expire-grant-requests')->everyMinute()->withoutOverlapping();
 // Clinic team invitations past 14 days (HAG-125): closed, audited, stored address dropped. Every accept checks the time itself.

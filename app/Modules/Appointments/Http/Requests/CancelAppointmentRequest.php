@@ -19,7 +19,7 @@ final class CancelAppointmentRequest extends FormRequest
     {
         return [
             /** Patients: SCHEDULE_CONFLICT, NO_LONGER_NEEDED, BOOKED_BY_MISTAKE, OTHER. Doctors: DOCTOR_UNAVAILABLE, CLINIC_CLOSED, OTHER. Clinic staff: the same and PATIENT_REQUEST. */
-            'reason' => ['required', Rule::enum(CancellationReason::class)],
+            'reason' => ['required', Rule::enum(CancellationReason::class)->except([CancellationReason::BookingDeclined])],
             /** Optional guard: the `refund_eligibility` the caller was shown (from `cancellation_preview`; null = nothing to refund). When sent and the outcome now differs, nothing is cancelled (409 `refund_changed`). Omit to cancel whatever the outcome. */
             'expected_refund_eligibility' => ['sometimes', 'nullable', Rule::enum(RefundEligibility::class)],
         ];

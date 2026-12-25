@@ -29,8 +29,9 @@ use Illuminate\Validation\ValidationException;
  * is wrong.
  *
  * A priced self-pay booking is PENDING_PAYMENT and keeps its hold ACTIVE until it is paid (Payments) or the hold expires; a free one is
- * CONFIRMED at once. An HMO booking is CONFIRMED at once too, with a PENDING coverage check the clinic answers before or at the visit
- * (owner decision 2026-12-22). No payment can be started for it.
+ * CONFIRMED at once, or PENDING_CONFIRMATION when the accepted terms say the clinic approves by hand (booking fees increment 6). An HMO
+ * booking is CONFIRMED at once, with a PENDING coverage check the clinic answers before or at the visit (owner decision 2026-12-22). No
+ * payment can be started for it.
  */
 final class AppointmentBooking
 {
@@ -111,8 +112,14 @@ final class AppointmentBooking
         if ($accepted !== null) {
             $policy['free_cancellation_hours'] = $accepted->freeCancellationHours;
         }
+        // Set only for a free self-pay visit of a clinic that approves by hand: the time is held by the appointment until it answers.
+        $confirmBy = $accepted?->confirmBy;
         // Nothing to wait for: an HMO visit, or a free one.
-        $confirmed = $covered !== null || $slot->feeAmount === 0;
+        $status = match (true) {
+            $confirmBy !== null => AppointmentStatus::PendingConfirmation,
+            $covered !== null || $slot->feeAmount === 0 => AppointmentStatus::Confirmed,
+            default => AppointmentStatus::PendingPayment,
+        };
 
         $appointment = new Appointment;
         $appointment->forceFill([
@@ -128,7 +135,8 @@ final class AppointmentBooking
             'starts_at' => $slot->startsAt,
             'ends_at' => $slot->endsAt,
             'timezone' => $slot->timezone,
-            'status' => ($confirmed ? AppointmentStatus::Confirmed : AppointmentStatus::PendingPayment)->value,
+            'status' => $status->value,
+            'confirm_by' => $confirmBy,
             'payer_type' => $covered === null ? 'SELF_PAY' : 'HMO',
             'hmo_membership_id' => $covered?->membershipId,
             'fee_amount' => $slot->feeAmount,
@@ -141,7 +149,7 @@ final class AppointmentBooking
             $checkId = $this->coverage->open($covered, $appointment->id, null, $slot->doctorProfileId, (string) $slot->clinicLocationId);
             $appointment->forceFill(['hmo_coverage_check_id' => $checkId])->save();
         }
-        $hold->forceFill(['appointment_id' => $appointment->id, 'status' => $confirmed ? 'CONVERTED' : 'ACTIVE'])->save();
+        $hold->forceFill(['appointment_id' => $appointment->id, 'status' => $status === AppointmentStatus::PendingPayment ? 'ACTIVE' : 'CONVERTED'])->save();
         $this->slots->markBooked($slot->id);
         $this->participants($appointment, $actor);
         $this->states->opened($appointment, $actor, 'PATIENT');

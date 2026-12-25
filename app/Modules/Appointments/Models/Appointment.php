@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int $version
  * @property array<string, int>|null $policy_snapshot
  * @property CarbonImmutable|null $free_cancel_until
+ * @property CarbonImmutable|null $confirm_by
  */
 class Appointment extends Model
 {
@@ -64,6 +65,7 @@ class Appointment extends Model
             'ends_at' => 'immutable_datetime',
             'checked_in_at' => 'immutable_datetime',
             'free_cancel_until' => 'immutable_datetime',
+            'confirm_by' => 'immutable_datetime',
             'rescheduled_from_starts_at' => 'immutable_datetime',
             'policy_snapshot' => 'array',
             'needs_rescheduling' => 'boolean',

@@ -20,6 +20,8 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->prefix('ap
     foreach (['accept' => 'acceptProposal', 'decline' => 'declineProposal', 'withdraw' => 'withdrawProposal'] as $answer => $method) {
         Route::post("{id}/reschedule-proposals/{proposalId}/{$answer}", [AppointmentsController::class, $method])->whereUuid(['id', 'proposalId'])->middleware(['throttle:appointment-write', 'idempotent']);
     }
+    Route::post('{id}/approve', [AppointmentsController::class, 'approve'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
+    Route::post('{id}/decline', [AppointmentsController::class, 'decline'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/check-in', [AppointmentsController::class, 'checkIn'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/complete', [AppointmentsController::class, 'complete'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/no-show', [AppointmentsController::class, 'noShow'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);

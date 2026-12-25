@@ -56,7 +56,7 @@ final class BookableSlotsService implements BookableSlots
         $policy = $this->policies->resolve((string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id, $at);
 
         $rules = [];
-        foreach (['free_cancellation_hours', 'late_grace_minutes', 'noshow_refund_percent', 'doctor_cancel_refund_percent'] as $field) {
+        foreach (['free_cancellation_hours', 'late_grace_minutes', 'noshow_refund_percent', 'doctor_cancel_refund_percent', 'confirmation_hold_hours', 'min_booking_notice_minutes'] as $field) {
             $rules[$field] = $policy[$field] === null ? null : (int) $policy[$field];
         }
 

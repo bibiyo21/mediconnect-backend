@@ -11,6 +11,8 @@ use App\Modules\Appointments\Exceptions\AppointmentBusy;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Consultations\Contracts\AppointmentConsultations;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
@@ -23,7 +25,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Changes to a booked appointment: cancel, check-in, no-show, complete. Authority is judged on the locked row. Lock order: hold, appointment, slot
+ * Changes to a booked appointment: cancel, approve, decline, the end of an unanswered approval, check-in, no-show, complete. Authority is judged on the locked row. Lock order: hold, appointment, slot
  * (the same as hold expiry), so a cancel racing an expiry waits instead of deadlocking.
  */
 final class AppointmentActions
@@ -36,6 +38,7 @@ final class AppointmentActions
         private readonly CancellationRefunds $refunds,
         private readonly DatabaseClock $clock,
         private readonly AppointmentConsultations $consultations,
+        private readonly RecordsAudit $audit,
     ) {}
 
     /** @param  string|false|null  $expectedEligibility  the outcome the caller was shown (null: nothing to refund); false: no guard */
@@ -96,6 +99,108 @@ final class AppointmentActions
             'refund_request_amount' => $this->refunds->wouldRequest($appointment->id, $eligibility, true, $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null),
             'free_cancel_until' => ($this->freeAsFlagged($appointment) ? $appointment->starts_at : $appointment->freeCancelUntil())->utc()->toIso8601ZuluString(),
         ];
+    }
+
+    /**
+     * The clinic or doctor accepts a booking that waits for approval (booking fees increment 6). Judged on the locked row, so of two
+     * answers the second is refused.
+     */
+    public function approve(string $appointmentId, User $actor): Appointment
+    {
+        return $this->answer($appointmentId, $actor, function (Appointment $appointment, CancellationParty $party) use ($actor): void {
+            $this->states->apply($appointment, AppointmentStatus::Confirmed, $actor, $this->actorType($party));
+            $this->recordAnswer('appointments.approved', $appointment);
+            $this->notices->approved($appointment);
+        });
+    }
+
+    /** The clinic or doctor turns it down: cancelled as BOOKING_DECLINED and the time released. Nothing was paid, so nothing is refunded. */
+    public function decline(string $appointmentId, User $actor): Appointment
+    {
+        return $this->answer($appointmentId, $actor, function (Appointment $appointment, CancellationParty $party) use ($actor): void {
+            $this->states->apply($appointment, AppointmentStatus::Cancelled, $actor, $this->actorType($party), CancellationReason::BookingDeclined->value, [
+                'cancelled_by_party' => $party->value,
+                'cancellation_reason' => CancellationReason::BookingDeclined->value,
+            ]);
+            $this->releaseTime($appointment);
+            $this->recordAnswer('appointments.declined', $appointment);
+            $this->notices->declined($appointment);
+        });
+    }
+
+    /**
+     * Ends the wait of bookings whose deadline passed: EXPIRED and the time released. Each in its own transaction, judged again under the
+     * row lock, so an answer in progress wins or loses as a whole. At most 1000 a run; returns how many expired.
+     */
+    public function expireUnanswered(): int
+    {
+        $done = 0;
+        $due = Appointment::query()->where('status', AppointmentStatus::PendingConfirmation->value)->where('confirm_by', '<=', $this->clock->now())
+            ->orderBy('confirm_by')->limit(1000)->pluck('id');
+        foreach ($due as $id) {
+            try {
+                $this->locked((string) $id, function (Appointment $appointment) use (&$done) {
+                    if (self::waitingUntil($appointment)?->lte($this->clock->now()) === true) {
+                        $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', 'APPROVAL_EXPIRED');
+                        $this->releaseTime($appointment);
+                        $this->notices->approvalExpired($appointment);
+                        $done++;
+                    }
+
+                    return $appointment;
+                });
+            } catch (AppointmentBusy) {
+                // The next run takes it; past its deadline it can no longer be answered meanwhile.
+            }
+        }
+
+        return $done;
+    }
+
+    /** The deadline of a booking that waits for approval; null for every other one, including an old HMO row that waits with its hold. */
+    public static function waitingUntil(Appointment $appointment): ?CarbonImmutable
+    {
+        return $appointment->status === AppointmentStatus::PendingConfirmation->value ? $appointment->confirm_by : null;
+    }
+
+    /**
+     * The capacity in which the user may approve or decline: the clinic of the location, or the appointment's doctor while still assigned
+     * there. Never the patient or their guardian, whatever else they are.
+     */
+    public function approverParty(User $user, Appointment $appointment): ?CancellationParty
+    {
+        $party = $this->access->providerParty($user, $appointment, 'appointments.approve');
+        if ($party === null || ($party === CancellationParty::Doctor && ! $this->access->doctorStillAssigned($appointment))
+            || $this->access->mayActForPatient($user, $appointment->patient_profile_id)) {
+            return null;
+        }
+
+        return $party;
+    }
+
+    /** @param Closure(Appointment, CancellationParty): void $work */
+    private function answer(string $appointmentId, User $actor, Closure $work): Appointment
+    {
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $work) {
+            $party = $this->approverParty($actor, $appointment) ?? $this->refuse($actor, $appointment);
+            $deadline = self::waitingUntil($appointment);
+            if ($deadline === null) {
+                throw new InvalidAppointmentTransition('This booking is not waiting for approval.', 'not_waiting_approval', ['current_status' => [$appointment->status]]);
+            }
+            // The job may not have run yet: the deadline, not the job, ends the wait.
+            if ($deadline->lte($this->clock->now())) {
+                throw new InvalidAppointmentTransition('The time to answer this booking has passed.', 'approval_deadline_passed', ['current_status' => [$appointment->status]]);
+            }
+            $work($appointment, $party);
+
+            return $appointment;
+        });
+    }
+
+    private function recordAnswer(string $action, Appointment $appointment): void
+    {
+        $this->audit->record($action, 'appointment', $appointment->id, ['status' => $appointment->status],
+            clinicId: ClinicLocation::whereKey($appointment->clinic_location_id)->value('clinic_id'));
     }
 
     public function checkIn(string $appointmentId, User $actor): Appointment

@@ -3,6 +3,7 @@
 namespace App\Modules\Appointments\Http\Controllers;
 
 use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Http\Requests\AnswerBookingRequest;
 use App\Modules\Appointments\Http\Requests\AnswerRescheduleProposalRequest;
 use App\Modules\Appointments\Http\Requests\BookAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\CancelAppointmentRequest;
@@ -68,7 +69,7 @@ final class AppointmentsController
      *
      * Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are
      * no longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free
-     * one is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
+     * one is CONFIRMED, or PENDING_CONFIRMATION until `confirm_by` when the accepted terms say `approval_mode` MANUAL. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
      * before or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or
      * when the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,
      * `membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:
@@ -148,6 +149,30 @@ final class AppointmentsController
     public function withdrawProposal(AnswerRescheduleProposalRequest $request, string $id, string $proposalId): JsonResponse
     {
         return $this->detail($request, $this->proposals->withdraw($id, $proposalId, $this->user($request)));
+    }
+
+    /**
+     * Approve a booking that waits for the clinic (clinic or doctor).
+     *
+     * Needs an `Idempotency-Key`. PENDING_CONFIRMATION becomes CONFIRMED and the patient is told. `409 INVALID_STATE_TRANSITION` with
+     * reason_code `not_waiting_approval` (already answered, cancelled or expired; `errors.current_status` is the status now) or
+     * `approval_deadline_passed`; `409 CONCURRENT_MODIFICATION`: retry with the same key. 404 without standing at the appointment, 403 when
+     * the caller can see it but may not answer it.
+     */
+    public function approve(AnswerBookingRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($request, $this->actions->approve($id, $this->user($request)));
+    }
+
+    /**
+     * Decline a booking that waits for the clinic (clinic or doctor).
+     *
+     * Needs an `Idempotency-Key`. The booking is CANCELLED with `cancellation_reason` BOOKING_DECLINED, the time is released and the patient
+     * is told. Refusals as for approve.
+     */
+    public function decline(AnswerBookingRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($request, $this->actions->decline($id, $this->user($request)));
     }
 
     /** Record that the patient has arrived (clinic or doctor, on the day). Needs an `Idempotency-Key`. */

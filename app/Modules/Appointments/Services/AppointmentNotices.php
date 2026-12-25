@@ -17,11 +17,30 @@ final class AppointmentNotices
 
     public function booked(Appointment $appointment): void
     {
-        $body = match ($appointment->status) {
-            'CONFIRMED' => 'Your appointment is confirmed.',
-            default => 'Your appointment request was saved. Payment is needed to confirm it.',
+        [$title, $body, $doctorBody] = match ($appointment->status) {
+            'CONFIRMED' => ['Appointment booked', 'Your appointment is confirmed.', 'A new appointment was added to your calendar.'],
+            'PENDING_CONFIRMATION' => ['Appointment requested', 'Your request was sent to the clinic. It is not confirmed until the clinic approves it.',
+                'A new appointment request is waiting for approval.'],
+            default => ['Appointment booked', 'Your appointment request was saved. Payment is needed to confirm it.', 'A new appointment was added to your calendar.'],
         };
-        $this->send($appointment, 'appointments.booking_created', 'Appointment booked', $body, 'A new appointment was added to your calendar.');
+        $this->send($appointment, 'appointments.booking_created', $title, $body, $doctorBody);
+    }
+
+    public function approved(Appointment $appointment): void
+    {
+        $this->confirmed($appointment, 'The clinic approved your appointment. It is confirmed.');
+    }
+
+    public function declined(Appointment $appointment): void
+    {
+        $this->send($appointment, 'appointments.declined', 'Appointment not approved', 'The clinic did not approve your appointment request. Open the app for details.',
+            'An appointment request was declined.');
+    }
+
+    public function approvalExpired(Appointment $appointment): void
+    {
+        $this->send($appointment, 'appointments.expired', 'Appointment request expired', 'The clinic did not answer your request in time, so it was not confirmed and the time was released.',
+            'An appointment request expired without an answer.');
     }
 
     public function confirmed(Appointment $appointment, string $patientBody = 'Your payment was received and your appointment is confirmed.'): void

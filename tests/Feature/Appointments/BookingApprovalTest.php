@@ -1,0 +1,395 @@
+<?php
+
+use App\Modules\Administration\Contracts\Settings;
+use App\Modules\Appointments\Jobs\ExpireUnansweredBookings;
+use App\Modules\Clinics\Models\ClinicMember;
+use App\Modules\Rbac\Enums\Role;
+use App\Modules\Scheduling\Jobs\ExpireSlotReservations;
+use Carbon\CarbonImmutable;
+use Database\Seeders\SchedulingPolicySeeder;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
+
+/*
+ * Booking fees increment 6 (docs/decisions/booking-fees-design.md sections 3, 4 and 8): a clinic approves or declines an unpaid booking,
+ * and a job ends the wait at the deadline. Behind the increment 5 switch. Only a booking with nothing due online can wait; today that is a
+ * free self-pay visit.
+ */
+
+beforeEach(function () {
+    $this->travelTo(CarbonImmutable::parse('2027-03-03 10:00', 'Asia/Manila')); // a Wednesday
+    seed_roles();
+    $this->messages = fake_messages();
+    $this->seed(SchedulingPolicySeeder::class);
+    [$this->clinicId, $this->locationId, $this->manager] = clinic_with_manager();
+    $this->putJson("/api/v1/clinics/{$this->clinicId}/locations/{$this->locationId}/operating-hours", ['hours' => array_map(fn ($d) => ['day_of_week' => $d, 'opens_at' => '08:00', 'closes_at' => '17:00'], [1, 2, 3, 4, 5, 6])], $this->manager)->assertOk();
+    app('auth')->forgetGuards();
+    [$this->doctor, $this->doctorHeaders] = verified_doctor('0123456', 'ACTIVE');
+    assign($this->clinicId, $this->locationId, $this->manager, $this->doctorHeaders);
+    $mode = function (array $service): string {
+        app('auth')->forgetGuards();
+        $id = $this->postJson('/api/v1/doctors/me/services', $service, $this->doctorHeaders)->assertCreated()->json('data.id');
+
+        return $this->putJson("/api/v1/doctors/me/services/{$id}/mode", ['service_mode' => 'APPOINTMENT'], $this->doctorHeaders)->assertOk()->json('data.service_mode_id');
+    };
+    $paid = $mode(in_person($this->locationId, 65000));
+    $free = $mode(in_person($this->locationId, 0, 'Free follow-up'));
+    $shift = fn (string $mode, string $from, string $to) => ['day_of_week' => 1, 'doctor_service_mode_id' => $mode, 'starts_at' => $from, 'ends_at' => $to, 'slot_duration_minutes' => 20, 'buffer_minutes' => 5];
+    $this->postJson('/api/v1/schedules', ['name' => 'Mondays', 'effective_from' => '2027-03-03', 'shifts' => [$shift($paid, '09:00', '12:00'), $shift($free, '13:00', '15:00')]], $this->doctorHeaders)->assertCreated();
+    app('auth')->forgetGuards();
+    $slots = fn (string $mode) => DB::table('doctor_availability_slots')->where('local_date', '2027-03-08')->where('doctor_service_mode_id', $mode)->orderBy('starts_at')->pluck('id')->all();
+    $this->slots = $slots($paid);
+    $this->freeSlots = $slots($free);
+    $this->patient = patient_account();
+    $this->headers = session_for($this->patient);
+});
+
+function approval_switch(bool $on = true): void
+{
+    app(Settings::class)->set('booking.clinic_settings_enabled', $on);
+}
+
+/** The switch on and the clinic set to approve by hand. */
+function approval_manual(): void
+{
+    approval_switch();
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC_LOCATION', 'scope_id' => test()->locationId,
+        'effective_from' => '2027-01-01 00:00:00+00', 'approval_mode' => 'MANUAL']);
+}
+
+function approval_hold(array $headers, string $slotId): string
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson('/api/v1/availability/holds', ['slot_id' => $slotId], [...$headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.reservation_id');
+}
+
+function approval_terms(array $headers, string $hold, string $query = ''): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->getJson("/api/v1/availability/holds/{$hold}/terms{$query}", $headers);
+}
+
+function approval_book(array $headers, string $hold, ?string $accepted = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson('/api/v1/appointments', ['reservation_id' => $hold, 'payer_type' => 'SELF_PAY', ...($accepted === null ? [] : ['accepted_terms' => $accepted])],
+        [...$headers, 'Idempotency-Key' => (string) Str::uuid7()]);
+}
+
+/** A free booking that waits for the clinic; returns its id. */
+function approval_waiting(int $slot = 0, ?array $headers = null): string
+{
+    $headers ??= test()->headers;
+    $hold = approval_hold($headers, test()->freeSlots[$slot]);
+
+    return approval_book($headers, $hold, approval_terms($headers, $hold)->assertOk()->json('data.terms_hash'))
+        ->assertCreated()->assertJsonPath('data.status', 'PENDING_CONFIRMATION')->json('data.id');
+}
+
+function approval_answer(string $id, string $answer, array $headers, ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/appointments/{$id}/{$answer}", [], [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+function approval_show(string $id, array $headers): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->getJson("/api/v1/appointments/{$id}", $headers);
+}
+
+function approval_run_job(): void
+{
+    app()->call([new ExpireUnansweredBookings, 'handle']);
+}
+
+function approval_row(string $id): stdClass
+{
+    return DB::table('appointments')->where('id', $id)->sole();
+}
+
+/** @return list<string> the titles and bodies of the user's notices about this appointment, oldest first */
+function approval_notices(string $userId, string $type): array
+{
+    return DB::table('notifications')->where('notifiable_id', $userId)->where('type', $type)->orderBy('created_at')->get()
+        ->map(fn (stdClass $n) => (string) $n->data)->all();
+}
+
+function approval_slot_status(string $id): string
+{
+    return DB::table('doctor_availability_slots')->where('id', $id)->value('status');
+}
+
+it('leaves every booking as today while the switch is off, whatever the clinic set', function () {
+    approval_manual();
+    approval_switch(false);
+    $hold = approval_hold($this->headers, $this->freeSlots[0]);
+    approval_terms($this->headers, $hold)->assertNotFound();
+
+    $id = approval_book($this->headers, $hold)->assertCreated()->assertJsonPath('data.status', 'CONFIRMED')->assertJsonMissingPath('data.confirm_by')->json('data.id');
+
+    expect(approval_row($id)->confirm_by)->toBeNull();
+});
+
+it('confirms a free booking at once for a client that sends no accepted_terms, and in automatic mode', function () {
+    approval_manual();
+    approval_book($this->headers, approval_hold($this->headers, $this->freeSlots[0]))->assertCreated()->assertJsonPath('data.status', 'CONFIRMED');
+
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['approval_mode' => 'AUTO']);
+    $hold = approval_hold($this->headers, $this->freeSlots[1]);
+    $terms = approval_terms($this->headers, $hold)->assertOk()->assertJsonPath('data.approval_mode', 'AUTO')->json('data');
+    approval_book($this->headers, $hold, $terms['terms_hash'])->assertCreated()->assertJsonPath('data.status', 'CONFIRMED');
+});
+
+it('leaves a priced and an HMO visit out of approval: they are confirmed as before', function () {
+    approval_manual();
+    $hold = approval_hold($this->headers, $this->slots[0]);
+    approval_terms($this->headers, $hold, '?payer_type=HMO')->assertOk()->assertJsonPath('data.approval_mode', 'AUTO');
+    $terms = approval_terms($this->headers, $hold)->assertOk()->assertJsonPath('data.approval_mode', 'AUTO')->json('data');
+
+    $id = approval_book($this->headers, $hold, $terms['terms_hash'])->assertCreated()->assertJsonPath('data.status', 'PENDING_PAYMENT')->json('data.id');
+
+    expect(approval_row($id)->confirm_by)->toBeNull();
+});
+
+it('books a free visit as waiting for the clinic, holding the time until the deadline', function () {
+    approval_manual();
+    $hold = approval_hold($this->headers, $this->freeSlots[0]);
+    $terms = approval_terms($this->headers, $hold)->assertOk()->assertJsonPath('data.approval_mode', 'MANUAL')->json('data');
+
+    $data = approval_book($this->headers, $hold, $terms['terms_hash'])->assertCreated()->assertJsonPath('data.status', 'PENDING_CONFIRMATION')->json('data');
+
+    $row = approval_row($data['id']);
+    $deadline = CarbonImmutable::now()->addHours(24);
+    expect(CarbonImmutable::parse($row->confirm_by)->equalTo($deadline))->toBeTrue()
+        ->and($data['confirm_by'])->toBe($deadline->utc()->toIso8601ZuluString())
+        ->and($data['hold_expires_at'])->toBeNull()
+        ->and(DB::table('appointment_slot_reservations')->where('id', $hold)->value('status'))->toBe('CONVERTED')
+        ->and(approval_slot_status($this->freeSlots[0]))->toBe('BOOKED')
+        ->and(DB::table('appointment_terms')->where('appointment_id', $data['id'])->value('approval_mode'))->toBe('MANUAL')
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $data['id'])->pluck('to_status')->all())->toBe(['PENDING_CONFIRMATION']);
+    [$notice] = approval_notices($this->patient->id, 'appointments.booking_created');
+    expect($notice)->toContain('not confirmed until the clinic approves')->not->toContain('Free follow-up')->not->toContain('Payment');
+    // Nobody else can take the time meanwhile, and the hold job does not end the booking.
+    $other = session_for(patient_account());
+    $this->postJson('/api/v1/availability/holds', ['slot_id' => $this->freeSlots[0]], [...$other, 'Idempotency-Key' => (string) Str::uuid7()])->assertStatus(409);
+    $this->travel(1)->hours();
+    app()->call([new ExpireSlotReservations, 'handle']);
+    expect(approval_row($data['id'])->status)->toBe('PENDING_CONFIRMATION');
+});
+
+it('gives the clinic no longer than until the booking notice before the start', function () {
+    approval_manual();
+    $startsAt = CarbonImmutable::parse((string) DB::table('doctor_availability_slots')->where('id', $this->freeSlots[0])->value('starts_at'));
+    $this->travelTo($startsAt->subHours(3));
+    $this->headers = session_for($this->patient);
+
+    $id = approval_waiting();
+
+    expect(CarbonImmutable::parse(approval_row($id)->confirm_by)->equalTo($startsAt->subMinutes(60)))->toBeTrue();
+});
+
+it('does not book a time that is too close for the clinic to approve', function () {
+    approval_manual();
+    $startsAt = CarbonImmutable::parse((string) DB::table('doctor_availability_slots')->where('id', $this->freeSlots[0])->value('starts_at'));
+    $this->travelTo($startsAt->subMinutes(65));
+    $this->headers = session_for($this->patient);
+    $hold = approval_hold($this->headers, $this->freeSlots[0]);
+    $hash = approval_terms($this->headers, $hold)->assertOk()->json('data.terms_hash');
+    $this->travel(6)->minutes();
+
+    approval_terms($this->headers, $hold)->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+    approval_book($this->headers, $hold, $hash)->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+    expect(DB::table('appointments')->count())->toBe(0);
+});
+
+it('confirms on approval, once, and records who did it', function (Closure $approver) {
+    approval_manual();
+    $id = approval_waiting();
+    [$userId, $headers, $actorType] = $approver();
+    $key = (string) Str::uuid7();
+
+    approval_show($id, $headers)->assertOk()->assertJsonPath('data.allowed_actions', fn (array $actions) => in_array('approve', $actions, true) && in_array('decline', $actions, true));
+    approval_answer($id, 'approve', $headers, $key)->assertOk()->assertJsonPath('data.status', 'CONFIRMED')->assertJsonMissingPath('data.confirm_by');
+    approval_answer($id, 'approve', $headers, $key)->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+    foreach (['approve', 'decline'] as $again) {
+        approval_answer($id, $again, $headers)->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION')
+            ->assertJsonPath('reason_code', 'not_waiting_approval')->assertJsonPath('errors.current_status', ['CONFIRMED']);
+    }
+
+    $history = DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'CONFIRMED')->sole();
+    $audit = DB::table('audit_logs')->where('action', 'appointments.approved')->sole();
+    expect($history->actor_id)->toBe($userId)->and($history->actor_type)->toBe($actorType)
+        ->and($audit->subject_id)->toBe($id)->and($audit->clinic_id)->toBe($this->clinicId)
+        ->and(approval_notices($this->patient->id, 'appointments.confirmed'))->toHaveCount(1)
+        ->and(approval_notices($this->patient->id, 'appointments.confirmed')[0])->toContain('clinic approved')
+        ->and(approval_slot_status($this->freeSlots[0]))->toBe('BOOKED');
+    // The deadline no longer matters.
+    $this->travel(48)->hours();
+    approval_run_job();
+    expect(approval_row($id)->status)->toBe('CONFIRMED');
+})->with([
+    'the clinic manager' => [fn () => [DB::table('clinic_members')->where('clinic_id', test()->clinicId)->value('user_id'), test()->manager, 'STAFF']],
+    'staff of the location' => [function () {
+        [$user, $headers] = clinic_member(test()->clinicId, Role::ClinicStaff, test()->locationId);
+
+        return [$user->id, $headers, 'STAFF'];
+    }],
+    'the doctor of the booking' => [fn () => [test()->doctor->user_id, test()->doctorHeaders, 'DOCTOR']],
+]);
+
+it('cancels on decline, releases the time and asks for no refund', function () {
+    approval_manual();
+    $id = approval_waiting();
+
+    approval_answer($id, 'decline', $this->manager)->assertOk()->assertJsonPath('data.status', 'CANCELLED')
+        ->assertJsonPath('data.cancelled_by_party', 'CLINIC')->assertJsonPath('data.cancellation_reason', 'BOOKING_DECLINED')->assertJsonPath('data.refund_eligibility', null);
+
+    $audit = DB::table('audit_logs')->where('action', 'appointments.declined')->sole();
+    [$notice] = approval_notices($this->patient->id, 'appointments.declined');
+    expect($audit->subject_id)->toBe($id)->and($audit->clinic_id)->toBe($this->clinicId)
+        ->and($notice)->toContain('did not approve')->not->toContain('Free follow-up')
+        ->and(approval_slot_status($this->freeSlots[0]))->toBe('OPEN')
+        ->and(DB::table('refunds')->count())->toBe(0);
+    approval_answer($id, 'approve', $this->manager)->assertStatus(409)->assertJsonPath('errors.current_status', ['CANCELLED']);
+    approval_hold($this->headers, $this->freeSlots[0]);
+});
+
+it('refuses the reason of a decline on the cancel endpoint', function () {
+    approval_manual();
+    $id = approval_waiting();
+    app('auth')->forgetGuards();
+
+    $this->postJson("/api/v1/appointments/{$id}/cancel", ['reason' => 'BOOKING_DECLINED'], [...$this->manager, 'Idempotency-Key' => (string) Str::uuid7()])->assertStatus(422);
+
+    expect(approval_row($id)->status)->toBe('PENDING_CONFIRMATION');
+});
+
+it('lets only the clinic of the location and the doctor of the booking answer', function (string $answer) {
+    approval_manual();
+    $id = approval_waiting();
+    [, , $otherManager] = clinic_with_manager('Reyes Clinic');
+    [, $elsewhere] = clinic_member($this->clinicId, Role::ClinicStaff, add_location($this->clinicId, $this->manager));
+    [, $otherDoctor] = verified_doctor('7654321', 'ACTIVE');
+
+    approval_answer($id, $answer, [])->assertUnauthorized();
+    approval_answer($id, $answer, $this->headers)->assertForbidden();
+    approval_answer($id, $answer, session_for(patient_account()))->assertForbidden();
+    approval_answer($id, $answer, $otherManager)->assertNotFound();
+    approval_answer($id, $answer, $elsewhere)->assertNotFound();
+    approval_answer($id, $answer, $otherDoctor)->assertNotFound();
+    approval_answer($id, $answer, bearer(enroll_mfa(account(Role::FinanceOfficer))[2]))->assertForbidden();
+    approval_answer($id, $answer, bearer(enroll_mfa(account(Role::SuperAdmin))[2]))->assertForbidden();
+    approval_answer((string) Str::uuid7(), $answer, $this->manager)->assertNotFound();
+
+    expect(approval_row($id)->status)->toBe('PENDING_CONFIRMATION');
+})->with(['approve', 'decline']);
+
+it('lets nobody answer their own or their dependant\'s booking', function () {
+    approval_manual();
+    $id = approval_waiting();
+    // The patient also works at the clinic.
+    grant_role($this->patient, Role::ClinicStaff);
+    (new ClinicMember)->forceFill(['clinic_id' => $this->clinicId, 'user_id' => $this->patient->id, 'member_role' => 'CLINIC_STAFF', 'status' => 'ACTIVE', 'joined_at' => now()])->save();
+    $headers = session_for($this->patient->refresh());
+
+    approval_answer($id, 'approve', $headers)->assertForbidden();
+    approval_answer($id, 'decline', $headers)->assertForbidden();
+    expect(array_intersect(approval_show($id, $headers)->json('data.allowed_actions'), ['approve', 'decline']))->toBe([]);
+});
+
+it('ends the wait at the deadline: the booking expires, the time reopens, and both sides are told once', function () {
+    approval_manual();
+    $id = approval_waiting();
+    $deadline = CarbonImmutable::parse(approval_row($id)->confirm_by);
+
+    $this->travelTo($deadline->subSecond());
+    approval_run_job();
+    expect(approval_row($id)->status)->toBe('PENDING_CONFIRMATION');
+
+    $this->travelTo($deadline);
+    [, $manager] = clinic_member($this->clinicId, Role::ClinicManager);
+    // Not yet swept: an answer is already too late.
+    approval_answer($id, 'approve', $manager)->assertStatus(409)->assertJsonPath('reason_code', 'approval_deadline_passed');
+    approval_answer($id, 'decline', $manager)->assertStatus(409)->assertJsonPath('reason_code', 'approval_deadline_passed');
+    expect(array_intersect(approval_show($id, $manager)->json('data.allowed_actions'), ['approve', 'decline']))->toBe([]);
+
+    approval_run_job();
+    approval_run_job();
+
+    $history = DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'EXPIRED')->sole();
+    $audit = DB::table('audit_logs')->where('action', 'appointments.status_changed')->where('subject_id', $id)->sole();
+    $notices = approval_notices($this->patient->id, 'appointments.expired');
+    expect(approval_row($id)->status)->toBe('EXPIRED')
+        ->and($history->actor_type)->toBe('SYSTEM')->and($history->reason)->toBe('APPROVAL_EXPIRED')->and($history->actor_id)->toBeNull()
+        ->and($audit->actor_user_id)->toBeNull()
+        ->and($notices)->toHaveCount(1)->and($notices[0])->toContain('did not answer')
+        ->and(approval_notices($this->doctor->user_id, 'appointments.expired'))->toHaveCount(1)
+        ->and(approval_slot_status($this->freeSlots[0]))->toBe('OPEN');
+    approval_answer($id, 'approve', $manager)->assertStatus(409)->assertJsonPath('reason_code', 'not_waiting_approval')->assertJsonPath('errors.current_status', ['EXPIRED']);
+});
+
+it('answers and expires waiting bookings also after the switch is turned off again', function () {
+    approval_manual();
+    $approved = approval_waiting();
+    $expired = approval_waiting(1);
+    approval_switch(false);
+
+    approval_answer($approved, 'approve', $this->manager)->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+    $this->travel(25)->hours();
+    approval_run_job();
+
+    expect(approval_row($expired)->status)->toBe('EXPIRED')->and(approval_row($approved)->status)->toBe('CONFIRMED');
+});
+
+it('lets the patient cancel while waiting with nothing to refund, but not move it or check in', function () {
+    approval_manual();
+    $id = approval_waiting();
+    $show = approval_show($id, $this->headers)->assertOk()->json('data');
+    expect($show['allowed_actions'])->toBe(['cancel'])->and($show['cancellation_preview'])->toMatchArray(['refund_eligibility' => null, 'refund_request_amount' => null]);
+    approval_answer($id, 'check-in', $this->manager)->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION');
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/appointments/{$id}/reschedule", ['reservation_id' => approval_hold($this->headers, $this->freeSlots[1])], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])
+        ->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_not_confirmed');
+    app('auth')->forgetGuards();
+
+    $this->postJson("/api/v1/appointments/{$id}/cancel", ['reason' => 'NO_LONGER_NEEDED'], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])
+        ->assertOk()->assertJsonPath('data.status', 'CANCELLED')->assertJsonPath('data.refund_eligibility', null)->assertJsonMissingPath('data.confirm_by');
+
+    expect(approval_slot_status($this->freeSlots[0]))->toBe('OPEN');
+    approval_answer($id, 'approve', $this->manager)->assertStatus(409)->assertJsonPath('errors.current_status', ['CANCELLED']);
+});
+
+it('refuses a waiting self-pay booking without a deadline, by direct SQL', function () {
+    approval_manual();
+    $id = approval_waiting();
+
+    expect(fn () => DB::transaction(fn () => DB::table('appointments')->where('id', $id)->update(['confirm_by' => null])))->toThrow(QueryException::class, 'appointments_confirm_by_check');
+});
+
+it('lists the clinic\'s waiting bookings with their deadlines in the same number of queries for one as for several', function () {
+    approval_manual();
+    approval_waiting();
+    $queries = function (int $rows): int {
+        app('auth')->forgetGuards();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $data = test()->getJson('/api/v1/appointments?as=clinic&status=PENDING_CONFIRMATION&clinic_id='.test()->clinicId, test()->manager)->assertOk()->json('data');
+        DB::disableQueryLog();
+        expect($data)->toHaveCount($rows)->and(array_column($data, 'confirm_by'))->not->toContain(null);
+
+        return count(DB::getQueryLog());
+    };
+    $one = $queries(1);
+    approval_waiting(1);
+    approval_waiting(2, session_for(patient_account()));
+
+    expect($queries(3))->toBe($one);
+});

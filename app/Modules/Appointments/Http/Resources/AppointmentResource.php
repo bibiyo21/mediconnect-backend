@@ -4,6 +4,7 @@ namespace App\Modules\Appointments\Http\Resources;
 
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Doctors\Models\DoctorService;
@@ -23,6 +24,8 @@ class AppointmentResource extends JsonResource
     public function toArray(Request $request): array
     {
         ['appointment' => $a, 'patient' => $patient, 'doctor' => $doctor, 'location' => $location, 'service' => $service, 'hold' => $hold, 'sees_payment' => $seesPayment, 'has_open_reschedule_proposal' => $proposed] = $this->resource;
+
+        $waitingUntil = AppointmentActions::waitingUntil($a);
 
         return [
             'id' => $a->id,
@@ -48,6 +51,11 @@ class AppointmentResource extends JsonResource
             ],
             /** For PENDING_PAYMENT: when the time is released if payment is not completed. */
             'hold_expires_at' => $hold === null || ! $seesPayment ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
+            /**
+             * Sent only while the booking waits for the clinic (PENDING_CONFIRMATION): the last moment it can be approved or declined;
+             * unanswered, the booking then expires.
+             */
+            'confirm_by' => $this->when($waitingUntil !== null, fn () => (string) $waitingUntil?->utc()->toIso8601ZuluString()),
             /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
             'cancelled_by_party' => $a->getAttribute('cancelled_by_party'),
             /** A reason code. */
