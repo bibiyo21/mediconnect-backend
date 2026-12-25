@@ -72,6 +72,7 @@ it('gives a short token for one person in one room, and none after removal, the 
 });
 
 it('reads an event only with a good, fresh signature', function () {
+    $this->freezeSecond(); // the event's time is compared with a later reading of the clock
     $provider = fake_video();
     [$body, $headers] = $provider->webhook('evt_1', 'participant.joined', 'fake_room_a', 'p1', 'sess_1');
     $event = $provider->handleWebhook(new WebhookPayload($body, $headers));
