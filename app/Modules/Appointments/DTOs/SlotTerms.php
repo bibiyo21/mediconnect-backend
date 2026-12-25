@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\DTOs;
 
+use App\Modules\Appointments\Enums\PaymentChoice;
 use Carbon\CarbonImmutable;
 
 /**
@@ -11,9 +12,9 @@ use Carbon\CarbonImmutable;
 final readonly class SlotTerms
 {
     /**
-     * @param  list<PaymentOption>  $options  only the ways to pay that a booking can take today
+     * @param  list<PaymentOption>  $options  only the ways to pay that a booking can take today; `FULL_ONLINE` among them unless empty
      * @param  list<string>  $policyIds
-     * @param  CarbonImmutable|null  $confirmBy  set when the booking would wait for the clinic; not part of the hash, it moves with the clock
+     * @param  CarbonImmutable|null  $confirmBy  set when some booking on these terms would wait for the clinic; not part of the hash, it moves with the clock
      */
     public function __construct(
         public int $consultationFee,
@@ -30,9 +31,9 @@ final readonly class SlotTerms
         public ?CarbonImmutable $confirmBy = null,
     ) {}
 
-    /** What a booking on these terms pays online; 0 when nothing is due there. */
-    public function onlineDue(): int
+    /** The way to pay the patient chose; null when these terms do not offer it (a free or an HMO visit offers none). */
+    public function option(PaymentChoice $choice): ?PaymentOption
     {
-        return $this->options === [] ? 0 : $this->options[0]->onlineDue;
+        return array_find($this->options, fn (PaymentOption $option) => $option->choice === $choice);
     }
 }

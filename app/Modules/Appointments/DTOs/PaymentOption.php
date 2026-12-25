@@ -11,5 +11,7 @@ final readonly class PaymentOption
         public PaymentChoice $choice,
         public int $onlineDue,
         public int $atClinicDue,
+        /** `AUTO` or `MANUAL` where this way to pay has its own approval (pay at clinic); null takes the booking's. */
+        public ?string $approvalMode = null,
     ) {}
 }

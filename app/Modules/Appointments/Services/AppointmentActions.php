@@ -263,7 +263,8 @@ final class AppointmentActions
             }
             $percent = (int) ($appointment->policy_snapshot['noshow_refund_percent'] ?? config('appointments.policy_defaults.noshow_refund_percent'));
             $this->states->apply($appointment, AppointmentStatus::NoShow, $actor, $this->actorType($party), null, [
-                'refund_eligibility' => $appointment->fee_amount > 0 && $appointment->payer_type !== 'HMO' ? RefundEligibility::fromPercent($percent)->value : null,
+                'refund_eligibility' => $appointment->fee_amount > 0 && $appointment->payer_type !== 'HMO' && ! $appointment->paysAtClinic()
+                    ? RefundEligibility::fromPercent($percent)->value : null,
             ]);
             $this->releaseTime($appointment);
 
@@ -281,8 +282,8 @@ final class AppointmentActions
     {
         // Nothing was captured before confirmation; payment (6.2) judges a late capture from policy_snapshot.
         $unpaid = in_array(AppointmentStatus::from($appointment->status), [AppointmentStatus::PendingPayment, AppointmentStatus::PendingConfirmation], true);
-        // An HMO appointment took no money from the patient.
-        if ($appointment->fee_amount === 0 || $unpaid || $appointment->payer_type === 'HMO') {
+        // An HMO appointment took no money from the patient, and neither did one to be paid at the clinic.
+        if ($appointment->fee_amount === 0 || $unpaid || $appointment->payer_type === 'HMO' || $appointment->paysAtClinic()) {
             return null;
         }
         $rule = fn (string $field) => (int) ($appointment->policy_snapshot[$field] ?? config("appointments.policy_defaults.{$field}"));

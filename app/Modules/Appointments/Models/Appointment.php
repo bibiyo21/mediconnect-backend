@@ -5,6 +5,7 @@ namespace App\Modules\Appointments\Models;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 
 /**
  * An appointment (database-schema.md §9). The overlap constraint prevents double booking; status changes go through AppointmentStateMachine only.
@@ -47,6 +48,14 @@ class Appointment extends Model
         $until = ($startsAt ?? $this->starts_at)->subHours($this->freeCancellationHours());
 
         return $this->free_cancel_until === null ? $until : $until->min($this->free_cancel_until);
+    }
+
+    private ?bool $paysAtClinic = null;
+
+    /** To be paid at the clinic (booking fees increment 7): no money was taken, so nothing can be refunded. Read once; the choice never changes. */
+    public function paysAtClinic(): bool
+    {
+        return $this->paysAtClinic ??= DB::table('appointment_terms')->where('appointment_id', $this->id)->where('payment_choice', 'CLINIC')->exists();
     }
 
     /** What `free_cancel_until` becomes if a proposed time is accepted now (D-22b): a passed cutoff of an unflagged paid booking stays. */

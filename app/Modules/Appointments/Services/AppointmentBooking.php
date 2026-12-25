@@ -2,8 +2,10 @@
 
 namespace App\Modules\Appointments\Services;
 
+use App\Modules\Appointments\DTOs\PaymentOption;
 use App\Modules\Appointments\DTOs\SlotTerms;
 use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Enums\PaymentChoice;
 use App\Modules\Appointments\Exceptions\AppointmentBusy;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
@@ -17,6 +19,7 @@ use App\Modules\Users\Models\User;
 use App\Shared\Database\BookingLocks;
 use App\Shared\Database\LockTimeoutTransaction;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -25,11 +28,12 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Turns the caller's ACTIVE hold into an in-person appointment, self-pay or HMO (architecture.md §8.3). Lock order: account and patient
- * (HMO only), hold, then slot. PostgreSQL decides: appointments_doctor_no_overlap refuses a double booking even if every check above it
+ * (only where a limit is counted: HMO and pay at clinic), hold, then slot. PostgreSQL decides: appointments_doctor_no_overlap refuses a double booking even if every check above it
  * is wrong.
  *
  * A priced self-pay booking is PENDING_PAYMENT and keeps its hold ACTIVE until it is paid (Payments) or the hold expires; a free one is
- * CONFIRMED at once, or PENDING_CONFIRMATION when the accepted terms say the clinic approves by hand (booking fees increment 6). An HMO
+ * CONFIRMED at once, or PENDING_CONFIRMATION when the accepted terms say the clinic approves by hand (booking fees increment 6). One the
+ * patient chose to pay at the clinic (increment 7) goes the same way as a free one, with nothing paid and a limit on how many. An HMO
  * booking is CONFIRMED at once, with a PENDING coverage check the clinic answers before or at the visit (owner decision 2026-12-22). No
  * payment can be started for it.
  */
@@ -51,11 +55,12 @@ final class AppointmentBooking
     /**
      * @param  string|null  $membershipId  set for an HMO booking
      * @param  string|null  $acceptedTerms  the hash of the terms the patient was shown; null books as a client that shows none
+     * @param  PaymentChoice  $choice  how a priced self-pay visit is paid; pay at clinic needs accepted terms that offer it
      */
-    public function book(string $reservationId, User $actor, ?string $membershipId = null, ?string $acceptedTerms = null): Appointment
+    public function book(string $reservationId, User $actor, ?string $membershipId = null, ?string $acceptedTerms = null, PaymentChoice $choice = PaymentChoice::FullOnline): Appointment
     {
         try {
-            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->create($reservationId, $actor, $membershipId, $acceptedTerms));
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->create($reservationId, $actor, $membershipId, $acceptedTerms, $choice));
         } catch (QueryException $e) {
             // 55P03 / 40P01: a lock wait or deadlock. The hold may still be good, so the same request can be retried.
             if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
@@ -70,10 +75,10 @@ final class AppointmentBooking
         }
     }
 
-    private function create(string $reservationId, User $actor, ?string $membershipId, ?string $acceptedTerms): Appointment
+    private function create(string $reservationId, User $actor, ?string $membershipId, ?string $acceptedTerms, PaymentChoice $choice): Appointment
     {
-        // HMO visits hold a doctor's time unpaid, so their count is capped. Locks first, as SlotHolds does, so parallel bookings are counted one by one.
-        $patient = $membershipId === null ? null : AppointmentSlotReservation::query()->whereKey($reservationId)->where('booked_by_user_id', $actor->id)->value('patient_profile_id');
+        // HMO and pay-at-clinic visits hold a doctor's time unpaid, so their count is capped. Locks first, as SlotHolds does, so parallel bookings are counted one by one.
+        $patient = $membershipId === null && $choice !== PaymentChoice::Clinic ? null : AppointmentSlotReservation::query()->whereKey($reservationId)->where('booked_by_user_id', $actor->id)->value('patient_profile_id');
         if ($patient !== null) {
             BookingLocks::take($actor->id, (string) $patient);
         }
@@ -96,7 +101,8 @@ final class AppointmentBooking
             throw ValidationException::withMessages(['reservation_id' => ['Online consultations cannot be booked yet.']]);
         }
         if ($membershipId !== null) {
-            $this->assertMayBookOnHmo($actor, $hold->patient_profile_id);
+            $this->assertBelowLimits(Appointment::query()->where('payer_type', 'HMO'), $actor, $hold->patient_profile_id,
+                'hmo.limits', 'reservation_id', 'HMO appointments', 'Cancel one or pay for this one yourself.');
         }
         $covered = $membershipId === null ? null : $this->coverage->prepare($membershipId, $hold->patient_profile_id, $slot->doctorProfileId,
             (string) $slot->clinicLocationId, $slot->consultationType, $slot->startsAt->setTimezone($slot->timezone)->toDateString());
@@ -108,16 +114,26 @@ final class AppointmentBooking
                 throw new InvalidAppointmentTransition('The terms of this booking changed. Please read them again.', 'terms_changed');
             }
         }
+        $option = $accepted?->option($choice);
+        if ($choice === PaymentChoice::Clinic) {
+            if ($option === null) {
+                throw ValidationException::withMessages(['payment_choice' => ['This visit cannot be paid at the clinic.']]);
+            }
+            $this->assertBelowLimits(Appointment::query()->whereExists(fn ($terms) => $terms->from('appointment_terms')
+                ->whereColumn('appointment_terms.appointment_id', 'appointments.id')->where('payment_choice', PaymentChoice::Clinic->value)),
+                $actor, $hold->patient_profile_id, 'appointments.unpaid_limits', 'payment_choice', 'appointments to pay at the clinic', 'Cancel one, or pay for this one online.');
+        }
         $policy = $this->policy($slot->policy);
         if ($accepted !== null) {
             $policy['free_cancellation_hours'] = $accepted->freeCancellationHours;
         }
-        // Set only for a free self-pay visit of a clinic that approves by hand: the time is held by the appointment until it answers.
-        $confirmBy = $accepted?->confirmBy;
-        // Nothing to wait for: an HMO visit, or a free one.
+        // Set only for a self-pay visit with nothing due online at a clinic that approves by hand: the appointment holds the time until it answers.
+        $approvalMode = $option->approvalMode ?? $accepted?->approvalMode;
+        $confirmBy = $approvalMode === 'MANUAL' ? $accepted?->confirmBy : null;
+        // Nothing to wait for: an HMO visit, a free one, or one to be paid at the clinic.
         $status = match (true) {
             $confirmBy !== null => AppointmentStatus::PendingConfirmation,
-            $covered !== null || $slot->feeAmount === 0 => AppointmentStatus::Confirmed,
+            $covered !== null || $slot->feeAmount === 0 || $choice === PaymentChoice::Clinic => AppointmentStatus::Confirmed,
             default => AppointmentStatus::PendingPayment,
         };
 
@@ -154,19 +170,19 @@ final class AppointmentBooking
         $this->participants($appointment, $actor);
         $this->states->opened($appointment, $actor, 'PATIENT');
         if ($accepted !== null) {
-            $this->recordTerms($appointment, $accepted);
+            $this->recordTerms($appointment, $accepted, $option, (string) $approvalMode);
         }
         $this->notices->booked($appointment);
 
         return $appointment;
     }
 
-    private function recordTerms(Appointment $appointment, SlotTerms $terms): void
+    private function recordTerms(Appointment $appointment, SlotTerms $terms, ?PaymentOption $option, string $approvalMode): void
     {
         $values = [
             'consultation_fee' => $terms->consultationFee, 'reservation_fee' => $terms->reservationFee, 'deductible' => $terms->deductible,
-            'total_due' => $terms->totalDue, 'online_due' => $terms->onlineDue(), 'currency' => $terms->currency,
-            'payment_choice' => ($terms->options[0] ?? null)?->choice->value, 'approval_mode' => $terms->approvalMode,
+            'total_due' => $terms->totalDue, 'online_due' => $option->onlineDue ?? 0, 'currency' => $terms->currency,
+            'payment_choice' => $option?->choice->value, 'approval_mode' => $approvalMode,
             'cancellation_rule' => $terms->cancellationRule, 'free_cancellation_hours' => $terms->freeCancellationHours,
         ];
         DB::table('appointment_terms')->insert(['appointment_id' => $appointment->id, ...$values, 'policy_ids' => json_encode($terms->policyIds)]);
@@ -174,16 +190,21 @@ final class AppointmentBooking
             clinicId: ClinicLocation::whereKey($appointment->clinic_location_id)->value('clinic_id'));
     }
 
-    /** Upcoming HMO visits, per patient and per booking account (own and dependants'). */
-    private function assertMayBookOnHmo(User $actor, string $patientProfileId): void
+    /**
+     * Upcoming visits of one kind that hold a doctor's time with nothing paid, per patient and per booking account (own and dependants').
+     *
+     * @param  Builder<Appointment>  $kind
+     * @param  string  $limits  config key holding `upcoming_per_patient` and `upcoming_per_account`
+     */
+    private function assertBelowLimits(Builder $kind, User $actor, string $patientProfileId, string $limits, string $field, string $what, string $instead): void
     {
-        $upcoming = Appointment::query()->where('payer_type', 'HMO')->where('starts_at', '>', CarbonImmutable::now())
+        $upcoming = $kind->where('starts_at', '>', CarbonImmutable::now())
             ->whereIn('status', array_map(fn (AppointmentStatus $s) => $s->value, AppointmentStatus::live()));
         foreach (['patient_profile_id' => [$patientProfileId, 'upcoming_per_patient'], 'booked_by_user_id' => [$actor->id, 'upcoming_per_account']] as $column => [$id, $limit]) {
-            $max = (int) config("hmo.limits.{$limit}");
+            $max = (int) config("{$limits}.{$limit}");
             if ((clone $upcoming)->where($column, $id)->count() >= $max) {
                 $who = $column === 'patient_profile_id' ? 'This patient already has' : 'Your account already has';
-                throw ValidationException::withMessages(['reservation_id' => ["{$who} {$max} upcoming HMO appointments. Cancel one or pay for this one yourself."]]);
+                throw ValidationException::withMessages([$field => ["{$who} {$max} upcoming {$what}. {$instead}"]]);
             }
         }
     }

@@ -39,7 +39,7 @@ final class AppointmentDetailResource extends AppointmentResource
             'allowed_actions' => $actions,
             /**
              * A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.
-             * `free_cancel_until_if_accepted` is null for a free appointment; a past value means no free cancel at the new time (also when the
+             * `free_cancel_until_if_accepted` is null for a free appointment and one paid at the clinic; a past value means no free cancel at the new time (also when the
              * current free-cancel cutoff has already passed: accepting does not reopen it). Judged at the time of this read.
              *
              * @var array{id: string, proposed_by: 'DOCTOR'|'CLINIC', starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null

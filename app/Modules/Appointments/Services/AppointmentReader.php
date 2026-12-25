@@ -172,7 +172,7 @@ final class AppointmentReader
             'starts_at' => $starts->utc()->toIso8601ZuluString(),
             'ends_at' => $ends->utc()->toIso8601ZuluString(),
             'expires_at' => $proposal->expires_at->utc()->toIso8601ZuluString(),
-            'free_cancel_until_if_accepted' => $appointment->fee_amount === 0 || $appointment->payer_type === 'HMO' ? null : $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
+            'free_cancel_until_if_accepted' => $appointment->fee_amount === 0 || $appointment->payer_type === 'HMO' || $appointment->paysAtClinic() ? null : $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
         ];
     }
 

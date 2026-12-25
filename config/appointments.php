@@ -15,6 +15,12 @@ return [
         'doctor_cancel_refund_percent' => 100,
     ],
 
+    // Upcoming appointments to be paid at the clinic (booking fees increment 7): they hold a doctor's time with nothing paid.
+    'unpaid_limits' => [
+        'upcoming_per_patient' => 3,
+        'upcoming_per_account' => 5,
+    ],
+
     'lock_timeout_ms' => (int) env('APPOINTMENTS_LOCK_TIMEOUT_MS', 3000),
 
     'limits' => [

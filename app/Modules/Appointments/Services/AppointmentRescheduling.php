@@ -62,7 +62,7 @@ final class AppointmentRescheduling
         }
         // Without this, a paid booking could be moved far ahead and then cancelled for a full refund (D-22). A flagged one already earns
         // that refund (D-22a); only provider and platform changes set the flag.
-        if ($window && $appointment->fee_amount > 0 && $appointment->payer_type !== 'HMO' && ! $appointment->getAttribute('needs_rescheduling') && $now->gt($appointment->freeCancelUntil())) {
+        if ($window && $appointment->fee_amount > 0 && $appointment->payer_type !== 'HMO' && ! $appointment->getAttribute('needs_rescheduling') && $now->gt($appointment->freeCancelUntil()) && ! $appointment->paysAtClinic()) {
             $message = $appointment->free_cancel_until === null
                 ? "A paid appointment can be moved up to {$appointment->freeCancellationHours()} hours before it starts. Please speak to the clinic."
                 : 'The time for changing this paid appointment yourself has passed. Please speak to the clinic.';

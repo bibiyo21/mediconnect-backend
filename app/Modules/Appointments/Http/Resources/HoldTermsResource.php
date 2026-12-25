@@ -50,14 +50,17 @@ final class HoldTermsResource extends JsonResource
              */
             'total_due' => $money($terms->totalDue),
             /**
-             * Empty when there is nothing to pay online (a free or an HMO visit).
+             * Empty when the patient has nothing to pay (a free or an HMO visit).
              *
-             * @var list<array{choice: 'CLINIC'|'RESERVATION_FEE'|'FULL_ONLINE', online_due: array{amount: int, currency: string}, at_clinic_due: array{amount: int, currency: string}}>
+             * `approval_mode` is on `CLINIC` only: it may differ from the booking's, which then applies to the other choices.
+             *
+             * @var list<array{choice: 'CLINIC'|'RESERVATION_FEE'|'FULL_ONLINE', online_due: array{amount: int, currency: string}, at_clinic_due: array{amount: int, currency: string}, approval_mode?: 'AUTO'|'MANUAL'}>
              */
             'payment_options' => array_map(fn (PaymentOption $option) => [
                 'choice' => $option->choice->value,
                 'online_due' => $money($option->onlineDue),
                 'at_clinic_due' => $money($option->atClinicDue),
+                ...($option->approvalMode === null ? [] : ['approval_mode' => $option->approvalMode]),
             ], $terms->options),
             /** @var 'AUTO'|'MANUAL' */
             'approval_mode' => $terms->approvalMode,
