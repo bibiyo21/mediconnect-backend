@@ -49,7 +49,7 @@ final class AvailabilityController
      * (not the AvailabilitySlot alias) because the OpenAPI generator reads this docblock.
      *
      * @param  list<string>  $doctorIds
-     * @return array<string, list<array{slot_id: string, starts_at: string, ends_at: string, local_date: string, timezone: string, clinic_location_id: string|null, doctor_service_id: string, service_name: string, consultation_type: string}>>
+     * @return array<string, list<array{slot_id: string, starts_at: string, ends_at: string, local_date: string, timezone: string, clinic_location_id: string|null, doctor_service_id: string, service_name: string, consultation_type: string, doctor_service_mode_id: string}>>
      */
     private function byDoctor(array $doctorIds, string $date): array
     {

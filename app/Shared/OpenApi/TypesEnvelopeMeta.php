@@ -37,8 +37,20 @@ final class TypesEnvelopeMeta
                 $this->fix($item);
             }
         } elseif ($type instanceof ObjectType && isset($type->properties['success'], $type->properties['meta']) && $this->readAsString($type->properties['meta'])) {
-            $type->properties['meta'] = new ObjectType;
+            $type->properties['meta'] = $this->objectOf($type->properties['meta']);
         }
+    }
+
+    /** The alternative that names its fields, where there is one (review book12 B-1); else an object with none. */
+    private function objectOf(Type $meta): Type
+    {
+        $filled = array_values(array_filter($meta instanceof AnyOf ? $meta->items : [], fn (Type $item) => $item instanceof ObjectType && $item->properties !== []));
+
+        return match (count($filled)) {
+            0 => new ObjectType,
+            1 => $filled[0],
+            default => (new AnyOf)->setItems($filled),
+        };
     }
 
     /** A string, or (where `[]` was passed) a string or an empty array. */

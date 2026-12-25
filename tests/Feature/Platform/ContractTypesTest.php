@@ -122,3 +122,17 @@ it('types the walk-in board and its fixed lists (HAG-181)', function () {
     expect($seen)->toBe(4)
         ->and($schemas['JoinPreviewResource']['properties']['estimate']['properties']['wait_status']['enum'])->toBe($waits);
 });
+
+it('publishes the fields of a filled meta, also where an empty one is possible (review book12 B-1)', function () {
+    $meta = fn (string $path) => published_contract()['paths'][$path]['get']['responses'][200]['content']['application/json']['schema']['properties']['meta'];
+
+    expect($meta('/appointments'))->toHaveKey('properties.next_cursor')
+        ->and($meta('/notifications'))->toHaveKey('properties.unread_count')
+        ->and($meta('/admin/refunds'))->toHaveKey('properties.last_page');
+});
+
+it('reports a filled object that is published without any fields (review book12 B-1)', function () {
+    expect(contract_check(['type' => 'object'], (object) ['next_cursor' => null], '$.meta'))->toBe(['$.meta.next_cursor is not published'])
+        ->and(contract_check(['type' => 'object'], (object) [], '$.meta'))->toBe([])
+        ->and(contract_check(['type' => 'object', 'additionalProperties' => true], (object) ['anything' => 1], '$.meta'))->toBe([]);
+});

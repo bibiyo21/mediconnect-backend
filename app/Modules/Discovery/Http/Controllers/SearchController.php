@@ -35,8 +35,9 @@ final class SearchController
 
         return ApiResponse::success(DoctorSearchResultResource::collection($result['results']), meta: [
             ...self::meta($result, $started),
+            // Sent as an object also when there are none, as published.
             /** @var array<string, array<string, int>> */
-            'facets' => $result['facets'],
+            'facets' => (object) $result['facets'],
         ]);
     }
 
@@ -94,6 +95,7 @@ final class SearchController
         $more = $result['found'] > $result['page'] * $result['per_page'];
 
         return [
+            /** @var int */
             'found' => $result['found'],
             'next_cursor' => $more ? rtrim(strtr(base64_encode((string) json_encode(['p' => $result['page'] + 1])), '+/', '-_'), '=') : null,
             'took_ms' => self::elapsed($started),

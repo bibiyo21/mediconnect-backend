@@ -58,13 +58,14 @@ function contract_check(array $schema, mixed $value, string $at): array
                 if ($found === []) {
                     return [];
                 }
-                // Report the closest branch, not the `null` beside it.
-                if ((contract_resolve($branch)['type'] ?? null) !== 'null' && ($best === null || count($found) < count($best))) {
+                // Report the closest branch, not the `null` or the bare object (the empty case) beside it.
+                $said = contract_resolve($branch);
+                if (($said['type'] ?? null) !== 'null' && $said !== ['type' => 'object'] && ($best === null || count($found) < count($best))) {
                     $best = $found;
                 }
             }
 
-            return $best ?? ["{$at} is not null, published as null"];
+            return $best ?? $found;
         }
     }
     $types = (array) ($schema['type'] ?? []);
@@ -99,7 +100,8 @@ function contract_check(array $schema, mixed $value, string $at): array
                 array_push($found, ...contract_check($properties[$key], $item, "{$at}.{$key}"));
             } elseif (is_array($schema['additionalProperties'] ?? null)) {
                 array_push($found, ...contract_check($schema['additionalProperties'], $item, "{$at}.*"));
-            } elseif ($properties !== null && ($schema['additionalProperties'] ?? null) !== true) {
+            } elseif (($properties !== null || in_array('object', $types, true)) && ($schema['additionalProperties'] ?? null) !== true) {
+                // A filled object published without any fields is reported too (review book12 B-1).
                 $found[] = "{$at}.{$key} is not published";
             }
         }
