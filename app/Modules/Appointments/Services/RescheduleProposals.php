@@ -180,6 +180,10 @@ final class RescheduleProposals
         if ($party !== null) {
             return $party;
         }
+        // The clinic or doctor whose own visit this is, or that of someone they act for, moves it as the patient (extends review book11 F-3).
+        if ($this->access->providerParty($actor, $appointment, 'appointments.reschedule') !== null) {
+            abort(403, 'You cannot propose a new time for your own visit, or that of someone you act for.');
+        }
         if ($this->access->party($actor, $appointment, 'appointments.reschedule') === CancellationParty::Patient) {
             throw new InvalidAppointmentTransition('Only the clinic or doctor can do this. Move the appointment yourself instead.', 'proposal_provider_only');
         }

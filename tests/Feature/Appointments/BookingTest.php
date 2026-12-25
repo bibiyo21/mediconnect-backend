@@ -325,8 +325,14 @@ it('checks a patient in on the day, by clinic or doctor only', function () {
     act($staff, $id, 'check-in')->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION');
 });
 
-it('lets nobody record their own visit or that of someone they act for (review book11 F-3)', function (string $who) {
-    $member = $who === 'the doctor\'s dependant' ? User::findOrFail($this->doctor->user_id) : clinic_member($this->clinicId, Role::ClinicStaff)[0];
+/**
+ * A clinic member (or the appointment's doctor) who is also a patient here, and what to book for: their own profile or a dependant's.
+ *
+ * @return array{User, array<string, string>, array<string, string>} the account, its headers, the booking's extra fields
+ */
+function provider_as_patient(string $who): array
+{
+    $member = $who === 'the doctor\'s dependant' ? User::findOrFail(test()->doctor->user_id) : clinic_member(test()->clinicId, Role::ClinicStaff)[0];
     app(RoleAssignment::class)->assignApproved($member, Role::Patient);
     $member->profile()->firstOrCreate([], ['first_name' => 'Ben', 'last_name' => 'Reyes', 'date_of_birth' => '1990-05-01']);
     if (! PatientProfile::query()->where('user_id', $member->id)->exists()) {
@@ -337,10 +343,16 @@ it('lets nobody record their own visit or that of someone they act for (review b
     $for = [];
     if ($who !== 'their own visit') {
         app('auth')->forgetGuards();
-        $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Reyes', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+        test()->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Reyes', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
             'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], keyed($headers))->assertCreated();
         $for = ['patient_profile_id' => (string) DB::table('dependents')->value('dependent_patient_profile_id')];
     }
+
+    return [$member, $headers, $for];
+}
+
+it('lets nobody record their own visit or that of someone they act for (review book11 F-3)', function (string $who) {
+    [$member, $headers, $for] = provider_as_patient($who);
     $id = book($headers, take_hold($headers, $this->freeSlots[0], $for))->assertCreated()->json('data.id');
     $this->travelTo(CarbonImmutable::parse($this->monday.' 13:20', 'Asia/Manila'));
     $headers = session_for($member);
@@ -354,6 +366,30 @@ it('lets nobody record their own visit or that of someone they act for (review b
     expect(read($headers, "/{$id}")->assertOk()->json('data.allowed_actions'))->not->toContain('complete')
         ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CHECKED_IN');
     act($colleague, $id, 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+})->with(['their own visit', 'their dependant', 'the doctor\'s dependant']);
+
+it('lets nobody cancel as the clinic, or propose a new time for, their own visit or that of someone they act for', function (string $who) {
+    [$member, $headers, $for] = provider_as_patient($who);
+    $id = book($headers, take_hold($headers, $this->slots[0], $for))->assertCreated()->json('data.id');
+    DB::table('appointment_slot_reservations')->where('appointment_id', $id)->update(['status' => 'CONVERTED']);
+    DB::table('appointments')->where('id', $id)->update(['status' => 'CONFIRMED']);
+    $headers = session_for($member);
+
+    // A clinic's reason would return the whole fee whatever the notice.
+    foreach (['CLINIC_CLOSED', 'DOCTOR_UNAVAILABLE', ...($who === 'the doctor\'s dependant' ? [] : ['PATIENT_REQUEST'])] as $reason) {
+        act($headers, $id, 'cancel', ['reason' => $reason])->assertForbidden();
+    }
+    propose($headers, $id, $this->slots[2])->assertForbidden();
+    expect(read($headers, "/{$id}")->assertOk()->json('data.allowed_actions'))->toContain('cancel', 'reschedule')->not->toContain('propose_reschedule')
+        ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CONFIRMED')
+        ->and(DB::table('appointment_reschedule_proposals')->count())->toBe(0);
+    // Another clinic member's time is not taken from them either: a colleague proposes and they cannot withdraw it.
+    $colleague = session_for(clinic_member($this->clinicId, Role::ClinicStaff)[0]);
+    $proposalId = propose($colleague, $id, $this->slots[2])->assertCreated()->json('data.reschedule_proposal.id');
+    answer($headers, $id, $proposalId, 'withdraw')->assertForbidden();
+    answer($headers, $id, $proposalId, 'decline')->assertOk();
+    // As the patient they keep every patient action, under the patient's rules.
+    act($headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.cancelled_by_party', 'PATIENT');
 })->with(['their own visit', 'their dependant', 'the doctor\'s dependant']);
 
 it('records a no-show only after the late grace, and frees the time', function () {
@@ -769,7 +805,7 @@ it('lets a guardian answer for a dependant, never the same person as both sides'
     [$member, $memberHeaders] = clinic_member($this->clinicId, Role::ClinicStaff);
     DB::table('model_has_roles')->insert(['role_id' => DB::table('roles')->where('name', 'PATIENT')->value('id'), 'model_type' => (new User)->getMorphClass(), 'model_id' => $member->id]);
     DB::table('patient_profiles')->where('id', DB::table('appointments')->where('id', $id)->value('patient_profile_id'))->update(['user_id' => $member->id]);
-    propose($memberHeaders, $id, $this->freeSlots[4])->assertStatus(409)->assertJsonPath('reason_code', 'proposal_provider_only');
+    propose($memberHeaders, $id, $this->freeSlots[4])->assertForbidden(); // their own visit: not as the clinic (god, 2026-12-25)
 });
 
 it('allows one open proposal, for the same service and fee, on a confirmed appointment before its start', function () {

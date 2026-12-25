@@ -119,6 +119,8 @@ final class AppointmentsController
      * appointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code
      * `patient_cancel_closed`). Send `expected_refund_eligibility` to cancel only if the outcome is still the one shown; otherwise
      * reason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.
+     * A clinic member or doctor whose own visit this is, or that of someone they act for, cancels as the patient: 403 for a clinic or
+     * doctor reason.
      */
     public function cancel(CancelAppointmentRequest $request, string $id): JsonResponse
     {
@@ -150,7 +152,7 @@ final class AppointmentsController
      *
      * Needs an `Idempotency-Key`. Nothing moves until the patient or guardian accepts. The time is held up to 24 hours, less for a near
      * time, so that others can still book it if there is no answer. CONFIRMED appointments before their start; the same doctor, service and fee; one open proposal per
-     * appointment (reason_code `proposal_open`).
+     * appointment (reason_code `proposal_open`). 403 for the clinic or doctor of their own visit, or that of someone they act for.
      */
     public function propose(ProposeRescheduleRequest $request, string $id): JsonResponse
     {

@@ -47,6 +47,10 @@ final class AppointmentActions
         return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason, $expectedEligibility) {
             $party = $this->access->party($actor, $appointment, 'appointments.cancel') ?? $this->refuse($actor, $appointment);
             if (! in_array($reason, CancellationReason::forParty($party), true)) {
+                // The clinic or doctor whose own visit this is, or that of someone they act for, cancels as the patient only: a clinic
+                // cancel returns the whole fee (extends review book11 F-3).
+                $provider = $party === CancellationParty::Patient ? $this->access->providerParty($actor, $appointment, 'appointments.cancel') : null;
+                abort_if($provider !== null && in_array($reason, CancellationReason::forParty($provider), true), 403, 'You cannot cancel your own visit, or that of someone you act for, as the clinic or doctor.');
                 throw ValidationException::withMessages(['reason' => ['This reason is not available to you.']]);
             }
             // A status that can never be cancelled keeps the state machine's own refusal.

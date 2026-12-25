@@ -12143,7 +12143,7 @@
         "/appointments/{id}/cancel": {
             "post": {
                 "operationId": "appointments.cancel",
-                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an\nappointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`). Send `expected_refund_eligibility` to cancel only if the outcome is still the one shown; otherwise\nreason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.",
+                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an\nappointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`). Send `expected_refund_eligibility` to cancel only if the outcome is still the one shown; otherwise\nreason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.\nA clinic member or doctor whose own visit this is, or that of someone they act for, cancels as the patient: 403 for a clinic or\ndoctor reason.",
                 "summary": "Cancel an appointment",
                 "tags": [
                     "Appointments"
@@ -12451,7 +12451,7 @@
         "/appointments/{id}/reschedule-proposals": {
             "post": {
                 "operationId": "appointments.propose",
-                "description": "Needs an `Idempotency-Key`. Nothing moves until the patient or guardian accepts. The time is held up to 24 hours, less for a near\ntime, so that others can still book it if there is no answer. CONFIRMED appointments before their start; the same doctor, service and fee; one open proposal per\nappointment (reason_code `proposal_open`).",
+                "description": "Needs an `Idempotency-Key`. Nothing moves until the patient or guardian accepts. The time is held up to 24 hours, less for a near\ntime, so that others can still book it if there is no answer. CONFIRMED appointments before their start; the same doctor, service and fee; one open proposal per\nappointment (reason_code `proposal_open`). 403 for the clinic or doctor of their own visit, or that of someone they act for.",
                 "summary": "Propose a new time (clinic or doctor)",
                 "tags": [
                     "Appointments"
