@@ -6,6 +6,7 @@ use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Doctors\Enums\CredentialStatus;
 use App\Modules\Doctors\Enums\CredentialType;
 use App\Modules\Doctors\Enums\OnboardingStatus;
+use App\Modules\Doctors\Enums\ScanStatus;
 use App\Modules\Doctors\Exceptions\CredentialNotAvailable;
 use App\Modules\Doctors\Jobs\ScanCredentialDocument;
 use App\Modules\Doctors\Models\DoctorCredential;
@@ -45,18 +46,25 @@ final class CredentialDocuments
         $mime = self::sniff($contents);
         $contents = ImageMetadata::strip($contents, $mime)
             ?? throw ValidationException::withMessages(['file' => ['This image could not be read. Save it again or take a new photo.']]);
+        $sha256 = hash('sha256', $contents);
         $key = 'credentials/'.$profile->id.'/'.Str::uuid7()->toString().'.bin';
 
-        $credential = DB::transaction(function () use ($profile, $file, $type, $expiresOn, $contents, $mime, $key) {
+        $credential = DB::transaction(function () use ($profile, $file, $type, $expiresOn, $contents, $mime, $sha256, $key) {
             // Serialise uploads per doctor so the count limit holds under concurrency.
             /** @var DoctorProfile $locked */
             $locked = DoctorProfile::whereKey($profile->id)->lockForUpdate()->firstOrFail();
             if (! in_array($locked->onboarding_status, self::UPLOAD_STATES, true)) {
                 throw CredentialNotAvailable::locked();
             }
+            // Sent again after an answer that never arrived: the same file for the same thing is the row it already made.
+            $same = $this->waitingCopy($locked->id, $type, $expiresOn, $sha256);
+            if ($same !== null) {
+                return $same;
+            }
             $max = (int) config('mediconnect.credentials.max_per_doctor');
             if (DoctorCredential::where('doctor_profile_id', $locked->id)->count() >= $max) {
-                throw ValidationException::withMessages(['file' => ["You can keep up to {$max} documents. Remove one first."]]);
+                $then = in_array($locked->onboarding_status, self::REMOVE_STATES, true) ? 'Remove one first.' : 'You cannot add more until the review is finished.';
+                throw ValidationException::withMessages(['file' => ["You can keep up to {$max} documents. {$then}"]]);
             }
 
             $this->disk()->put($key, Crypt::encryptString($contents));
@@ -69,7 +77,7 @@ final class CredentialDocuments
                 'original_filename' => self::displayName($file->getClientOriginalName()),
                 'mime_type' => $mime,
                 'size_bytes' => strlen($contents),
-                'sha256' => hash('sha256', $contents),
+                'sha256' => $sha256,
                 'expires_on' => $expiresOn,
             ])->save();
             $this->audit->record('doctor.credential_uploaded', 'doctor_credential', $credential->id, ['credential_type' => $type->value]);
@@ -77,9 +85,20 @@ final class CredentialDocuments
             return $credential;
         });
 
-        ScanCredentialDocument::dispatch($credential->id)->afterCommit();
+        if ($credential->wasRecentlyCreated) {
+            ScanCredentialDocument::dispatch($credential->id)->afterCommit();
+        }
 
         return $credential;
+    }
+
+    /** The doctor's unreviewed row of this very file, still being scanned or found clean; one that was refused can be sent again. */
+    private function waitingCopy(string $profileId, CredentialType $type, ?string $expiresOn, string $sha256): ?DoctorCredential
+    {
+        return DoctorCredential::where('doctor_profile_id', $profileId)->where('credential_type', $type->value)->where('sha256', $sha256)
+            ->where('status', CredentialStatus::Submitted->value)->whereIn('scan_status', [ScanStatus::PendingScan->value, ScanStatus::Clean->value])
+            ->when($expiresOn === null, fn ($q) => $q->whereNull('expires_on'), fn ($q) => $q->whereDate('expires_on', (string) $expiresOn))
+            ->orderBy('created_at')->first();
     }
 
     /** Decrypted file contents. */

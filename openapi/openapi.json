@@ -24390,6 +24390,8 @@
             },
             "post": {
                 "operationId": "myCredentials.store",
+                "description": "A photo is stored without its metadata (where and with what it was taken). The same file sent again for the same type and expiry\ndate, while the first is unreviewed and not refused by the scan, answers with that document and stores nothing.",
+                "summary": "Upload a credential document",
                 "tags": [
                     "MyCredentials"
                 ],

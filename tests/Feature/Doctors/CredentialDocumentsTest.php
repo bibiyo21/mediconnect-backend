@@ -188,9 +188,10 @@ it('limits the number of documents per doctor', function () {
     config(['mediconnect.credentials.max_per_doctor' => 2]);
     $headers = doctor_headers();
     upload($headers)->assertCreated();
-    upload($headers)->assertCreated();
+    upload($headers, PDF.'% second')->assertCreated();
 
-    upload($headers)->assertStatus(422)->assertJsonValidationErrors('file');
+    // Each a different file: the same one again is not a new document (m-4).
+    upload($headers, PDF.'% third')->assertStatus(422)->assertJsonValidationErrors('file');
 });
 
 it('lets a doctor remove an unreviewed document before submitting', function () {
@@ -246,7 +247,7 @@ it('locks documents while the profile is under review', function () {
     upload($headers)->assertStatus(409);
 });
 
-/* Review mobile-credentials m-4 m-7 (photo metadata). */
+/* Review mobile-credentials m-4 (the same file sent twice), m-7 (photo metadata) and the text when removal is closed. */
 
 function photo(string $extra = ''): string
 {
@@ -285,3 +286,41 @@ it('m-7: refuses a photo that cannot be read, so that nothing unchecked is store
 
     expect(DoctorCredential::count())->toBe(0)->and(Storage::disk('documents')->allFiles())->toBe([]);
 });
+
+it('m-4: keeps one row and one stored file when the same file is sent twice', function (string $contents, string $name) {
+    Queue::fake();
+    $headers = doctor_headers();
+
+    $first = upload($headers, $contents, $name)->assertCreated()->json('data.id');
+    $second = upload($headers, $contents, $name)->assertCreated()->json('data.id');
+
+    expect($second)->toBe($first)->and(DoctorCredential::count())->toBe(1)->and(Storage::disk('documents')->allFiles())->toHaveCount(1)
+        ->and(DB::table('audit_logs')->where('action', 'doctor.credential_uploaded')->count())->toBe(1);
+    Queue::assertPushed(ScanCredentialDocument::class, 1);
+})->with([[PDF, 'prc.pdf'], [fn () => photo(), 'prc.jpg']]);
+
+it('m-4: stores the same file again when the first copy is of no use, or says something else', function () {
+    $headers = doctor_headers();
+    $first = upload($headers)->assertCreated()->json('data.id');
+    upload($headers, type: 'DIPLOMA')->assertCreated();
+    app('auth')->forgetGuards();
+    $this->post('/api/v1/doctors/me/credentials', ['credential_type' => 'PRC_ID', 'expires_on' => '2030-01-31', 'file' => UploadedFile::fake()->createWithContent('prc.pdf', PDF)], [...$headers, 'Accept' => 'application/json'])->assertCreated();
+    expect(DoctorCredential::count())->toBe(3);
+
+    DoctorCredential::whereKey($first)->update(['status' => 'REJECTED']);
+    expect(upload($headers)->assertCreated()->json('data.id'))->not->toBe($first);
+    $infected = upload($headers, PDF.FakeMalwareScanner::EICAR)->assertCreated()->json('data.id');
+    expect(upload($headers, PDF.FakeMalwareScanner::EICAR)->assertCreated()->json('data.id'))->not->toBe($infected);
+});
+
+it('m-4: says to remove a document only while one can be removed', function (string $state, string $message) {
+    config(['mediconnect.credentials.max_per_doctor' => 1]);
+    $headers = doctor_headers();
+    upload($headers)->assertCreated();
+    DB::table('doctor_profiles')->update(['onboarding_status' => $state]);
+
+    upload($headers, PDF.'% another')->assertStatus(422)->assertJsonPath('errors.file.0', $message);
+})->with([
+    ['REGISTERED', 'You can keep up to 1 documents. Remove one first.'],
+    ['DOCUMENTS_SUBMITTED', 'You can keep up to 1 documents. You cannot add more until the review is finished.'],
+]);

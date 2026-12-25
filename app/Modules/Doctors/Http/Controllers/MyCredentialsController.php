@@ -31,6 +31,12 @@ final class MyCredentialsController
         return ApiResponse::success(CredentialResource::collection($credentials));
     }
 
+    /**
+     * Upload a credential document.
+     *
+     * A photo is stored without its metadata (where and with what it was taken). The same file sent again for the same type and expiry
+     * date, while the first is unreviewed and not refused by the scan, answers with that document and stores nothing.
+     */
     public function store(UploadCredentialRequest $request): JsonResponse
     {
         $credential = $this->documents->store(
