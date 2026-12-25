@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Services;
 
+use App\Modules\Appointments\DTOs\BookingTerms;
 use App\Modules\Appointments\DTOs\PaymentOption;
 use App\Modules\Appointments\DTOs\SlotTerms;
 use App\Modules\Appointments\Enums\PaymentChoice;
@@ -43,16 +44,13 @@ final class SlotTermsResolver
         $proof = ! $hmo && $slot->feeAmount > 0 && in_array($rules['followup_rule'], ['REDUCED', 'WAIVED'], true)
             && in_array($rules['reservation_fee_type'], ['FIXED', 'PERCENT'], true)
                 ? $this->followUps->find($patientProfileId, $slot, $rules) : null;
-        // Asked of the clinic's rules as they are: a required fee rules out paying at the clinic, also one that cannot be charged yet.
-        $asked = $this->calculator->calculate($slot->feeAmount, $hmo, $rules, $proof !== null);
-        $atClinic = in_array(PaymentChoice::Clinic, array_column($asked->options, 'choice'), true);
-        // A fee on top that is only reduced cannot be charged and still closes the desk: the rule changed nothing for the patient.
-        $reduction = $rules['reservation_fee_deductible'] === false && $asked->reservationFee > 0 ? 0 : $asked->reduction;
-        // A fee on top of the consultation fee cannot be charged yet (D-47 Q1), so it is not shown as due.
-        if ($rules['reservation_fee_deductible'] === false) {
-            $rules['reservation_fee_type'] = null;
+        // A rule that leaves every way to pay and its amounts as they were gives the patient nothing: the standard terms, and no waiver
+        // to record (review book11 F-2).
+        if ($proof !== null && $this->ways($slot, $hmo, $rules, true) === $this->ways($slot, $hmo, $rules, false)) {
+            $proof = null;
         }
-        $terms = $this->calculator->calculate($slot->feeAmount, $hmo, $rules, $proof !== null);
+        [$asked, $terms] = $this->calculated($slot, $hmo, $rules, $proof !== null);
+        $atClinic = in_array(PaymentChoice::Clinic, array_column($asked->options, 'choice'), true);
         // Paying at the clinic comes from the rules as asked (below); the rest from the rules as they can be charged.
         $options = array_values(array_filter($terms->options, fn ($option) => $option->choice !== PaymentChoice::Clinic));
 
@@ -71,13 +69,47 @@ final class SlotTermsResolver
         }
 
         $hash = hash('sha256', (string) json_encode([
-            $hmo ? 'HMO' : 'SELF_PAY', $slot->currency, $terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $reduction,
+            $hmo ? 'HMO' : 'SELF_PAY', $slot->currency, $terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $asked->reduction,
             array_map(fn ($option) => [$option->choice->value, $option->onlineDue, $option->atClinicDue, $option->approvalMode], $options), $mode, 'DEADLINE', $hours,
         ]));
 
         return new SlotTerms($terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $options,
             $slot->currency, $mode, 'DEADLINE', $hours, $policy->policyIds, $hash, $confirmBy,
-            $reduction, $reduction > 0 ? $proof : null, $reduction > 0 ? $policy->followupPolicyId : null);
+            $asked->reduction, $asked->reduction > 0 ? $proof : null, $asked->reduction > 0 ? $policy->followupPolicyId : null);
+    }
+
+    /**
+     * The terms as the clinic's rules ask for them, and as they can be charged: a fee on top of the consultation fee cannot be charged yet
+     * (D-47 Q1), so it is not shown as due, but a required one still rules out paying at the clinic.
+     *
+     * @param  array<string, mixed>  $rules
+     * @return array{BookingTerms, BookingTerms} asked, chargeable
+     */
+    private function calculated(BookableSlot $slot, bool $hmo, array $rules, bool $followUp): array
+    {
+        $asked = $this->calculator->calculate($slot->feeAmount, $hmo, $rules, $followUp);
+        if ($rules['reservation_fee_deductible'] === false) {
+            $rules['reservation_fee_type'] = null;
+        }
+
+        return [$asked, $this->calculator->calculate($slot->feeAmount, $hmo, $rules, $followUp)];
+    }
+
+    /**
+     * Each way to pay with its amounts, as the patient would be offered it.
+     *
+     * @param  array<string, mixed>  $rules
+     * @return list<array{string, int, int}>
+     */
+    private function ways(BookableSlot $slot, bool $hmo, array $rules, bool $followUp): array
+    {
+        [$asked, $terms] = $this->calculated($slot, $hmo, $rules, $followUp);
+        $options = [
+            ...array_filter($asked->options, fn ($option) => $option->choice === PaymentChoice::Clinic),
+            ...array_filter($terms->options, fn ($option) => $option->choice !== PaymentChoice::Clinic),
+        ];
+
+        return array_map(fn ($option) => [$option->choice->value, $option->onlineDue, $option->atClinicDue], $options);
     }
 
     /** How long the clinic has (D-10): the confirmation hours, but never past the start less the booking notice. Null when that has passed. */

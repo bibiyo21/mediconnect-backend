@@ -267,6 +267,23 @@ it('counts the period in whole days of the clinic\'s time zone (review book11 F-
     'the evening before the first day' => ['2027-02-28 23:50', STANDARD_OFFER],
 ]);
 
+it('records no waiver where the ways to pay and their amounts are the same without it (review book11 F-2)', function (array $rule) {
+    fu_visit();
+    fu_policy([...WAIVED_BY_DOCTOR, 'pay_at_clinic' => false, ...$rule]);
+    $hold = fu_hold($this->slots[0]);
+    $terms = fu_terms($hold);
+    expect($terms['reservation_fee']['amount'])->toBe(20000)->and($terms['follow_up_reduction']['amount'])->toBe(0)
+        ->and(array_column($terms['payment_options'], 'choice'))->toBe(['FULL_ONLINE']);
+
+    $id = fu_book($hold, ['accepted_terms' => $terms['terms_hash']])->assertCreated()->json('data.id');
+
+    expect(DB::table('appointment_terms')->where('appointment_id', $id)->value('followup_proof_appointment_id'))->toBeNull()
+        ->and(DB::table('reservation_fee_waivers')->count())->toBe(0);
+})->with([
+    'waived, online payment only' => [[]],
+    'reduced, online payment only' => [['followup_rule' => 'REDUCED', 'followup_basis_points' => 5000]],
+]);
+
 it('keeps a waiver unchangeable and refuses impossible ones, by direct SQL', function () {
     $visit = fu_visit();
     fu_policy(WAIVED_BY_DOCTOR);
