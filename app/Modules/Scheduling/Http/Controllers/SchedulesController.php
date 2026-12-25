@@ -85,7 +85,12 @@ final class SchedulesController
         $clinicId = $this->authorizeAt($request, 'schedules.delete', $schedule->doctor_profile_id, Schedules::locationOf($schedule));
         $affected = $this->schedules->archive($schedule, $this->version($request), $this->user($request), $clinicId);
 
-        return ApiResponse::success(['id' => $schedule->id, 'status' => 'ARCHIVED', 'affected_appointments' => $affected]);
+        return ApiResponse::success([
+            'id' => $schedule->id,
+            'status' => 'ARCHIVED',
+            /** @var list<string> */
+            'affected_appointments' => $affected,
+        ]);
     }
 
     /** Checks access; returns the clinic to record on the audit entry (null when the doctor acts on their own). */

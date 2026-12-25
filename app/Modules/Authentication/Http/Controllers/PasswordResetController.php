@@ -14,6 +14,6 @@ final class PasswordResetController
     {
         $reset->handle($request->destination(), (string) $request->input('verification_token'), (string) $request->input('password'));
 
-        return ApiResponse::success(message: 'Your password was changed. Please sign in again on your devices.');
+        return ApiResponse::done('Your password was changed. Please sign in again on your devices.');
     }
 }

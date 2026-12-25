@@ -25,6 +25,7 @@ final class HmoResource extends JsonResource
             'organization_type' => $hmo->organization_type,
             /** True when the regulator's register does not list this organization: show a warning. It cannot be used for a new visit (`hmo_not_on_register`). */
             'regulator_not_listed' => $hmo->regulatory_status === 'NOT_LISTED',
+            /** @var string|null */
             'redirected_from' => $this->resource['redirected_from'],
         ];
     }

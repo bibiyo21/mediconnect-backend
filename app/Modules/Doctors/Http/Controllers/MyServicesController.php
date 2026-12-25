@@ -44,7 +44,7 @@ final class MyServicesController
     {
         $this->services->end($this->own($request, $serviceId));
 
-        return ApiResponse::success(null);
+        return ApiResponse::done();
     }
 
     private function own(Request $request, string $serviceId): DoctorService

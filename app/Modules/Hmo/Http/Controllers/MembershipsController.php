@@ -48,7 +48,7 @@ final class MembershipsController
     {
         $this->memberships->retire($this->user($request), $id);
 
-        return ApiResponse::success(null, message: 'The card was removed.');
+        return ApiResponse::done('The card was removed.');
     }
 
     private function user(Request $request): User

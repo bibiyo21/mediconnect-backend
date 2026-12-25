@@ -25,6 +25,15 @@ final class ApiResponse
     }
 
     /**
+     * A success with nothing to say but the message: `data` and `meta` are `{}`. The same bytes as success() without data; its own method
+     * so the published contract says `data` is an object (Scramble types an omitted argument as a string).
+     */
+    public static function done(?string $message = null): JsonResponse
+    {
+        return new JsonResponse(['success' => true, 'data' => new \stdClass, 'meta' => new \stdClass, 'message' => $message]);
+    }
+
+    /**
      * @param  array<string, list<string>>  $errors
      * @param  array<string, string>  $headers
      * @param  string|null  $reasonCode  a finer machine-readable reason inside the error code (for example `no_assignment`); omitted when null

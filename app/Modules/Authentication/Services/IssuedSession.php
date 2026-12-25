@@ -18,7 +18,11 @@ final readonly class IssuedSession
         public bool $signInAgain = false,
     ) {}
 
-    /** @return array<string, mixed> */
+    /**
+     * `tokens` only for a client without a session cookie (an app); a web client gets the cookie and no key.
+     *
+     * @return array{device_id: string, mfa: array{setup_required: bool, setup_url: string|null}, tokens?: array{token_type: 'Bearer', access_token: string|null, access_token_expires_at: string|null, refresh_token: string|null, refresh_token_expires_at: string|null}}
+     */
     public function toArray(): array
     {
         // A renewal limited for an account that already has two-step sign-in says `setup_required: false` and gives no refresh

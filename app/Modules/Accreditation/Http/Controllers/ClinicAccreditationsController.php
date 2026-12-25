@@ -49,7 +49,7 @@ final class ClinicAccreditationsController
         $this->accreditations->authorize($user, $clinicId, $locationId);
         $this->accreditations->end($user, $locationId, $id);
 
-        return ApiResponse::success(null, message: 'The accreditation was ended.');
+        return ApiResponse::done('The accreditation was ended.');
     }
 
     /** Add a document to a pending accreditation. It is scanned before anyone can read it. */

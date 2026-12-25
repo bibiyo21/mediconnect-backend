@@ -95,7 +95,7 @@ final class SessionController
             $realtime->terminateForUser($user->id, 'logout');
         }
 
-        return ApiResponse::success(message: 'Signed out.');
+        return ApiResponse::done('Signed out.');
     }
 
     public function me(Request $request): JsonResponse

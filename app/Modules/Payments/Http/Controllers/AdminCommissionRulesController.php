@@ -25,8 +25,10 @@ final class AdminCommissionRulesController
         $page = $this->rules->history((int) ($request->validated('per_page') ?? 25));
         $now = CarbonImmutable::now();
 
+        $rows = array_map(fn (object $rule) => new CommissionRuleResource($rule, $this->rules->status($rule, $now)), $page->items());
+
         return ApiResponse::success(
-            array_map(fn (object $rule) => new CommissionRuleResource($rule, $this->rules->status($rule, $now)), $page->items()),
+            /** @var list<CommissionRuleResource> */ $rows,
             meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage()],
         );
     }

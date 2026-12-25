@@ -56,7 +56,9 @@ final class AdminSearchController
         }
         $page = SearchZeroResult::where('status', $status)->orderByDesc('occurrences')->orderByDesc('last_seen_at')->paginate(25);
 
-        return ApiResponse::success(array_map(fn (SearchZeroResult $z) => self::zero($z), $page->items()), meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage()]);
+        $rows = array_map(fn (SearchZeroResult $z) => self::zero($z), $page->items());
+
+        return ApiResponse::success(/** @var list<array{id: string, query: string, collection: string, occurrences: int, first_seen_at: string, last_seen_at: string, status: string}> */ $rows, meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage()]);
     }
 
     public function ignore(Request $request, string $zeroResultId): JsonResponse
@@ -131,6 +133,7 @@ final class AdminSearchController
         return $root === '' ? null : $root;
     }
 
+    /** @return array{id: string, query: string, collection: string, occurrences: int, first_seen_at: string, last_seen_at: string, status: string} */
     /** @return array{id: string, query: string, collection: string, occurrences: int, first_seen_at: string, last_seen_at: string, status: string} */
     private static function zero(SearchZeroResult $z): array
     {

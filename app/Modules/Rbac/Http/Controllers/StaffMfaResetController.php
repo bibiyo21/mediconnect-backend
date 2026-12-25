@@ -25,8 +25,10 @@ final class StaffMfaResetController
         $actor = $request->user();
         $pending = $requests->resetMfa($actor, $userId, (string) $request->validated('reason'));
 
-        return ApiResponse::success(new StaffMfaResetResource($pending),
-            message: $pending === null ? 'Two-step sign-in was reset. The person sets it up again at the next sign-in.' : 'A different SUPER_ADMIN must approve this reset within 72 hours.',
-            status: $pending === null ? 200 : 202);
+        if ($pending !== null) {
+            return ApiResponse::success(new StaffMfaResetResource($pending), [], 'A different SUPER_ADMIN must approve this reset within 72 hours.', 202);
+        }
+
+        return ApiResponse::success(new StaffMfaResetResource(null), [], 'Two-step sign-in was reset. The person sets it up again at the next sign-in.');
     }
 }

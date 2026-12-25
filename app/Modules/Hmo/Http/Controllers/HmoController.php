@@ -29,11 +29,13 @@ final class HmoController
         $page = $query->paginate((int) ($request->validated('per_page') ?? 25));
         $plans = $request->validated('include') === 'plans' ? $this->plans->forOrganizations(array_values(array_map(fn (Hmo $h) => $h->id, $page->items())), true) : null;
 
+        $rows = array_map(fn (Hmo $hmo): array => [
+            ...(new HmoResource(['hmo' => $hmo, 'redirected_from' => null]))->toArray($request),
+            ...($plans === null ? [] : ['plans' => HmoPlanResource::collection($plans[$hmo->id] ?? [])]),
+        ], $page->items());
+
         return ApiResponse::success(
-            array_map(fn (Hmo $hmo): array => [
-                ...(new HmoResource(['hmo' => $hmo, 'redirected_from' => null]))->toArray($request),
-                ...($plans === null ? [] : ['plans' => HmoPlanResource::collection($plans[$hmo->id] ?? [])]),
-            ], $page->items()),
+            /** @var list<array{id: string, name: string, organization_type: string, regulator_not_listed: bool, redirected_from: string|null, plans?: list<HmoPlanResource>}> */ $rows,
             meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage()],
         );
     }

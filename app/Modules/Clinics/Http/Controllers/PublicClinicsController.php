@@ -75,7 +75,7 @@ final class PublicClinicsController
             ];
         })->sortBy('display_name')->values()->all();
 
-        return ApiResponse::success($doctors);
+        return ApiResponse::success(/** @var list<array{id: string, display_name: string, professional_title: string|null, primary_specialty: string|null, location_ids: list<string>}> */ $doctors);
     }
 
     /** @return Builder<Clinic> */

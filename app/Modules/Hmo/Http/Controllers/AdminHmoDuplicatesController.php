@@ -30,6 +30,6 @@ final class AdminHmoDuplicatesController
         $user = $request->user();
         $this->duplicates->classify($user, $id, (string) $request->validated('relationship_type'), $request->validated('note'));
 
-        return ApiResponse::success(message: 'The decision was recorded.');
+        return ApiResponse::done('The decision was recorded.');
     }
 }

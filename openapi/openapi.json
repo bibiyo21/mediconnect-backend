@@ -415,10 +415,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -2417,7 +2417,9 @@
                                         },
                                         "data": {
                                             "type": "array",
-                                            "items": {}
+                                            "items": {
+                                                "$ref": "#/components/schemas/CommissionRuleResource"
+                                            }
                                         },
                                         "meta": {
                                             "anyOf": [
@@ -3794,10 +3796,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -5794,10 +5796,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -6471,10 +6473,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -6624,10 +6626,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -9777,7 +9779,41 @@
                                         },
                                         "data": {
                                             "type": "array",
-                                            "items": {}
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string"
+                                                    },
+                                                    "query": {
+                                                        "type": "string"
+                                                    },
+                                                    "collection": {
+                                                        "type": "string"
+                                                    },
+                                                    "occurrences": {
+                                                        "type": "integer"
+                                                    },
+                                                    "first_seen_at": {
+                                                        "type": "string"
+                                                    },
+                                                    "last_seen_at": {
+                                                        "type": "string"
+                                                    },
+                                                    "status": {
+                                                        "type": "string"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "query",
+                                                    "collection",
+                                                    "occurrences",
+                                                    "first_seen_at",
+                                                    "last_seen_at",
+                                                    "status"
+                                                ]
+                                            }
                                         },
                                         "meta": {
                                             "anyOf": [
@@ -10360,7 +10396,10 @@
                                                     },
                                                     "value": {},
                                                     "updated_by": {
-                                                        "type": "string"
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
                                                     },
                                                     "updated_at": {
                                                         "type": [
@@ -13843,10 +13882,16 @@
                                                         "type": "string"
                                                     },
                                                     "actor_user_id": {
-                                                        "type": "string"
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
                                                     },
                                                     "actor_roles": {
-                                                        "type": "string"
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
                                                     },
                                                     "action": {
                                                         "type": "string"
@@ -13862,7 +13907,10 @@
                                                         "type": "boolean"
                                                     },
                                                     "request_id": {
-                                                        "type": "string"
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
                                                     }
                                                 },
                                                 "required": [
@@ -14838,10 +14886,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -15858,7 +15906,43 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string"
+                                                    },
+                                                    "display_name": {
+                                                        "type": "string"
+                                                    },
+                                                    "professional_title": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "primary_specialty": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "location_ids": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "string"
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "display_name",
+                                                    "professional_title",
+                                                    "primary_specialty",
+                                                    "location_ids"
+                                                ]
+                                            }
                                         },
                                         "meta": {
                                             "type": "string"
@@ -19267,10 +19351,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -19353,10 +19437,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -20421,10 +20505,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -20579,10 +20663,10 @@
                                                     "type": "boolean"
                                                 },
                                                 "data": {
-                                                    "type": "string"
+                                                    "type": "object"
                                                 },
                                                 "meta": {
-                                                    "type": "string"
+                                                    "type": "object"
                                                 },
                                                 "message": {
                                                     "type": "string",
@@ -20668,10 +20752,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -20762,10 +20846,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -21422,7 +21506,42 @@
                                         },
                                         "data": {
                                             "type": "array",
-                                            "items": {}
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string"
+                                                    },
+                                                    "name": {
+                                                        "type": "string"
+                                                    },
+                                                    "organization_type": {
+                                                        "type": "string"
+                                                    },
+                                                    "regulator_not_listed": {
+                                                        "type": "boolean"
+                                                    },
+                                                    "redirected_from": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "plans": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "$ref": "#/components/schemas/HmoPlanResource"
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "name",
+                                                    "organization_type",
+                                                    "regulator_not_listed",
+                                                    "redirected_from"
+                                                ]
+                                            }
                                         },
                                         "meta": {
                                             "anyOf": [
@@ -23371,10 +23490,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -24644,10 +24763,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "null"
@@ -26053,10 +26172,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "null"
@@ -27209,10 +27328,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -27303,10 +27422,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -29603,7 +29722,74 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "clinic_location_id": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "clinic_name": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "location_name": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "consultation_type": {
+                                                        "type": "string"
+                                                    },
+                                                    "timezone": {
+                                                        "type": "string"
+                                                    },
+                                                    "hours": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                                "day_of_week": {
+                                                                    "type": "integer"
+                                                                },
+                                                                "starts_at": {
+                                                                    "type": "string"
+                                                                },
+                                                                "ends_at": {
+                                                                    "type": "string"
+                                                                },
+                                                                "service_mode": {
+                                                                    "type": "string"
+                                                                },
+                                                                "from": {
+                                                                    "type": "string"
+                                                                }
+                                                            },
+                                                            "required": [
+                                                                "day_of_week",
+                                                                "starts_at",
+                                                                "ends_at",
+                                                                "service_mode",
+                                                                "from"
+                                                            ]
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "clinic_location_id",
+                                                    "clinic_name",
+                                                    "location_name",
+                                                    "consultation_type",
+                                                    "timezone",
+                                                    "hours"
+                                                ]
+                                            }
                                         },
                                         "meta": {
                                             "anyOf": [
@@ -32251,7 +32437,9 @@
                                                 "affected_appointments": {
                                                     "type": "array",
                                                     "description": "Live appointments in the blocked time: flagged for rescheduling, never cancelled.",
-                                                    "items": {}
+                                                    "items": {
+                                                        "type": "string"
+                                                    }
                                                 }
                                             },
                                             "required": [
@@ -32970,7 +33158,9 @@
                                                 },
                                                 "affected_appointments": {
                                                     "type": "array",
-                                                    "items": {}
+                                                    "items": {
+                                                        "type": "string"
+                                                    }
                                                 }
                                             },
                                             "required": [
@@ -34055,8 +34245,7 @@
                                                     "required": [
                                                         "user",
                                                         "device_id",
-                                                        "mfa",
-                                                        "tokens"
+                                                        "mfa"
                                                     ]
                                                 },
                                                 "meta": {
@@ -34242,8 +34431,7 @@
                                             "required": [
                                                 "user",
                                                 "device_id",
-                                                "mfa",
-                                                "tokens"
+                                                "mfa"
                                             ]
                                         },
                                         "meta": {
@@ -34383,8 +34571,7 @@
                                             },
                                             "required": [
                                                 "device_id",
-                                                "mfa",
-                                                "tokens"
+                                                "mfa"
                                             ]
                                         },
                                         "meta": {
@@ -34458,10 +34645,10 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "meta": {
-                                            "type": "string"
+                                            "type": "object"
                                         },
                                         "message": {
                                             "type": "string",
@@ -34735,7 +34922,83 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "string"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/StaffMfaResetResource"
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "string"
+                                                    },
+                                                    "minItems": 0,
+                                                    "maxItems": 0
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "Two-step sign-in was reset. The person sets it up again at the next sign-in."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "202": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/StaffMfaResetResource"
+                                        },
+                                        "meta": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "string"
+                                                    },
+                                                    "minItems": 0,
+                                                    "maxItems": 0
+                                                }
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "const": "A different SUPER_ADMIN must approve this reset within 72 hours."
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
                                 }
                             }
                         }
@@ -36797,13 +37060,19 @@
                             "type": "object",
                             "properties": {
                                 "from_status": {
-                                    "type": "string"
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
                                 },
                                 "to_status": {
                                     "type": "string"
                                 },
                                 "reason": {
-                                    "type": "string"
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
                                 },
                                 "occurred_at": {
                                     "type": "string"
@@ -36905,7 +37174,10 @@
                         "type": "string"
                     },
                     "ic_license_number": {
-                        "type": "string"
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "regulatory_status": {
                         "type": "string"
@@ -36914,7 +37186,10 @@
                         "type": "string"
                     },
                     "source_reference": {
-                        "type": "string"
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "source_date": {
                         "type": [
@@ -36929,13 +37204,16 @@
                         ]
                     },
                     "is_active": {
-                        "type": "string"
+                        "type": "boolean"
                     },
                     "status": {
                         "type": "string"
                     },
                     "merged_into_hmo_id": {
-                        "type": "string"
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "created_at": {
                         "type": [
@@ -37007,10 +37285,55 @@
                         ]
                     },
                     "candidates": {
-                        "type": "string"
+                        "type": "array",
+                        "description": "Suggested organizations for a submission still to be decided; empty once it is.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "hmo_id": {
+                                    "type": "string"
+                                },
+                                "name": {
+                                    "type": "string"
+                                },
+                                "level": {
+                                    "type": "integer"
+                                },
+                                "score": {
+                                    "type": "number"
+                                },
+                                "band": {
+                                    "type": "string",
+                                    "enum": [
+                                        "EXACT",
+                                        "STRONG",
+                                        "POSSIBLE",
+                                        "WEAK"
+                                    ]
+                                },
+                                "reason": {
+                                    "type": "string"
+                                },
+                                "regulator_not_listed": {
+                                    "type": "boolean"
+                                }
+                            },
+                            "required": [
+                                "hmo_id",
+                                "name",
+                                "level",
+                                "score",
+                                "band",
+                                "reason",
+                                "regulator_not_listed"
+                            ]
+                        }
                     },
                     "reviewed_by": {
-                        "type": "string"
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "reviewed_at": {
                         "type": [
@@ -42744,7 +43067,10 @@
                         "description": "True when the regulator's register does not list this organization: show a warning. It cannot be used for a new visit (`hmo_not_on_register`)."
                     },
                     "redirected_from": {
-                        "type": "string"
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     }
                 },
                 "required": [
@@ -43398,10 +43724,16 @@
                         "type": "string"
                     },
                     "relationship_to_principal": {
-                        "type": "string"
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "principal_member_id": {
-                        "type": "string"
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "valid_from": {
                         "type": [
@@ -43758,13 +44090,19 @@
                             "type": "object",
                             "properties": {
                                 "from_status": {
-                                    "type": "string"
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
                                 },
                                 "to_status": {
                                     "type": "string"
                                 },
                                 "reason": {
-                                    "type": "string"
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
                                 },
                                 "occurred_at": {
                                     "type": "string"
@@ -47824,6 +48162,38 @@
                     "doctor_count"
                 ],
                 "title": "SpecialtySuggestionResource"
+            },
+            "StaffMfaResetResource": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "RESET",
+                            "PENDING_SECOND_APPROVAL"
+                        ]
+                    },
+                    "request_id": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The request a second SUPER_ADMIN approves at /admin/role-grant-requests; null when the reset is done."
+                    },
+                    "setup_url": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Where the person sets two-step sign-in up again, to tell them; null when not configured."
+                    }
+                },
+                "required": [
+                    "status",
+                    "request_id",
+                    "setup_url"
+                ],
+                "title": "StaffMfaResetResource"
             },
             "StartBreakRequest": {
                 "type": "object",

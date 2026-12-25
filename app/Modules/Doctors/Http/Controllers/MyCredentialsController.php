@@ -53,7 +53,7 @@ final class MyCredentialsController
     {
         $this->documents->remove($this->own($request, $credentialId));
 
-        return ApiResponse::success(null);
+        return ApiResponse::done();
     }
 
     /**

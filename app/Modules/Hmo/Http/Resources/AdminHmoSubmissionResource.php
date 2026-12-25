@@ -21,7 +21,13 @@ final class AdminHmoSubmissionResource extends JsonResource
             'status' => $r->status,
             'submitter_count' => (int) $r->submitter_count,
             'resolved_hmo' => $r->resolved_hmo_id === null ? null : ['id' => $r->resolved_hmo_id, 'name' => $r->resolved_name],
+            /**
+             * Suggested organizations for a submission still to be decided; empty once it is.
+             *
+             * @var list<array{hmo_id: string, name: string, level: int, score: float, band: 'EXACT'|'STRONG'|'POSSIBLE'|'WEAK', reason: string, regulator_not_listed: bool}>
+             */
             'candidates' => $r->candidates,
+            /** @var string|null */
             'reviewed_by' => $r->reviewed_by,
             'reviewed_at' => $r->reviewed_at === null ? null : Carbon::parse($r->reviewed_at)->toIso8601String(),
             'created_at' => Carbon::parse($r->created_at)->toIso8601String(),

@@ -42,7 +42,7 @@ final class AcceptedHmosController
     {
         $this->acceptances->end($this->user($request), $doctorId, $id);
 
-        return ApiResponse::success(null, message: 'The acceptance was ended.');
+        return ApiResponse::done('The acceptance was ended.');
     }
 
     private function user(Request $request): User

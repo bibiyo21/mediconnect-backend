@@ -42,6 +42,6 @@ final class DeviceController
         $revocation->revokeDevice($device);
         $events->record(SecurityEventType::DeviceRevoked, $user->id, ['device_id' => $device->id]);
 
-        return ApiResponse::success(message: 'The device was signed out.');
+        return ApiResponse::done('The device was signed out.');
     }
 }

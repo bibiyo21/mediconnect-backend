@@ -52,6 +52,7 @@ final class MyDoctorProfileResource extends JsonResource
             'education' => $p->education->map(fn (DoctorEducation $e) => ['institution' => $e->institution, 'degree' => $e->degree, 'year_completed' => $e->year_completed])->values()->all(),
             'experience' => $p->experience->map(fn (DoctorExperience $e) => ['organization' => $e->organization, 'position' => $e->position, 'started_on' => $e->started_on?->toDateString(), 'ended_on' => $e->ended_on?->toDateString()])->values()->all(),
             'profile_completeness' => $p->profile_completeness,
+            /** @var list<array{from_status: string|null, to_status: string, reason: string|null, occurred_at: string}> */
             'verification_history' => DB::table('doctor_verification_events')->where('doctor_profile_id', $p->id)->orderBy('id')->get(['from_status', 'to_status', 'reason', 'occurred_at'])
                 ->map(fn (object $e) => ['from_status' => $e->from_status, 'to_status' => (string) $e->to_status, 'reason' => $e->reason, 'occurred_at' => CarbonImmutable::parse((string) $e->occurred_at)->toIso8601ZuluString()])->values()->all(),
         ];

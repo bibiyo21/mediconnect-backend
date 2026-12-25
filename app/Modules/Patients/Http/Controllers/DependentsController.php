@@ -58,7 +58,7 @@ final class DependentsController
         $guardian = $this->guardian($request);
         $this->dependents->remove($this->link($request, $dependentId), $guardian);
 
-        return ApiResponse::success(message: 'The family member was removed from your account. Their records are kept.');
+        return ApiResponse::done('The family member was removed from your account. Their records are kept.');
     }
 
     private function guardian(Request $request): PatientProfile

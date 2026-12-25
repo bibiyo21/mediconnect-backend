@@ -17,6 +17,7 @@ final class AdminSettingsController
         $rows = DB::table('system_settings')->orderBy('key')->get()->map(fn (object $row) => [
             'key' => (string) $row->key,
             'value' => json_decode((string) $row->value, true),
+            /** @var string|null */
             'updated_by' => $row->updated_by,
             'updated_at' => $row->updated_at !== null ? CarbonImmutable::parse((string) $row->updated_at)->toIso8601ZuluString() : null,
         ]);

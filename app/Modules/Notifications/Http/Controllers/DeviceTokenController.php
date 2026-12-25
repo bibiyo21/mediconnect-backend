@@ -29,7 +29,7 @@ final class DeviceTokenController
             throw $this->notNative();
         }
 
-        return ApiResponse::success(message: 'Push notifications are on for this device.');
+        return ApiResponse::done('Push notifications are on for this device.');
     }
 
     /**
@@ -40,7 +40,7 @@ final class DeviceTokenController
         [, $deviceId] = $this->nativeDevice($request);
         $tokens->forgetDevices([$deviceId]);
 
-        return ApiResponse::success(message: 'Push notifications are off for this device.');
+        return ApiResponse::done('Push notifications are off for this device.');
     }
 
     /** @return array{string, string} user id and device id */

@@ -46,8 +46,8 @@ final class PublicSchedulesController
                     'service_mode' => $s->getAttribute('service_mode'), 'from' => (string) $s->getAttribute('schedule_from'),
                 ])->unique(fn ($h) => $h['day_of_week'].$h['starts_at'].$h['ends_at'])->values()->all(),
             ];
-        })->values();
+        })->values()->all();
 
-        return ApiResponse::success($places, meta: ['note' => 'Regular hours. Exceptions such as leave and holidays apply; check availability for bookable times.']);
+        return ApiResponse::success(/** @var list<array{clinic_location_id: string|null, clinic_name: string|null, location_name: string|null, consultation_type: string, timezone: string, hours: list<array{day_of_week: int, starts_at: string, ends_at: string, service_mode: string, from: string}>}> */ $places, meta: ['note' => 'Regular hours. Exceptions such as leave and holidays apply; check availability for bookable times.']);
     }
 }

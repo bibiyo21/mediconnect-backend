@@ -46,6 +46,7 @@ final class AdminDoctorResource extends JsonResource
                 'verification_status' => $s->verification_status,
             ])->values()->all(),
             'credentials' => $p->credentials->map(fn (DoctorCredential $c) => (new CredentialResource($c))->toArray($request))->values()->all(),
+            /** @var list<array{from_status: string|null, to_status: string, reason: string|null, occurred_at: string}> */
             'verification_history' => DB::table('doctor_verification_events')->where('doctor_profile_id', $p->id)->orderBy('id')->get(['from_status', 'to_status', 'reason', 'occurred_at'])
                 ->map(fn (object $e) => ['from_status' => $e->from_status, 'to_status' => (string) $e->to_status, 'reason' => $e->reason, 'occurred_at' => CarbonImmutable::parse((string) $e->occurred_at)->toIso8601ZuluString()])->values()->all(),
         ];

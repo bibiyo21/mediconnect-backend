@@ -48,7 +48,11 @@ final class ScheduleExceptionsController
 
         return ApiResponse::success([
             ...(new ScheduleExceptionResource($result['exception']))->resolve($request),
-            /** Live appointments in the blocked time: flagged for rescheduling, never cancelled. */
+            /**
+             * Live appointments in the blocked time: flagged for rescheduling, never cancelled.
+             *
+             * @var list<string>
+             */
             'affected_appointments' => $result['affected_appointments'],
         ], status: 201);
     }

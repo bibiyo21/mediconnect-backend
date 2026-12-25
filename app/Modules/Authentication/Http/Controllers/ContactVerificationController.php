@@ -28,7 +28,7 @@ final class ContactVerificationController
 
         $this->confirm($user, OtpPurpose::VerifyEmail, $user->email ? Destination::email($user->email) : null, (string) $request->input('verification_token'));
 
-        return ApiResponse::success(message: 'Your email address is verified.');
+        return ApiResponse::done('Your email address is verified.');
     }
 
     public function mobile(VerificationTokenRequest $request): JsonResponse
@@ -38,7 +38,7 @@ final class ContactVerificationController
 
         $this->confirm($user, OtpPurpose::VerifyMobile, $user->mobile_e164 ? Destination::mobile($user->mobile_e164) : null, (string) $request->input('verification_token'));
 
-        return ApiResponse::success(message: 'Your mobile number is verified.');
+        return ApiResponse::done('Your mobile number is verified.');
     }
 
     private function confirm(User $user, OtpPurpose $purpose, ?Destination $destination, string $token): void

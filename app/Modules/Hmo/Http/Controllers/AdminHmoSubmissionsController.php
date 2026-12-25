@@ -47,14 +47,14 @@ final class AdminHmoSubmissionsController
     {
         $this->submissions->reject($this->user($request), $id, (string) $request->validated('note'));
 
-        return ApiResponse::success(message: 'The submission was rejected.');
+        return ApiResponse::done('The submission was rejected.');
     }
 
     public function requestInfo(NoteHmoSubmissionRequest $request, string $id): JsonResponse
     {
         $this->submissions->requestInfo($this->user($request), $id, (string) $request->validated('note'));
 
-        return ApiResponse::success(message: 'More information was requested.');
+        return ApiResponse::done('More information was requested.');
     }
 
     private function user(Request $request): User

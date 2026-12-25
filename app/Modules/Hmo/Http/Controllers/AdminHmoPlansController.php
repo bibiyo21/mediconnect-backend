@@ -50,7 +50,7 @@ final class AdminHmoPlansController
     {
         $this->plans->removeBenefit($this->user($request), $id, $planId, $benefitId);
 
-        return ApiResponse::success(null, message: 'The benefit was removed.');
+        return ApiResponse::done('The benefit was removed.');
     }
 
     private function user(Request $request): User

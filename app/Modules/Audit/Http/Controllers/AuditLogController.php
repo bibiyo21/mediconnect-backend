@@ -47,13 +47,16 @@ final class AuditLogController
             $items[] = [
                 'id' => (int) $row->id,
                 'occurred_at' => CarbonImmutable::parse((string) $row->occurred_at)->toIso8601ZuluString(),
+                /** @var string|null */
                 'actor_user_id' => $row->actor_user_id,
+                /** @var string|null */
                 'actor_roles' => $row->actor_roles,
                 'action' => (string) $row->action,
                 'subject_type' => $row->subject_type,
                 'subject_id' => $row->subject_id,
                 'changes' => $row->changes !== null ? json_decode((string) $row->changes, true) : null,
                 'is_access_event' => (bool) $row->is_access_event,
+                /** @var string|null */
                 'request_id' => $row->request_id,
             ];
         }

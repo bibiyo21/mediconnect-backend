@@ -32,6 +32,6 @@ final class PasswordChangeController
             $request->session()->regenerate();
         }
 
-        return ApiResponse::success(message: 'Your password was changed. Your other devices were signed out.');
+        return ApiResponse::done('Your password was changed. Your other devices were signed out.');
     }
 }
