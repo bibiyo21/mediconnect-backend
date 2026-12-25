@@ -7,6 +7,11 @@ use Illuminate\Support\Facades\Schema;
 
 /* Booking fees increment 2: the settings columns go and come back without touching a row's existing values. */
 
+// A rollback by path only reaches the last batch, so each run starts from, and leaves, a database migrated in one.
+beforeEach(fn () => fresh_test_database());
+
+afterEach(fn () => fresh_test_database());
+
 it('migrates the booking settings down and up, leaving the existing rows as they were', function () {
     $this->seed(SchedulingPolicySeeder::class);
     $path = 'database/migrations/2027_01_12_060000_add_booking_settings_to_scheduling_policies.php';

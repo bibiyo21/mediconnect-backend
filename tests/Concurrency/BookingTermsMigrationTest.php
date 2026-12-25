@@ -8,6 +8,11 @@ use Illuminate\Support\Str;
 
 /* Booking fees increment 5: the terms table and the clinic hours column go and come back; rows that exist keep their values. */
 
+// A rollback by path only reaches the last batch, so each run starts from, and leaves, a database migrated in one.
+beforeEach(fn () => fresh_test_database());
+
+afterEach(fn () => fresh_test_database());
+
 it('migrates down and up, leaving the existing policy rows as they were', function () {
     $this->seed(SchedulingPolicySeeder::class);
     // A row that only an earlier switched-on period can leave: the rollback has to drop its rule with its hours.
