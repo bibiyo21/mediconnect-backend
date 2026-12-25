@@ -41874,7 +41874,11 @@
                         "type": "string"
                     },
                     "payer_type": {
-                        "type": "string"
+                        "type": "string",
+                        "enum": [
+                            "SELF_PAY",
+                            "HMO"
+                        ]
                     },
                     "terms_hash": {
                         "type": "string",
@@ -41884,7 +41888,7 @@
                         "type": "object",
                         "properties": {
                             "amount": {
-                                "type": "string"
+                                "type": "integer"
                             },
                             "currency": {
                                 "type": "string"
@@ -41900,7 +41904,7 @@
                         "description": "0 when there is none.",
                         "properties": {
                             "amount": {
-                                "type": "string"
+                                "type": "integer"
                             },
                             "currency": {
                                 "type": "string"
@@ -41912,14 +41916,14 @@
                         ]
                     },
                     "reservation_fee_deductible": {
-                        "type": "string",
+                        "type": "boolean",
                         "description": "Whether the reservation fee is part of the consultation fee."
                     },
                     "total_due": {
                         "type": "object",
                         "properties": {
                             "amount": {
-                                "type": "string"
+                                "type": "integer"
                             },
                             "currency": {
                                 "type": "string"
@@ -41933,19 +41937,71 @@
                     "payment_options": {
                         "type": "array",
                         "description": "Empty when there is nothing to pay online (a free or an HMO visit).",
-                        "items": {}
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "choice": {
+                                    "type": "string",
+                                    "enum": [
+                                        "CLINIC",
+                                        "RESERVATION_FEE",
+                                        "FULL_ONLINE"
+                                    ]
+                                },
+                                "online_due": {
+                                    "type": "object",
+                                    "properties": {
+                                        "amount": {
+                                            "type": "integer"
+                                        },
+                                        "currency": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "required": [
+                                        "amount",
+                                        "currency"
+                                    ]
+                                },
+                                "at_clinic_due": {
+                                    "type": "object",
+                                    "properties": {
+                                        "amount": {
+                                            "type": "integer"
+                                        },
+                                        "currency": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "required": [
+                                        "amount",
+                                        "currency"
+                                    ]
+                                }
+                            },
+                            "required": [
+                                "choice",
+                                "online_due",
+                                "at_clinic_due"
+                            ]
+                        }
                     },
                     "approval_mode": {
-                        "type": "string"
+                        "type": "string",
+                        "enum": [
+                            "AUTO",
+                            "MANUAL"
+                        ]
                     },
                     "cancellation": {
                         "type": "object",
                         "properties": {
                             "rule": {
-                                "type": "string"
+                                "type": "string",
+                                "const": "DEADLINE"
                             },
                             "free_cancellation_hours": {
-                                "type": "string"
+                                "type": "integer"
                             },
                             "free_cancel_until": {
                                 "type": "string",
