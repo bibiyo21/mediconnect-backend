@@ -49,9 +49,8 @@ final class ImageMetadata
             if ($at === false) {
                 break;
             }
-            while ($at < $length && $in[$at] === "\xFF") {
-                $at++;
-            }
+            // In one call each, here and in the picture data: a byte at a time took seconds on a crafted file (review book11 F-4).
+            $at += strspn($in, "\xFF", $at);
             if ($at >= $length) {
                 break;
             }
@@ -91,15 +90,12 @@ final class ImageMetadata
             if ($marker === 0xDA) {
                 $scanned = true;
                 // The compressed picture follows, up to the next marker that is not a stuffed byte or a restart.
-                $end = $at;
-                while (($end = strpos($in, "\xFF", $end)) !== false) {
-                    $next = $end + 1 < $length ? ord($in[$end + 1]) : 0xD9;
-                    if ($next !== 0x00 && $next !== 0xFF && ($next < 0xD0 || $next > 0xD7)) {
-                        break;
-                    }
-                    $end++;
+                // A marker byte that no byte follows ends it too.
+                $found = preg_match('/\xFF(?![\x00\xFF\xD0-\xD7])/', $in, $match, PREG_OFFSET_CAPTURE, $at);
+                if ($found === false) {
+                    return null;
                 }
-                $end = $end === false ? $length : $end;
+                $end = $found === 1 ? $match[0][1] : $length;
                 $segment .= substr($in, $at, $end - $at);
                 $at = $end;
             }
