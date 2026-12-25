@@ -12,6 +12,8 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'throttle:ap
 
 Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->prefix('appointments')->group(function () {
     Route::get('/', [AppointmentsController::class, 'index'])->middleware('throttle:appointment-read');
+    // Its own limit: every page of the clinic console asks, and that must not use up the reads of the pages themselves.
+    Route::get('awaiting-answer', [AppointmentsController::class, 'awaitingAnswer'])->middleware('throttle:appointment-awaiting');
     Route::get('{id}', [AppointmentsController::class, 'show'])->whereUuid('id')->middleware('throttle:appointment-read');
     Route::post('/', [AppointmentsController::class, 'store'])->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/cancel', [AppointmentsController::class, 'cancel'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);

@@ -20,5 +20,6 @@ return [
     'limits' => [
         'write_per_minute' => 20,
         'read_per_minute' => 60,
+        'awaiting_per_minute' => 60,
     ],
 ];

@@ -11855,6 +11855,120 @@
                 ]
             }
         },
+        "/appointments/awaiting-answer": {
+            "get": {
+                "operationId": "appointments.awaitingAnswer",
+                "description": "Across every clinic you work at: the locations where your membership holds `appointments.approve`, without your own bookings or those\nof people you act for, and only before their deadline. `count` stops at 100; `appointments` are the first 20 by `confirm_by`. A page\nthat needs only the numbers sends `rows=0`, which reads no patient. 403 for a role that cannot answer bookings; a caller with no such\nmembership gets 0.",
+                "summary": "The bookings that wait for your answer",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "rows",
+                        "in": "query",
+                        "description": "0 to send the numbers only: no booking row, and so no patient name, is then read.",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AwaitingAnswerResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/appointments/{id}": {
             "get": {
                 "operationId": "appointments.show",
@@ -37934,6 +38048,33 @@
                     "doctor_service_mode_id"
                 ],
                 "title": "AvailabilitySlotResource"
+            },
+            "AwaitingAnswerResource": {
+                "type": "object",
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "description": "At most 100: 100 means 100 or more."
+                    },
+                    "nearest_confirm_by": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "appointments": {
+                        "type": "array",
+                        "description": "The first 20 by deadline; left out with `rows=0`.",
+                        "items": {
+                            "$ref": "#/components/schemas/AppointmentResource"
+                        }
+                    }
+                },
+                "required": [
+                    "count",
+                    "nearest_confirm_by"
+                ],
+                "title": "AwaitingAnswerResource"
             },
             "BookAppointmentRequest": {
                 "type": "object",

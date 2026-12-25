@@ -500,3 +500,145 @@ it('A-3: does not tell a patient who still waits that the appointment keeps its 
     $notices = DB::table('notifications')->where('type', 'appointments.original_time_stands')->where('notifiable_id', $this->patient->id)->get();
     expect($notices)->toHaveCount(1)->and((string) $notices->first()->data)->toContain($confirmed);
 });
+
+/* GET /appointments/awaiting-answer (review admin-approval, answer 3). */
+
+function approval_awaiting(array $headers, string $query = ''): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->getJson('/api/v1/appointments/awaiting-answer'.$query, $headers);
+}
+
+/** Copies of a waiting booking, each at its own time and deadline, written straight to the database. */
+function approval_copies(string $id, int $count): void
+{
+    $row = (array) approval_row($id);
+    $start = CarbonImmutable::parse($row['starts_at']);
+    $rows = [];
+    for ($i = 1; $i <= $count; $i++) {
+        $rows[] = [...$row, 'id' => (string) Str::uuid7(), 'reference_code' => 'MCCOPY'.str_pad((string) $i, 4, '0', STR_PAD_LEFT), 'doctor_availability_slot_id' => null,
+            'starts_at' => $start->addDays($i), 'ends_at' => $start->addDays($i)->addMinutes(20), 'confirm_by' => CarbonImmutable::parse($row['confirm_by'])->addMinutes($i)];
+    }
+    DB::table('appointments')->insert($rows);
+}
+
+it('lists what waits for the caller\'s answer: the count, the nearest deadline and the rows by deadline', function () {
+    approval_manual();
+    $later = approval_waiting(1);
+    $this->travel(-30)->minutes();
+    $sooner = approval_waiting(0);
+    $this->travel(30)->minutes();
+    $answered = approval_waiting(2);
+    approval_answer($answered, 'approve', $this->manager)->assertOk();
+    $nearest = CarbonImmutable::parse(approval_row($sooner)->confirm_by)->utc()->toIso8601ZuluString();
+    [, $staff] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId);
+
+    foreach ([$this->manager, $staff] as $headers) {
+        $data = approval_awaiting($headers)->assertOk()->json('data');
+
+        expect($data['count'])->toBe(2)->and($data['nearest_confirm_by'])->toBe($nearest)
+            ->and(array_column($data['appointments'], 'id'))->toBe([$sooner, $later])
+            ->and($data['appointments'][0]['confirm_by'])->toBe($nearest)
+            ->and($data['appointments'][0]['patient']['first_name'])->not->toBe('')
+            ->and($data['appointments'][0]['location']['clinic_id'])->toBe($this->clinicId);
+    }
+});
+
+it('leaves the rows, and with them every patient, unread when only the numbers are asked for', function () {
+    approval_manual();
+    approval_waiting();
+    app('auth')->forgetGuards();
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+
+    $data = approval_awaiting($this->manager, '?rows=0')->assertOk()->json('data');
+
+    DB::disableQueryLog();
+    expect($data['count'])->toBe(1)->and($data['nearest_confirm_by'])->not->toBeNull()->and($data)->not->toHaveKey('appointments');
+    // The one read of patient_profiles is the caller's own id, to leave their own bookings out.
+    $read = array_filter(array_column(DB::getQueryLog(), 'query'), fn (string $sql) => str_contains($sql, 'from "patient_profiles"') && ! str_contains($sql, '"user_id" = ?'));
+    expect($read)->toBe([]);
+});
+
+it('counts nothing for another clinic, another location, a removed member or a doctor who is no member', function () {
+    approval_manual();
+    approval_waiting();
+    [, , $other] = clinic_with_manager('Other Clinic');
+    $otherLocation = (string) Str::uuid7();
+    DB::table('clinic_locations')->insert(['id' => $otherLocation, 'clinic_id' => $this->clinicId, 'name' => 'Annex', 'address_line1' => '2 Side St', 'city' => 'Pasig',
+        'timezone' => 'Asia/Manila', 'created_at' => now(), 'updated_at' => now()]);
+    [, $elsewhere] = clinic_member($this->clinicId, Role::ClinicStaff, $otherLocation);
+    [, $removed] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId, 'REMOVED');
+
+    foreach ([$other, $elsewhere, $removed, $this->doctorHeaders] as $headers) {
+        approval_awaiting($headers, '?rows=1')->assertOk()->assertJsonPath('data.count', 0)->assertJsonPath('data.nearest_confirm_by', null)->assertJsonPath('data.appointments', []);
+    }
+});
+
+it('refuses a caller whose role cannot answer bookings, and a bad parameter', function () {
+    approval_awaiting($this->headers)->assertForbidden();
+    approval_awaiting(session_for(account(Role::FinanceOfficer)))->assertForbidden();
+    approval_awaiting(session_for(account(Role::SuperAdmin)))->assertForbidden();
+    approval_awaiting([])->assertUnauthorized();
+    approval_awaiting($this->manager, '?rows=maybe')->assertStatus(422);
+});
+
+it('does not count the bookings of the caller or of people they act for, nor one whose deadline passed', function () {
+    approval_manual();
+    [$staff, $headers] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId);
+    $own = approval_waiting();
+    // The booking's patient profile now belongs to the staff member.
+    DB::table('patient_profiles')->where('user_id', $staff->id)->update(['user_id' => null]);
+    DB::table('patient_profiles')->where('id', approval_row($own)->patient_profile_id)->update(['user_id' => $staff->id]);
+
+    approval_awaiting($headers)->assertOk()->assertJsonPath('data.count', 0);
+    approval_awaiting($this->manager)->assertOk()->assertJsonPath('data.count', 1);
+
+    $this->travel(25)->hours();
+    [, $fresh] = clinic_member($this->clinicId, Role::ClinicManager); // the earlier sessions have ended
+    approval_awaiting($fresh)->assertOk()->assertJsonPath('data.count', 0);
+});
+
+it('counts no further than 100 and lists the 20 with the nearest deadlines', function () {
+    approval_manual();
+    $first = approval_waiting();
+    approval_copies($first, 120);
+
+    $data = approval_awaiting($this->manager)->assertOk()->json('data');
+
+    expect($data['count'])->toBe(100)->and($data['appointments'])->toHaveCount(20)->and($data['appointments'][0]['id'])->toBe($first)
+        ->and(array_column($data['appointments'], 'confirm_by'))->toBe(collect($data['appointments'])->pluck('confirm_by')->sort()->values()->all());
+});
+
+it('answers in the same number of queries for one waiting booking as for several', function () {
+    approval_manual();
+    $first = approval_waiting();
+    $queries = function (int $rows): int {
+        app('auth')->forgetGuards();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $data = approval_awaiting(test()->manager)->assertOk()->json('data');
+        DB::disableQueryLog();
+        expect($data['appointments'])->toHaveCount($rows);
+
+        return count(DB::getQueryLog());
+    };
+    $queries(1); // warms the permission cache
+    $one = $queries(1);
+    approval_copies($first, 5);
+
+    expect($queries(6))->toBe($one);
+});
+
+it('has its own rate limit, apart from that of the other appointment reads', function () {
+    config(['appointments.limits.awaiting_per_minute' => 2, 'appointments.limits.read_per_minute' => 1]);
+
+    approval_awaiting($this->manager)->assertOk();
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/appointments?as=clinic&clinic_id='.$this->clinicId, $this->manager)->assertOk();
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/appointments?as=clinic&clinic_id='.$this->clinicId, $this->manager)->assertStatus(429);
+    approval_awaiting($this->manager)->assertOk();
+    approval_awaiting($this->manager)->assertStatus(429);
+});

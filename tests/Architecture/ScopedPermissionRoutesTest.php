@@ -4,6 +4,7 @@ use App\Modules\Accreditation\Services\ClinicAccreditations;
 use App\Modules\Accreditation\Services\DoctorAcceptances;
 use App\Modules\Administration\Providers\AdministrationServiceProvider;
 use App\Modules\Appointments\Services\AppointmentAccess;
+use App\Modules\Appointments\Services\AwaitingAnswers;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Services\ClinicGuard;
 use App\Modules\Consultations\Policies\ConsultationPolicy;
@@ -209,6 +210,7 @@ function narrowed_in_code(): array
         'GET api/v1/walk-ins/join-preview' => JoinPreview::class,
         'GET api/v1/availability/holds/{reservationId}/terms' => AppointmentAccess::class,
         'GET api/v1/appointments' => AppointmentAccess::class,
+        'GET api/v1/appointments/awaiting-answer' => AwaitingAnswers::class,
         'GET api/v1/appointments/{id}' => AppointmentAccess::class,
         'POST api/v1/appointments' => AppointmentAccess::class,
         'POST api/v1/appointments/{id}/cancel' => AppointmentAccess::class,

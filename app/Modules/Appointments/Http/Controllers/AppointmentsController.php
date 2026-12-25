@@ -5,6 +5,7 @@ namespace App\Modules\Appointments\Http\Controllers;
 use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Http\Requests\AnswerBookingRequest;
 use App\Modules\Appointments\Http\Requests\AnswerRescheduleProposalRequest;
+use App\Modules\Appointments\Http\Requests\AwaitingAnswerRequest;
 use App\Modules\Appointments\Http\Requests\BookAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\CancelAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\CompleteAppointmentRequest;
@@ -14,11 +15,13 @@ use App\Modules\Appointments\Http\Requests\ProposeRescheduleRequest;
 use App\Modules\Appointments\Http\Requests\RescheduleAppointmentRequest;
 use App\Modules\Appointments\Http\Resources\AppointmentDetailResource;
 use App\Modules\Appointments\Http\Resources\AppointmentResource;
+use App\Modules\Appointments\Http\Resources\AwaitingAnswerResource;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Appointments\Services\AppointmentReader;
 use App\Modules\Appointments\Services\AppointmentRescheduling;
+use App\Modules\Appointments\Services\AwaitingAnswers;
 use App\Modules\Appointments\Services\RescheduleProposals;
 use App\Modules\Users\Models\User;
 use App\Shared\Http\ApiResponse;
@@ -37,6 +40,7 @@ final class AppointmentsController
         private readonly AppointmentReader $reader,
         private readonly AppointmentRescheduling $rescheduling,
         private readonly RescheduleProposals $proposals,
+        private readonly AwaitingAnswers $awaiting,
     ) {}
 
     /**
@@ -53,6 +57,25 @@ final class AppointmentsController
             AppointmentResource::collection($this->reader->present($this->user($request), array_values($page->items()))),
             ['next_cursor' => $page->nextCursor()?->encode()],
         );
+    }
+
+    /**
+     * The bookings that wait for your answer.
+     *
+     * Across every clinic you work at: the locations where your membership holds `appointments.approve`, without your own bookings or those
+     * of people you act for, and only before their deadline. `count` stops at 100; `appointments` are the first 20 by `confirm_by`. A page
+     * that needs only the numbers sends `rows=0`, which reads no patient. 403 for a role that cannot answer bookings; a caller with no such
+     * membership gets 0.
+     */
+    public function awaitingAnswer(AwaitingAnswerRequest $request): JsonResponse
+    {
+        $user = $this->user($request);
+        $found = $this->awaiting->for($user, $request->boolean('rows', true));
+        if ($found['rows'] !== null) {
+            $found['rows'] = $this->reader->present($user, $found['rows']);
+        }
+
+        return ApiResponse::success(new AwaitingAnswerResource($found));
     }
 
     /** One appointment, with its status history and the actions open to you. */
