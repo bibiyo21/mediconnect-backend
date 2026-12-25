@@ -442,7 +442,7 @@ it('allows exactly the transitions of architecture.md §8.5', function () {
     }
 
     expect($map)->toBe([
-        'PENDING_PAYMENT' => ['CONFIRMED', 'EXPIRED', 'CANCELLED'], 'PENDING_CONFIRMATION' => ['CONFIRMED', 'EXPIRED', 'CANCELLED'],
+        'PENDING_PAYMENT' => ['CONFIRMED', 'PENDING_CONFIRMATION', 'EXPIRED', 'CANCELLED'], 'PENDING_CONFIRMATION' => ['CONFIRMED', 'EXPIRED', 'CANCELLED'],
         'CONFIRMED' => ['CHECKED_IN', 'IN_PROGRESS', 'CANCELLED', 'NO_SHOW'], 'CHECKED_IN' => ['IN_PROGRESS', 'COMPLETED', 'NO_SHOW', 'CANCELLED'],
         'IN_PROGRESS' => ['COMPLETED', 'INTERRUPTED'], 'COMPLETED' => [], 'CANCELLED' => [], 'EXPIRED' => [], 'NO_SHOW' => [],
         'INTERRUPTED' => ['IN_PROGRESS', 'COMPLETED', 'CANCELLED'],

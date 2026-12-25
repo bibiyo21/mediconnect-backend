@@ -217,10 +217,11 @@ final class PaymentSettlement
 
             return;
         }
-        // Another payment of this booking already took usable money. Its own cancellation refund does not change that, sent or not (D-10a).
+        // Another payment of this booking already took usable money. The refund it got when the booking ended does not change that, sent or
+        // not (D-10a).
         $duplicate = Payment::query()->where('payable_type', $payment->payable_type)->where('payable_id', $payment->payable_id)
             ->whereKeyNot($payment->id)->whereNotNull('paid_at')
-            ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id')->whereNotIn('reason_code', Refund::CANCELLATION_REASONS))->exists();
+            ->whereNotExists(fn ($q) => $q->from('refunds')->whereColumn('refunds.payment_id', 'payments.id')->whereNotIn('reason_code', Refund::BOOKING_ENDED_REASONS))->exists();
         // D-10c: a payment its payer cancelled never confirms a booking. Read before the status changes. A second charge is Finance's (D-10d).
         $outcome = match (true) {
             $duplicate => PaidOutcome::AlreadyConfirmed,
@@ -230,8 +231,10 @@ final class PaymentSettlement
 
         $from = $payment->status;
         $payment->forceFill(['status' => PaymentStatus::Paid, 'paid_at' => CarbonImmutable::now(), 'confirmed_via' => $via->value, 'failure_code' => null, 'version' => $payment->version + 1])->save();
-        $this->ledger->capture($payment, $outcome === PaidOutcome::Confirmed ? $appointment->doctorProfileId : null);
-        if ($outcome === PaidOutcome::Confirmed) {
+        // Money of a booking that is confirmed, or waits for the clinic with it, is the doctor's until it is returned.
+        $keeps = $outcome === PaidOutcome::Confirmed || $outcome === PaidOutcome::AwaitingApproval;
+        $this->ledger->capture($payment, $keeps ? $appointment->doctorProfileId : null);
+        if ($keeps) {
             // Only usable money earns commission; money that is going straight back to the payer owes none.
             $this->ledger->commission($payment, $appointment->doctorProfileId, $this->commissions->snapshot($payment, $appointment));
         }

@@ -23,6 +23,11 @@ final class PaymentNotices
         $this->send($payment, 'payments.refund_started', 'Your payment will be returned', 'Your payment arrived but the booking could not be confirmed. The full amount will be refunded.');
     }
 
+    public function returningUnapproved(Payment $payment): void
+    {
+        $this->send($payment, 'payments.refund_started', 'Your payment will be returned', 'Your booking ended before the clinic approved it. The full amount you paid will be refunded.');
+    }
+
     public function returningCancelled(Payment $payment): void
     {
         $this->send($payment, 'payments.refund_started', 'Your payment will be returned', 'A payment you had cancelled still arrived. The full amount will be refunded.');

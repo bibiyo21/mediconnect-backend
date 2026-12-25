@@ -164,29 +164,49 @@ final class AppointmentRescheduling
     }
 
     /**
-     * A booking with nothing paid online (free, or to be paid at the clinic) may be moved by its patient only where the clinic would take
-     * it for the new time as it is now: that way to pay still offered, and no approval by hand (review book7 B-1, as book6 A-1). Without
-     * the platform switch there are no such rules.
+     * The patient's own move goes only where the clinic would take the booking for the new time without approving it by hand (review book7
+     * B-1, as book6 A-1; booking fees increment 9 for one paid online). One with nothing paid online also needs that way to pay still
+     * offered. Without the platform switch there are no such rules.
      */
     private function assertStillWithoutPayment(Appointment $appointment, BookableSlot $slot): void
     {
-        if ($appointment->payer_type === 'HMO' || ($appointment->fee_amount > 0 && ! $appointment->paysAtClinic())) {
+        if ($appointment->payer_type === 'HMO') {
+            return;
+        }
+        if ($appointment->fee_amount > 0 && ! $appointment->paysAtClinic()) {
+            // Paid online under terms: it may not move onto a time the clinic would now have to approve (booking fees increment 9). One
+            // booked without terms moves as before.
+            if (DB::table('appointment_terms')->where('appointment_id', $appointment->id)->exists()
+                && $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now())?->approvalMode === 'MANUAL') {
+                throw $this->termsChanged();
+            }
+
             return;
         }
         // A staff waiver never leaves the patient less than the paid fee would (increment 12): while a paid booking could still be moved, this
         // one can too, and afterwards it is held to the rules of paying at the clinic, the fee aside.
         $waived = DB::table('reservation_fee_waivers')->where('appointment_id', $appointment->id)->where('source', 'STAFF')->exists();
-        if ($waived && CarbonImmutable::now()->lte($appointment->freeCancelUntil())) {
-            return;
-        }
         $terms = $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now(), $waived);
         if ($terms === null) {
             return;
         }
+        // While a paid one could still be moved, only the clinic's approval holds a waived one back.
+        if ($waived && CarbonImmutable::now()->lte($appointment->freeCancelUntil())) {
+            if ($terms->approvalMode === 'MANUAL') {
+                throw $this->termsChanged();
+            }
+
+            return;
+        }
         $approval = $appointment->fee_amount === 0 ? $terms->approvalMode : $terms->option(PaymentChoice::Clinic)?->approvalMode;
         if ($approval !== 'AUTO') {
-            throw new InvalidAppointmentTransition('The clinic\'s booking rules for this time are different. Ask the clinic for a new time, or cancel and book again.', 'reschedule_terms_changed');
+            throw $this->termsChanged();
         }
+    }
+
+    private function termsChanged(): InvalidAppointmentTransition
+    {
+        return new InvalidAppointmentTransition('The clinic\'s booking rules for this time are different. Ask the clinic for a new time, or cancel and book again.', 'reschedule_terms_changed');
     }
 
     /** 404 without any standing, 403 for someone who may only read it; a doctor or clinic who may reschedule is told to propose instead. */

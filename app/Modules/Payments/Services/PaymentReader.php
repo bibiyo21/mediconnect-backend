@@ -50,7 +50,7 @@ final class PaymentReader
         abort_if($standing !== 'PAYER', 403, 'Only the patient or their guardian can see this payment.');
         // The payment that counts: captured money that stays, then money Finance is holding, then an open payment, then money that is
         // going or has gone back; otherwise the newest try (review 6P-3 m-1).
-        $returned = "EXISTS (SELECT 1 FROM refunds WHERE refunds.payment_id = payments.id AND refunds.reason_code NOT IN ('PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION'))";
+        $returned = "EXISTS (SELECT 1 FROM refunds WHERE refunds.payment_id = payments.id AND refunds.reason_code NOT IN ('".implode("', '", Refund::BOOKING_ENDED_REASONS)."'))";
         $payment = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)
             ->orderByRaw('CASE WHEN paid_at IS NOT NULL AND NOT '.$returned.' THEN 0 WHEN '.Payment::HELD_FOR_FINANCE_SQL." THEN 1
                 WHEN status IN ('INITIATED', 'PENDING', 'AUTHORIZED') THEN 2 WHEN paid_at IS NOT NULL THEN 3 ELSE 4 END, ".$returned.', created_at DESC, id DESC')->first();
@@ -63,20 +63,22 @@ final class PaymentReader
      * An open payment the payer asked to cancel hands out no link (review 6P-4 m-1): paying it would only send the money back. Asking for
      * the payment again (`POST /payments`) clears the mark and gives the link again.
      *
-     * @return array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null} */
+     * @return array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|null} */
     public function present(User $user, Payment $payment): array
     {
         $open = in_array($payment->status->value, PaymentStatus::open(), true);
         $cancelRequested = $open && $payment->givenUpByPayer();
+        $booking = $this->appointments->paymentFacts($payment->payable_id);
         $attempt = $open && ! $cancelRequested && $payment->expires_at->gt(CarbonImmutable::now())
             ? DB::table('payment_attempts')->where('payment_id', $payment->id)->orderByDesc('attempt_no')->first(['next_action_type', 'next_action_url'])
             : null;
 
         return [
             'payment' => $payment,
-            'appointment_status' => (string) $this->appointments->status($payment->payable_id)?->value,
+            'appointment_status' => $booking['status'],
+            'expiry_reason' => $booking['expiry_reason'],
             'cancel_requested' => $cancelRequested,
-            'due_at_clinic' => $this->appointments->dueAtClinic($payment->payable_id),
+            'due_at_clinic' => $booking['due_at_clinic'],
             'next_action' => $attempt,
             'refund' => Refund::query()->where('payment_id', $payment->id)->latest('id')->first(),
             'can_start_payment' => $this->checkout->offered($user, $payment->payable_id)

@@ -29,7 +29,8 @@ final class AppointmentStateMachine
     public static function targets(S $from): array
     {
         return match ($from) {
-            S::PendingPayment, S::PendingConfirmation => [S::Confirmed, S::Expired, S::Cancelled],
+            S::PendingPayment => [S::Confirmed, S::PendingConfirmation, S::Expired, S::Cancelled],
+            S::PendingConfirmation => [S::Confirmed, S::Expired, S::Cancelled],
             S::Confirmed => [S::CheckedIn, S::InProgress, S::Cancelled, S::NoShow],
             S::CheckedIn => [S::InProgress, S::Completed, S::NoShow, S::Cancelled],
             S::InProgress => [S::Completed, S::Interrupted],
@@ -148,20 +149,24 @@ final class AppointmentStateMachine
     }
 
     /**
-     * D-10 only: an unpaid booking that expired is confirmed because its payment succeeded and the time is still free. Not part of
-     * targets(): nothing else may bring an expired appointment back.
+     * D-10 only: an unpaid booking that expired is confirmed because its payment succeeded and the time is still free; where the clinic
+     * approves by hand it waits for the clinic until `$confirmBy` instead. Not part of targets(): nothing else may bring an expired
+     * appointment back.
      */
-    public function reviveAfterLatePayment(Appointment $appointment, string $slotId): void
+    public function reviveAfterLatePayment(Appointment $appointment, string $slotId, ?CarbonImmutable $confirmBy = null): void
     {
         if ($appointment->status !== S::Expired->value) {
             throw new InvalidAppointmentTransition('Only an expired booking can be restored after payment.');
         }
         $now = CarbonImmutable::now();
-        $appointment->forceFill(['status' => S::Confirmed->value, 'doctor_availability_slot_id' => $slotId, 'version' => $appointment->version + 1, 'updated_at' => $now])->save();
-        $this->history($appointment->id, S::Expired->value, S::Confirmed->value, null, 'SYSTEM', 'LATE_PAYMENT', $now);
-        $this->consultations->confirmed($this->visit($appointment));
+        $to = $confirmBy === null ? S::Confirmed : S::PendingConfirmation;
+        $appointment->forceFill(['status' => $to->value, 'confirm_by' => $confirmBy, 'doctor_availability_slot_id' => $slotId, 'version' => $appointment->version + 1, 'updated_at' => $now])->save();
+        $this->history($appointment->id, S::Expired->value, $to->value, null, 'SYSTEM', 'LATE_PAYMENT', $now);
+        if ($to === S::Confirmed) {
+            $this->consultations->confirmed($this->visit($appointment));
+        }
         $this->audit->record('appointments.status_changed', 'appointment', $appointment->id,
-            ['from' => S::Expired->value, 'to' => S::Confirmed->value, 'reason' => 'LATE_PAYMENT'], system: true);
+            ['from' => S::Expired->value, 'to' => $to->value, 'reason' => 'LATE_PAYMENT'], system: true);
     }
 
     private function visit(Appointment $appointment): AppointmentVisit

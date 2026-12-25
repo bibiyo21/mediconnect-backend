@@ -36920,7 +36920,7 @@
                     },
                     "due_at_clinic": {
                         "type": "object",
-                        "description": "Sent only for a booking whose accepted terms leave money for the clinic: paid at the clinic, or the reservation fee paid online\nand the rest there. What is to be collected there, in minor units. For one paid at the clinic nothing was paid online and no\npayment is expected: do not show it as paid or as waiting for a payment. 0 once the visit will not take place (CANCELLED,\nEXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
+                        "description": "Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid\nonline. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting\nfor a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -36939,7 +36939,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "Sent only for a booking that pays its reservation fee online: the money received for the visit and not returned, in minor\nunits. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without\n`payments.view` on this appointment.",
+                        "description": "Sent only for a booking with accepted terms that pays online, its reservation fee or everything: the money received for the visit and not returned, in minor\nunits. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without\n`payments.view` on this appointment.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -36982,6 +36982,11 @@
                     "confirm_by": {
                         "type": "string",
                         "description": "Sent only while the booking waits for the clinic (PENDING_CONFIRMATION): the last moment it can be approved or declined;\nunanswered, the booking then expires."
+                    },
+                    "expiry_reason": {
+                        "type": "string",
+                        "description": "Sent only for an EXPIRED booking that waited for the clinic's approval: the clinic did not answer in time. Anything paid\nonline is returned in full.",
+                        "const": "CLINIC_DID_NOT_ANSWER"
                     },
                     "cancelled_by_party": {
                         "type": [
@@ -37439,7 +37444,7 @@
                     },
                     "due_at_clinic": {
                         "type": "object",
-                        "description": "Sent only for a booking whose accepted terms leave money for the clinic: paid at the clinic, or the reservation fee paid online\nand the rest there. What is to be collected there, in minor units. For one paid at the clinic nothing was paid online and no\npayment is expected: do not show it as paid or as waiting for a payment. 0 once the visit will not take place (CANCELLED,\nEXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
+                        "description": "Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid\nonline. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting\nfor a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -37458,7 +37463,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "Sent only for a booking that pays its reservation fee online: the money received for the visit and not returned, in minor\nunits. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without\n`payments.view` on this appointment.",
+                        "description": "Sent only for a booking with accepted terms that pays online, its reservation fee or everything: the money received for the visit and not returned, in minor\nunits. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without\n`payments.view` on this appointment.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -37501,6 +37506,11 @@
                     "confirm_by": {
                         "type": "string",
                         "description": "Sent only while the booking waits for the clinic (PENDING_CONFIRMATION): the last moment it can be approved or declined;\nunanswered, the booking then expires."
+                    },
+                    "expiry_reason": {
+                        "type": "string",
+                        "description": "Sent only for an EXPIRED booking that waited for the clinic's approval: the clinic did not answer in time. Anything paid\nonline is returned in full.",
+                        "const": "CLINIC_DID_NOT_ANSWER"
                     },
                     "cancelled_by_party": {
                         "type": [
@@ -42631,7 +42641,7 @@
                     },
                     "payment_options": {
                         "type": "array",
-                        "description": "Empty when the patient has nothing to pay (a free or an HMO visit). `approval_mode` is on `CLINIC` only: it may differ from the booking's, which then applies to the other choices.",
+                        "description": "Empty when the patient has nothing to pay (a free or an HMO visit). `approval_mode` is on `CLINIC`, and on every choice where the clinic approves by hand: it approves those too, after the\nonline payment. A choice without it takes the booking's `approval_mode`.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -44180,7 +44190,7 @@
                     },
                     "due_at_clinic": {
                         "type": "object",
-                        "description": "Sent only when the booking pays its reservation fee online and the rest at the clinic: what is still to be collected there, in\nminor units; `amount` is the online part alone. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW).",
+                        "description": "Sent only when the booking has accepted terms that pay online: what is still to be collected at the clinic, in minor units;\n`amount` is the online part alone. 0 where all of it is paid online, and once the visit will not take place (CANCELLED,\nEXPIRED, NO_SHOW).",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -44222,6 +44232,11 @@
                             "NO_SHOW",
                             "INTERRUPTED"
                         ]
+                    },
+                    "expiry_reason": {
+                        "type": "string",
+                        "description": "Sent only when the booking expired because the clinic did not answer the request in time. The money is returned in full.",
+                        "const": "CLINIC_DID_NOT_ANSWER"
                     },
                     "under_review": {
                         "type": "boolean",
@@ -45927,6 +45942,7 @@
                             "LATE_PAYMENT_SLOT_LOST",
                             "CAPTURE_ON_CANCELLED_BOOKING",
                             "PAYMENT_CANCELLED_BY_PAYER",
+                            "BOOKING_NOT_APPROVED",
                             "SERVICE_ISSUE",
                             "ADMIN"
                         ]

@@ -10,6 +10,7 @@ use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Jobs\ProcessRefund;
 use App\Modules\Payments\Jobs\VerifyPayment;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\Refund;
@@ -23,7 +24,31 @@ use Illuminate\Support\Facades\Log;
  */
 final class CancellationRefundRequests implements CancellationRefunds
 {
-    public function __construct(private readonly RecordsAudit $audit, private readonly PayoutCoverage $payouts) {}
+    public function __construct(private readonly RecordsAudit $audit, private readonly PayoutCoverage $payouts, private readonly PaymentNotices $notices) {}
+
+    public function returnUnapproved(string $appointmentId): void
+    {
+        if ($this->holding($appointmentId)->first() === null) {
+            return;
+        }
+        // Lock order of every refund path: the doctor's row (the one payouts take), then the payment.
+        $doctor = $this->payouts->doctorOf($this->holding($appointmentId)->firstOrFail()->id);
+        if ($doctor !== null) {
+            $this->payouts->lockDoctor($doctor);
+        }
+        $payment = $this->holding($appointmentId)->lockForUpdate()->first();
+        if ($payment === null) {
+            return;
+        }
+        $refund = new Refund;
+        $refund->forceFill(['payment_id' => $payment->id, 'amount' => $payment->amount, 'currency' => $payment->currency,
+            'reason_code' => Refund::NOT_APPROVED, 'status' => 'APPROVED'])->save();
+        $this->audit->record('refunds.created', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => Refund::NOT_APPROVED, 'status' => 'APPROVED', 'amount' => $refund->amount], system: true);
+        $this->notices->returningUnapproved($payment);
+        DB::afterCommit(function () use ($refund) {
+            ProcessRefund::dispatchOrReport($refund->id);
+        });
+    }
 
     public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, ?int $providerPercent, bool $system = false): void
     {

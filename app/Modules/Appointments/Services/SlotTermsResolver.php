@@ -17,8 +17,7 @@ use Carbon\CarbonImmutable;
  * The terms state only what a booking does today: a priced self-pay visit is paid online in full; or, when the clinic takes money there, at
  * the clinic (no reservation fee asked) or its deductible reservation fee online and the rest at the clinic (increment 8). A follow-up that
  * `FollowUpProof` finds pays less or no reservation fee (increment 11), and the only cancellation rule applied is a deadline in hours (the other rules change refunds, increment 10). A clinic's approval
- * applies to a visit with nothing due online, free or paid at the clinic: an HMO visit is confirmed at once (D-10), and one that pays
- * anything online waits for the clinic from increment 9.
+ * applies to every self-pay visit, paid online or not (increment 9); an HMO visit is confirmed at once (D-10).
  */
 final class SlotTermsResolver
 {
@@ -47,11 +46,14 @@ final class SlotTermsResolver
             && in_array($rules['reservation_fee_type'], ['FIXED', 'PERCENT'], true)
                 ? $this->followUps->find($patientProfileId, $slot, $rules) : null;
         $approves = ! $hmo && $rules['approval_mode'] === 'MANUAL';
-        // Null when the clinic can no longer answer in time: paying at the clinic, which it must approve, is then not offered.
-        $deadline = $approves ? $this->confirmBy($slot, $at) : null;
+        // HAG-169: a clinic that approves by hand gets its open hour to answer, or the time is not booked there, however it is paid.
+        $deadline = $approves ? $this->slots->answerDeadline($slot->clinicLocationId, $at, $slot->startsAt,
+            (int) $slot->policy['confirmation_hold_hours'], (int) $slot->policy['min_booking_notice_minutes']) : null;
+        if ($approves && $deadline === null) {
+            throw new SlotUnavailable('This time is too close for the clinic to approve it. Please choose a later time.');
+        }
         if ($proof !== null) {
-            $closed = $approves && $deadline === null;
-            [$with, $without] = [$this->ways($slot, $hmo, $rules, true, $closed), $this->ways($slot, $hmo, $rules, false, $closed)];
+            [$with, $without] = [$this->ways($slot, $hmo, $rules, true), $this->ways($slot, $hmo, $rules, false)];
             $offered = array_column($with, 0);
             $lost = array_diff(array_column($without, 0), $offered);
             // A rule that leaves every way to pay and its amounts as they were gives the patient nothing: the standard terms, and no waiver
@@ -69,14 +71,13 @@ final class SlotTermsResolver
         $hours = $rules['cancellation_rule'] === 'DEADLINE' ? $rules['free_cancellation_hours'] : null;
         $hours ??= (int) ($slot->policy['free_cancellation_hours'] ?? config('appointments.policy_defaults.free_cancellation_hours'));
 
-        $confirmBy = $atClinic || $slot->feeAmount === 0 ? $deadline : null;
-        $mode = $approves && $slot->feeAmount === 0 ? 'MANUAL' : 'AUTO';
-        if ($mode === 'MANUAL' && $confirmBy === null) {
-            throw new SlotUnavailable('This time is too close for the clinic to approve it. Please choose a later time.');
+        $mode = $approves ? 'MANUAL' : 'AUTO';
+        if ($atClinic) {
+            array_unshift($options, new PaymentOption(PaymentChoice::Clinic, 0, $terms->totalDue, $mode));
         }
-        // Too close for the clinic to answer: a priced visit can still be paid online.
-        if ($atClinic && (! $approves || $confirmBy !== null)) {
-            array_unshift($options, new PaymentOption(PaymentChoice::Clinic, 0, $terms->totalDue, $approves ? 'MANUAL' : 'AUTO'));
+        // Booking fees increment 9: where the clinic approves, it approves every way to pay, paid online or not.
+        if ($approves) {
+            $options = array_map(fn (PaymentOption $option) => new PaymentOption($option->choice, $option->onlineDue, $option->atClinicDue, $mode), $options);
         }
 
         $hash = hash('sha256', (string) json_encode([
@@ -85,7 +86,7 @@ final class SlotTermsResolver
         ]));
 
         return new SlotTerms($terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $options,
-            $slot->currency, $mode, 'DEADLINE', $hours, $policy->policyIds, $hash, $confirmBy,
+            $slot->currency, $mode, 'DEADLINE', $hours, $policy->policyIds, $hash, $deadline,
             $asked->reduction, $asked->reduction > 0 ? $proof : null, $asked->reduction > 0 ? $policy->followupPolicyId : null);
     }
 
@@ -109,27 +110,17 @@ final class SlotTermsResolver
     /**
      * Each way to pay with its amounts, as the patient would be offered it.
      *
-     * @param  bool  $clinicClosed  the clinic can no longer approve, so paying at the clinic is not offered
      * @param  array<string, mixed>  $rules
      * @return list<array{string, int, int}>
      */
-    private function ways(BookableSlot $slot, bool $hmo, array $rules, bool $followUp, bool $clinicClosed): array
+    private function ways(BookableSlot $slot, bool $hmo, array $rules, bool $followUp): array
     {
         [$asked, $terms] = $this->calculated($slot, $hmo, $rules, $followUp);
         $options = [
-            ...array_filter($asked->options, fn ($option) => ! $clinicClosed && $option->choice === PaymentChoice::Clinic),
+            ...array_filter($asked->options, fn ($option) => $option->choice === PaymentChoice::Clinic),
             ...array_filter($terms->options, fn ($option) => $option->choice !== PaymentChoice::Clinic),
         ];
 
         return array_map(fn ($option) => [$option->choice->value, $option->onlineDue, $option->atClinicDue], $options);
-    }
-
-    /** How long the clinic has (D-10): the confirmation hours, but never past the start less the booking notice. Null when that has passed. */
-    private function confirmBy(BookableSlot $slot, CarbonImmutable $at): ?CarbonImmutable
-    {
-        $confirmBy = $at->addHours((int) $slot->policy['confirmation_hold_hours'])
-            ->min($slot->startsAt->subMinutes((int) $slot->policy['min_booking_notice_minutes']))->startOfSecond();
-
-        return $confirmBy->gt($at) ? $confirmBy : null;
     }
 }

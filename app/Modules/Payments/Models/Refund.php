@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Money going back. System refunds (SYSTEM_REASONS, architecture.md D-10, D-10a and D-10c) are born APPROVED; cancellation refunds are sent only
+ * Money going back. System refunds (SYSTEM_REASONS, architecture.md D-10, D-10a and D-10c, and booking fees increment 9) are born APPROVED; cancellation refunds are sent only
  * after a person approves them. PROCESSING means not yet confirmed by the gateway; needs_review_at marks the ones a person must reconcile.
  *
  * @property string $id
@@ -45,10 +45,19 @@ class Refund extends Model
     use HasUuids;
 
     /** Refunds the platform sends by itself, without maker-checker. */
-    public const SYSTEM_REASONS = ['LATE_PAYMENT_SLOT_LOST', 'CAPTURE_ON_CANCELLED_BOOKING', 'PAYMENT_CANCELLED_BY_PAYER'];
+    public const SYSTEM_REASONS = ['LATE_PAYMENT_SLOT_LOST', 'CAPTURE_ON_CANCELLED_BOOKING', 'PAYMENT_CANCELLED_BY_PAYER', self::NOT_APPROVED];
+
+    /** The booking ended without the clinic's approval: declined, unanswered or withdrawn while it waited. All of it goes back. */
+    public const NOT_APPROVED = 'BOOKING_NOT_APPROVED';
 
     /** Refunds of a cancelled booking: requested by the cancel, decided by someone else (RefundDecisions). */
     public const CANCELLATION_REASONS = ['PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION'];
+
+    /**
+     * Refunds of a booking that had the money and ended: they release the doctor's share with them, and do not make another payment of the
+     * booking the one that counts.
+     */
+    public const BOOKING_ENDED_REASONS = [...self::CANCELLATION_REASONS, self::NOT_APPROVED];
 
     /** reason_note of the SERVICE_ISSUE refunds Finance settles (D-10d): money of a wrong amount, or a second charge. */
     public const SET_ASIDE = [Payment::AMOUNT_MISMATCH, 'DUPLICATE_PAYMENT'];

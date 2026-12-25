@@ -129,13 +129,15 @@ final class AppointmentBooking
         if ($accepted !== null) {
             $policy['free_cancellation_hours'] = $accepted->freeCancellationHours;
         }
-        // Set only for a self-pay visit with nothing due online at a clinic that approves by hand: the appointment holds the time until it answers.
         $approvalMode = $option->approvalMode ?? $accepted?->approvalMode;
-        $confirmBy = $approvalMode === 'MANUAL' ? $accepted?->confirmBy : null;
-        // Nothing to wait for: an HMO visit, a free one, or one to be paid at the clinic.
+        // Nothing to pay online: an HMO visit, a free one, or one to be paid at the clinic.
+        $unpaid = $covered !== null || $slot->feeAmount === 0 || $choice === PaymentChoice::Clinic;
+        // Set at once only where nothing is paid online first: the appointment holds the time until the clinic answers. A paid one's time to
+        // answer starts when its payment is captured (PayableAppointmentsService).
+        $confirmBy = $approvalMode === 'MANUAL' && $unpaid ? $accepted?->confirmBy : null;
         $status = match (true) {
             $confirmBy !== null => AppointmentStatus::PendingConfirmation,
-            $covered !== null || $slot->feeAmount === 0 || $choice === PaymentChoice::Clinic => AppointmentStatus::Confirmed,
+            $unpaid => AppointmentStatus::Confirmed,
             default => AppointmentStatus::PendingPayment,
         };
 
@@ -159,7 +161,11 @@ final class AppointmentBooking
             'hmo_membership_id' => $covered?->membershipId,
             'fee_amount' => $slot->feeAmount,
             'currency' => $slot->currency,
-            'policy_snapshot' => $policy,
+            // A clinic that approves by hand gets its time to answer when the payment arrives: by the rules the patient accepted, kept here.
+            'policy_snapshot' => $approvalMode !== 'MANUAL' ? $policy : $policy + [
+                'confirmation_hold_hours' => (int) $slot->policy['confirmation_hold_hours'],
+                'min_booking_notice_minutes' => (int) $slot->policy['min_booking_notice_minutes'],
+            ],
             'version' => 1,
         ])->save();
 
@@ -174,7 +180,7 @@ final class AppointmentBooking
         if ($accepted !== null) {
             $this->recordTerms($appointment, $accepted, $option, (string) $approvalMode);
         }
-        $this->notices->booked($appointment);
+        $this->notices->booked($appointment, $approvalMode === 'MANUAL');
 
         return $appointment;
     }

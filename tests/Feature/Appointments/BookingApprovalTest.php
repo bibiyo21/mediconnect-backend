@@ -149,11 +149,11 @@ it('confirms a free booking at once for a client that sends no accepted_terms, a
     approval_book($this->headers, $hold, $terms['terms_hash'])->assertCreated()->assertJsonPath('data.status', 'CONFIRMED');
 });
 
-it('leaves a priced and an HMO visit out of approval: they are confirmed as before', function () {
+it('leaves an HMO visit out of approval, and asks it of a priced visit once that is paid', function () {
     approval_manual();
     $hold = approval_hold($this->headers, $this->slots[0]);
     approval_terms($this->headers, $hold, '?payer_type=HMO')->assertOk()->assertJsonPath('data.approval_mode', 'AUTO');
-    $terms = approval_terms($this->headers, $hold)->assertOk()->assertJsonPath('data.approval_mode', 'AUTO')->json('data');
+    $terms = approval_terms($this->headers, $hold)->assertOk()->assertJsonPath('data.approval_mode', 'MANUAL')->json('data');
 
     $id = approval_book($this->headers, $hold, $terms['terms_hash'])->assertCreated()->assertJsonPath('data.status', 'PENDING_PAYMENT')->json('data.id');
 
@@ -200,7 +200,8 @@ it('gives the clinic no longer than until the booking notice before the start', 
 it('does not book a time that is too close for the clinic to approve', function () {
     approval_manual();
     $startsAt = CarbonImmutable::parse((string) DB::table('doctor_availability_slots')->where('id', $this->freeSlots[0])->value('starts_at'));
-    $this->travelTo($startsAt->subMinutes(65));
+    // The clinic needs an open hour before the booking notice of an hour: two hours and a few minutes is just enough.
+    $this->travelTo($startsAt->subMinutes(125));
     $this->headers = session_for($this->patient);
     $hold = approval_hold($this->headers, $this->freeSlots[0]);
     $hash = approval_terms($this->headers, $hold)->assertOk()->json('data.terms_hash');

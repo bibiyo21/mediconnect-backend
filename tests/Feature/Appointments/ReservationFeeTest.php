@@ -266,12 +266,23 @@ it('shows the clinic and the doctor the same amounts, and nobody else anything',
     $this->getJson("/api/v1/appointments/{$case['appointment']}", session_for(patient_account()))->assertNotFound();
 });
 
-it('does not list these amounts for a booking paid in full online', function () {
+it('shows the amounts of a booking paid in full online too', function () {
     rf_policy();
     $case = rf_book(0, 'FULL_ONLINE');
-    rf_pay($case['appointment'])->assertCreated()->assertJsonPath('data.amount.amount', 65000)->assertJsonMissingPath('data.due_at_clinic');
+    expect(rf_money($case['appointment']))->toBe(['paid_online' => 0, 'due_online' => 65000, 'due_at_clinic' => 0]);
+    $payment = rf_pay($case['appointment'])->assertCreated()->assertJsonPath('data.amount.amount', 65000)->assertJsonPath('data.due_at_clinic', rf_money_of(0))->json('data.id');
 
-    expect(rf_show($case['appointment'])->json('data'))->not->toHaveKey('paid_online')->not->toHaveKey('due_online')->not->toHaveKey('due_at_clinic');
+    rf_paid($payment);
+
+    expect(rf_money($case['appointment']))->toBe(['paid_online' => 65000, 'due_online' => 0, 'due_at_clinic' => 0]);
+});
+
+it('sends no amounts for a booking made without accepted terms', function () {
+    app(Settings::class)->set('booking.clinic_settings_enabled', false);
+    $appointment = rf_post(rf_hold($this->slots[0]))->assertCreated()->json('data.id');
+    rf_pay($appointment)->assertCreated()->assertJsonMissingPath('data.due_at_clinic');
+
+    expect(rf_show($appointment)->json('data'))->not->toHaveKey('paid_online')->not->toHaveKey('due_online')->not->toHaveKey('due_at_clinic');
 });
 
 it('pays a reduced follow-up fee as the reservation fee', function () {
@@ -612,7 +623,6 @@ it('lets the patient move a waived booking wherever a paid one could go', functi
 })->with([
     'nothing changed' => [['reservation_fee_amount' => 20000]],
     'the clinic now takes online payment only' => [['pay_at_clinic' => false]],
-    'the clinic now approves by hand' => [['approval_mode' => 'MANUAL']],
 ]);
 
 it('after the free cancellation time, moves a waived booking only where the clinic takes money at the clinic', function (bool $still) {
@@ -671,10 +681,10 @@ it('asks for the desk amount of a payment with one query (review book8 A-5)', fu
     rf_policy();
     $full = rf_book(0, 'FULL_ONLINE')['appointment'];
     $feeOnly = rf_book(1)['appointment'];
-    $due = fn (string $id) => app(PayableAppointments::class)->dueAtClinic($id);
+    $due = fn (string $id) => app(PayableAppointments::class)->paymentFacts($id)['due_at_clinic'];
 
     expect(query_count(fn () => $due($full)))->toBe(1)->and(query_count(fn () => $due($feeOnly)))->toBe(1)
-        ->and($due($full))->toBeNull()->and($due($feeOnly))->toBe(45000);
+        ->and($due($full))->toBe(0)->and($due($feeOnly))->toBe(45000);
 });
 
 it('does not ask whether a patient may act for themselves at the desk on their own read (review book8 A-5)', function () {

@@ -59,7 +59,8 @@ final class HoldTermsResource extends JsonResource
             /**
              * Empty when the patient has nothing to pay (a free or an HMO visit).
              *
-             * `approval_mode` is on `CLINIC` only: it may differ from the booking's, which then applies to the other choices.
+             * `approval_mode` is on `CLINIC`, and on every choice where the clinic approves by hand: it approves those too, after the
+             * online payment. A choice without it takes the booking's `approval_mode`.
              *
              * @var list<array{choice: 'CLINIC'|'RESERVATION_FEE'|'FULL_ONLINE', online_due: array{amount: int, currency: string}, at_clinic_due: array{amount: int, currency: string}, approval_mode?: 'AUTO'|'MANUAL'}>
              */

@@ -24,6 +24,7 @@ use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
@@ -166,6 +167,14 @@ final class PayableAppointmentsService implements PayableAppointments
         };
     }
 
+    public function approvalTimeGone(string $appointmentId): bool
+    {
+        $appointment = Appointment::query()->find($appointmentId);
+
+        return $appointment !== null && $appointment->status === AppointmentStatus::PendingPayment->value
+            && $this->clinicApproves($appointment) && $this->answerBy($appointment) === null;
+    }
+
     public function status(string $appointmentId): ?AppointmentStatus
     {
         $status = Appointment::query()->whereKey($appointmentId)->value('status');
@@ -262,15 +271,22 @@ final class PayableAppointmentsService implements PayableAppointments
         return (int) (DB::table('appointment_terms')->where('appointment_id', $appointment->id)->where('online_due', '>', 0)->value('online_due') ?? $appointment->fee_amount);
     }
 
-    public function dueAtClinic(string $appointmentId): ?int
+    public function paymentFacts(string $appointmentId): array
     {
-        // One query: only a booking that pays its reservation fee alone has a desk amount beside its payment, unless staff waived the fee.
-        $terms = DB::table('appointment_terms as t')->join('appointments as a', 'a.id', '=', 't.appointment_id')
-            ->where('t.appointment_id', $appointmentId)->where('t.payment_choice', PaymentChoice::ReservationFee->value)
-            ->whereNotExists(fn ($waiver) => $waiver->from('reservation_fee_waivers')->where('appointment_id', $appointmentId)->where('source', 'STAFF'))
-            ->first(['a.status', 't.total_due', 't.online_due']);
+        $row = DB::table('appointments as a')->leftJoin('appointment_terms as t', 't.appointment_id', '=', 'a.id')
+            ->leftJoin('reservation_fee_waivers as w', fn (JoinClause $join) => $join->on('w.appointment_id', '=', 'a.id')->where('w.source', 'STAFF'))
+            ->where('a.id', $appointmentId)->first(['a.status', 'a.confirm_by', 't.payment_choice', 't.total_due', 't.online_due', 'w.source']);
+        if ($row === null) {
+            return ['status' => '', 'due_at_clinic' => null, 'expiry_reason' => null];
+        }
+        $status = AppointmentStatus::from((string) $row->status);
+        $online = $row->source === null && in_array($row->payment_choice, [PaymentChoice::ReservationFee->value, PaymentChoice::FullOnline->value], true);
 
-        return $terms === null ? null : (AppointmentStatus::from((string) $terms->status)->isOff() ? 0 : (int) $terms->total_due - (int) $terms->online_due);
+        return [
+            'status' => $status->value,
+            'due_at_clinic' => ! $online ? null : ($status->isOff() ? 0 : (int) $row->total_due - (int) $row->online_due),
+            'expiry_reason' => $status === AppointmentStatus::Expired && $row->confirm_by !== null ? 'CLINIC_DID_NOT_ANSWER' : null,
+        ];
     }
 
     private function lockHold(string $appointmentId): ?AppointmentSlotReservation
@@ -285,27 +301,51 @@ final class PayableAppointmentsService implements PayableAppointments
         if ($appointment->starts_at->lte(CarbonImmutable::now())) {
             return PaidOutcome::SlotLost;
         }
-        $this->states->apply($appointment, AppointmentStatus::Confirmed, null, 'SYSTEM', 'PAYMENT_CONFIRMED');
+        $approves = $this->clinicApproves($appointment);
+        $confirmBy = $approves ? $this->answerBy($appointment) : null;
+        if ($approves && $confirmBy === null) {
+            // Too late for the clinic's open hour (HAG-169): the booking ends now and the money goes back. Never confirmed without the clinic.
+            $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', 'APPROVAL_TOO_LATE');
+            $held = AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE');
+            $slotIds = (clone $held)->pluck('doctor_availability_slot_id')->filter()->values()->all();
+            $held->update(['status' => 'RELEASED', 'updated_at' => now()]);
+            $this->slots->release(array_values($slotIds));
+
+            return PaidOutcome::SlotLost;
+        }
+        if ($approves) {
+            $this->states->apply($appointment, AppointmentStatus::PendingConfirmation, null, 'SYSTEM', 'PAYMENT_RECEIVED', ['confirm_by' => $confirmBy]);
+        } else {
+            $this->states->apply($appointment, AppointmentStatus::Confirmed, null, 'SYSTEM', 'PAYMENT_CONFIRMED');
+        }
         AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE')->update(['status' => 'CONVERTED', 'updated_at' => now()]);
         $slotId = $appointment->getAttribute('doctor_availability_slot_id');
         if (is_string($slotId)) {
             $this->slots->markBooked($slotId);
         }
-        $this->notices->confirmed($appointment);
 
-        return PaidOutcome::Confirmed;
+        return $this->paid($appointment);
     }
 
-    /** D-10: the hold was lost. Confirm only if the same time is still offered and free. */
+    /** D-10: the hold was lost. Take the booking back only if the same time is still offered and free. */
     private function reclaim(Appointment $appointment): PaidOutcome
     {
+        // One that waited for the clinic and was not answered stays ended.
+        if ($appointment->confirm_by !== null) {
+            return PaidOutcome::SlotLost;
+        }
+        $approves = $this->clinicApproves($appointment);
+        $confirmBy = $approves ? $this->answerBy($appointment) : null;
+        if ($approves && $confirmBy === null) {
+            return PaidOutcome::SlotLost;
+        }
         $slotId = $this->slots->reclaim($appointment->doctor_profile_id, (string) $appointment->getAttribute('doctor_service_mode_id'), $appointment->starts_at, $appointment->ends_at);
         if ($slotId === null) {
             return PaidOutcome::SlotLost;
         }
         try {
             // Savepoint: appointments_doctor_no_overlap has the last word.
-            DB::transaction(fn () => $this->states->reviveAfterLatePayment($appointment, $slotId));
+            DB::transaction(fn () => $this->states->reviveAfterLatePayment($appointment, $slotId, $confirmBy));
         } catch (QueryException $e) {
             if ($e->getCode() !== '23P01') {
                 throw $e;
@@ -314,8 +354,35 @@ final class PayableAppointmentsService implements PayableAppointments
             return PaidOutcome::SlotLost;
         }
         $this->slots->markBooked($slotId);
+
+        return $this->paid($appointment);
+    }
+
+    /** Tells those concerned what the payment did, and says so to the caller. */
+    private function paid(Appointment $appointment): PaidOutcome
+    {
+        if ($appointment->status === AppointmentStatus::PendingConfirmation->value) {
+            $this->notices->paidAwaitingApproval($appointment);
+
+            return PaidOutcome::AwaitingApproval;
+        }
         $this->notices->confirmed($appointment);
 
         return PaidOutcome::Confirmed;
+    }
+
+    /** What the patient accepted when booking, not what the clinic does now. */
+    private function clinicApproves(Appointment $appointment): bool
+    {
+        return DB::table('appointment_terms')->where('appointment_id', $appointment->id)->where('approval_mode', 'MANUAL')->exists();
+    }
+
+    /** The clinic's time to answer, from now: it can only answer a paid booking once the money is here. */
+    private function answerBy(Appointment $appointment): ?CarbonImmutable
+    {
+        $rule = fn (string $field) => (int) (($appointment->policy_snapshot ?? [])[$field] ?? 0);
+
+        return $this->slots->answerDeadline($appointment->clinic_location_id, CarbonImmutable::now(), $appointment->starts_at,
+            $rule('confirmation_hold_hours'), $rule('min_booking_notice_minutes'));
     }
 }

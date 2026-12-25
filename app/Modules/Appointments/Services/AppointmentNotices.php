@@ -20,18 +20,28 @@ final class AppointmentNotices
         private readonly ClinicAccess $clinics,
     ) {}
 
-    public function booked(Appointment $appointment): void
+    public function booked(Appointment $appointment, bool $clinicApproves = false): void
     {
         [$title, $body, $doctorBody] = match ($appointment->status) {
             'CONFIRMED' => ['Appointment booked', 'Your appointment is confirmed.', 'A new appointment was added to your calendar.'],
             'PENDING_CONFIRMATION' => ['Appointment requested', 'Your request was sent to the clinic. It is not confirmed until the clinic approves it.',
                 'A new appointment request is waiting for approval.'],
-            default => ['Appointment booked', 'Your appointment request was saved. Payment is needed to confirm it.', 'A new appointment was added to your calendar.'],
+            default => ['Appointment booked', $clinicApproves ? 'Your appointment request was saved. Pay to send it to the clinic, which then has to approve it.'
+                : 'Your appointment request was saved. Payment is needed to confirm it.', 'A new appointment was added to your calendar.'],
         };
         $this->send($appointment, 'appointments.booking_created', $title, $body, $doctorBody);
         if ($appointment->status === 'PENDING_CONFIRMATION') {
             $this->approvers($appointment, 'appointments.booking_created', $title, $doctorBody);
         }
+    }
+
+    /** The payment of a booking the clinic approves by hand arrived: now the clinic is asked. */
+    public function paidAwaitingApproval(Appointment $appointment): void
+    {
+        $this->send($appointment, 'appointments.approval_requested', 'Appointment requested',
+            'Your payment was received and your request was sent to the clinic. It is not confirmed until the clinic approves it.',
+            'A new appointment request is waiting for approval.');
+        $this->approvers($appointment, 'appointments.approval_requested', 'Appointment requested', 'A new appointment request is waiting for approval.');
     }
 
     /**

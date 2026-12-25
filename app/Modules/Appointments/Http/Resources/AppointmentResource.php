@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Http\Resources;
 
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Services\AppointmentActions;
@@ -53,16 +54,15 @@ class AppointmentResource extends JsonResource
                 'currency' => $a->currency,
             ],
             /**
-             * Sent only for a booking whose accepted terms leave money for the clinic: paid at the clinic, or the reservation fee paid online
-             * and the rest there. What is to be collected there, in minor units. For one paid at the clinic nothing was paid online and no
-             * payment is expected: do not show it as paid or as waiting for a payment. 0 once the visit will not take place (CANCELLED,
-             * EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.
+             * Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid
+             * online. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting
+             * for a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.
              *
              * @var array{amount: int, currency: string}
              */
             'due_at_clinic' => $this->when($dueAtClinic !== null, fn () => ['amount' => (int) $dueAtClinic, 'currency' => $a->currency]),
             /**
-             * Sent only for a booking that pays its reservation fee online: the money received for the visit and not returned, in minor
+             * Sent only for a booking with accepted terms that pays online, its reservation fee or everything: the money received for the visit and not returned, in minor
              * units. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without
              * `payments.view` on this appointment.
              *
@@ -83,6 +83,13 @@ class AppointmentResource extends JsonResource
              * unanswered, the booking then expires.
              */
             'confirm_by' => $this->when($waitingUntil !== null, fn () => (string) $waitingUntil?->utc()->toIso8601ZuluString()),
+            /**
+             * Sent only for an EXPIRED booking that waited for the clinic's approval: the clinic did not answer in time. Anything paid
+             * online is returned in full.
+             *
+             * @var 'CLINIC_DID_NOT_ANSWER'
+             */
+            'expiry_reason' => $this->when($a->status === AppointmentStatus::Expired->value && $a->confirm_by !== null, 'CLINIC_DID_NOT_ANSWER'),
             /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
             'cancelled_by_party' => $a->getAttribute('cancelled_by_party'),
             /** A reason code. */

@@ -37,8 +37,20 @@ interface PayableAppointments
     /** Applies a payment the gateway confirmed: confirm the booking, or say why the money cannot be used. */
     public function confirmPaid(string $appointmentId): PaidOutcome;
 
-    /** Still to be collected at the clinic after the online part, for a booking that paid only its reservation fee; null for any other. */
-    public function dueAtClinic(string $appointmentId): ?int;
+    /**
+     * The booking waits for a payment at a clinic that approves by hand, and the time left no longer gives the clinic its open hour to
+     * answer (HAG-169): money paid now would only be returned.
+     */
+    public function approvalTimeGone(string $appointmentId): bool;
+
+    /**
+     * What a payment read says about its booking, in one query. `due_at_clinic` (centavos) only for a booking with accepted terms that pays
+     * online: 0 where all of it is paid online or the visit will not take place, and null where staff waived the fee. `expiry_reason` only
+     * for one that expired because the clinic did not answer.
+     *
+     * @return array{status: string, due_at_clinic: int|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|null}
+     */
+    public function paymentFacts(string $appointmentId): array;
 
     /** The current status, without locking. */
     public function status(string $appointmentId): ?AppointmentStatus;

@@ -60,10 +60,10 @@ final class CommissionRules
         if ($snapshot === null || (int) $snapshot->commission_amount === 0) {
             return 0;
         }
-        // Only cancellation refunds release the doctor's share (SystemRefunds posts REVERSAL and ADJUSTMENT for them alone), so only they
+        // Only the refunds of an ended booking release the doctor's share (SystemRefunds posts REVERSAL and ADJUSTMENT for them alone), so only they
         // share this commission. Any new refund kind that touches DOCTOR_PAYABLE must be counted here the same way.
         $before = (int) DB::table('refunds')->where('payment_id', $paymentId)->where('status', 'SUCCEEDED')->where('id', '!=', $refundId)
-            ->whereIn('reason_code', Refund::CANCELLATION_REASONS)->sum('amount');
+            ->whereIn('reason_code', Refund::BOOKING_ENDED_REASONS)->sum('amount');
         // Only reversals of this payment's COMMISSION posting count as returned commission, not a reversal of any other posting.
         $returned = (int) DB::table('payment_transactions')->where('payment_id', $paymentId)->where('transaction_type', 'REVERSAL')
             ->whereIn('reverses_transaction_id', DB::table('payment_transactions')->select('id')->where('payment_id', $paymentId)->where('transaction_type', 'COMMISSION'))->sum('amount');

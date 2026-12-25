@@ -10,7 +10,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A payment as its payer sees it. No provider ids and nothing about cards.
  *
- * @property array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null} $resource
+ * @property array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|null} $resource
  */
 final class PaymentResource extends JsonResource
 {
@@ -31,8 +31,9 @@ final class PaymentResource extends JsonResource
             'method' => $payment->method,
             'amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
             /**
-             * Sent only when the booking pays its reservation fee online and the rest at the clinic: what is still to be collected there, in
-             * minor units; `amount` is the online part alone. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW).
+             * Sent only when the booking has accepted terms that pay online: what is still to be collected at the clinic, in minor units;
+             * `amount` is the online part alone. 0 where all of it is paid online, and once the visit will not take place (CANCELLED,
+             * EXPIRED, NO_SHOW).
              *
              * @var array{amount: int, currency: string}
              */
@@ -41,6 +42,12 @@ final class PaymentResource extends JsonResource
             'status' => $payment->status->value,
             /** @var 'PENDING_PAYMENT'|'PENDING_CONFIRMATION'|'CONFIRMED'|'CHECKED_IN'|'IN_PROGRESS'|'COMPLETED'|'CANCELLED'|'EXPIRED'|'NO_SHOW'|'INTERRUPTED' */
             'appointment_status' => $this->resource['appointment_status'],
+            /**
+             * Sent only when the booking expired because the clinic did not answer the request in time. The money is returned in full.
+             *
+             * @var 'CLINIC_DID_NOT_ANSWER'
+             */
+            'expiry_reason' => $this->when($this->resource['expiry_reason'] !== null, fn () => $this->resource['expiry_reason']),
             /** True while money of a different amount than this payment is with Finance: no new payment can be started. False once it was returned. */
             'under_review' => $payment->getAttribute('failure_code') === Payment::AMOUNT_MISMATCH && ! in_array($refund?->status, ['SUCCEEDED', 'CLOSED'], true),
             /** True when a new payment of this appointment can be started now: it waits for payment, its time is held, no payment is open and none is being checked. */

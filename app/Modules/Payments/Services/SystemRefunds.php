@@ -265,7 +265,7 @@ final class SystemRefunds
             $payment->forceFill(['refunded_amount' => $total, 'version' => $payment->version + 1,
                 'status' => $total >= $payment->amount ? PaymentStatus::Refunded : PaymentStatus::PartiallyRefunded])->save();
         }
-        if (in_array($refund->reason_code, Refund::CANCELLATION_REASONS, true)) {
+        if (in_array($refund->reason_code, Refund::BOOKING_ENDED_REASONS, true)) {
             $this->ledger->releaseDoctorShare($refund, $reference);
         }
         $byHand ? $this->ledger->manualReturn($refund, $reference) : $this->ledger->refund($refund, $reference);

@@ -37,7 +37,7 @@ final class RefundResource extends JsonResource
             'expected_amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
             /** @var int|null The booking's doctor-cancel percentage the refund applies (a doctor cancellation only); null otherwise. */
             'refund_percent' => $this->resource['refund_percent'],
-            /** @var 'PATIENT_CANCELLATION'|'DOCTOR_CANCELLATION'|'LATE_PAYMENT_SLOT_LOST'|'CAPTURE_ON_CANCELLED_BOOKING'|'PAYMENT_CANCELLED_BY_PAYER'|'SERVICE_ISSUE'|'ADMIN' */
+            /** @var 'PATIENT_CANCELLATION'|'DOCTOR_CANCELLATION'|'LATE_PAYMENT_SLOT_LOST'|'CAPTURE_ON_CANCELLED_BOOKING'|'PAYMENT_CANCELLED_BY_PAYER'|'BOOKING_NOT_APPROVED'|'SERVICE_ISSUE'|'ADMIN' */
             'reason_code' => $refund->reason_code,
             /** @var 'DUPLICATE_PAYMENT'|'AMOUNT_MISMATCH'|null Why a payment was set aside for Finance; null for every other refund. */
             'system_note' => $refund->getAttribute('reason_note'),

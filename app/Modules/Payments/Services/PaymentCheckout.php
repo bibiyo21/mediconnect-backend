@@ -163,6 +163,9 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         if ($appointment->holdExpiresAt === null || $appointment->holdExpiresAt->lte(CarbonImmutable::now())) {
             return new PaymentNotAllowed('hold_expired', 'The time held for you has ended. Please book again.');
         }
+        if ($this->appointments->approvalTimeGone($appointment->id)) {
+            return new PaymentNotAllowed('approval_time_passed', 'This time is too close for the clinic to approve it. Please book a later time.');
+        }
 
         return null;
     }

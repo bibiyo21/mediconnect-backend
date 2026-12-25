@@ -2,6 +2,8 @@
 
 namespace App\Modules\Scheduling\Services;
 
+use App\Modules\Administration\Contracts\Settings;
+use App\Modules\Scheduling\Contracts\BookableSlots;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -17,7 +19,7 @@ final class AvailabilityReader
 {
     public const MAX_DAYS = 31;
 
-    public function __construct(private readonly SchedulingPolicies $policies) {}
+    public function __construct(private readonly SchedulingPolicies $policies, private readonly Settings $settings, private readonly AnswerDeadlines $deadlines) {}
 
     /**
      * @param  array{from?: string, to?: string, clinic_location_id?: string, doctor_service_id?: string, consultation_type?: string}  $filters
@@ -85,6 +87,48 @@ final class AvailabilityReader
             ];
         }
 
-        return $out;
+        return $this->answerable($doctorId, $out, $now, $policyFor);
+    }
+
+    /**
+     * Without the times a clinic that approves by hand could not be given its open hour to answer (HAG-169): they cannot be booked there.
+     * Only while the booking settings are on. One policy read per service mode and one of the opening hours, none per slot.
+     *
+     * @param  list<AvailabilitySlot>  $slots
+     * @param  array<string, array<string, mixed>>  $policyFor  by service mode id
+     * @return list<AvailabilitySlot>
+     */
+    private function answerable(string $doctorId, array $slots, CarbonImmutable $now, array $policyFor): array
+    {
+        if ($slots === [] || $this->settings->get(BookableSlots::SWITCH) !== true) {
+            return $slots;
+        }
+        $manual = [];
+        $until = $now;
+        foreach ($slots as $slot) {
+            $mode = $slot['doctor_service_mode_id'];
+            $location = $slot['clinic_location_id'];
+            // '' for an online visit, which has no opening hours: every hour counts.
+            $manual[$mode] ??= $this->policies->bookingPolicy($doctorId, $location, $mode)->rules['approval_mode'] === 'MANUAL' ? (string) $location : false;
+            if ($manual[$mode] !== false) {
+                $until = $until->max(CarbonImmutable::parse($slot['starts_at']));
+            }
+        }
+        if (array_filter($manual, 'is_string') === []) {
+            return $slots;
+        }
+        $opened = $this->deadlines->openedFor(array_values(array_unique(array_filter($manual))), $now, $until);
+        $opened[''] = $now->addMinutes(AnswerDeadlines::OPEN_MINUTES);
+
+        return array_values(array_filter($slots, function (array $slot) use ($manual, $opened, $policyFor) {
+            $mode = $slot['doctor_service_mode_id'];
+            $location = $manual[$mode] ?? false;
+            if ($location === false) {
+                return true;
+            }
+            $at = $opened[$location] ?? null;
+
+            return $at !== null && $at->lte(CarbonImmutable::parse($slot['starts_at'])->subMinutes((int) $policyFor[$mode]['min_booking_notice_minutes']));
+        }));
     }
 }

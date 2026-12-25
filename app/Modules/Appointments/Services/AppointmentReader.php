@@ -114,10 +114,10 @@ final class AppointmentReader
     }
 
     /**
-     * The money lines of the bookings whose accepted terms leave something for the clinic, by appointment id, in centavos. `due_at_clinic`
-     * is nothing once the visit will not take place; a completed visit keeps it, as the platform records no desk payment of it yet. Only a
-     * booking that paid its reservation fee has `paid_online` and `due_online`. Only a priced self-pay visit can have such terms, so a page
-     * without one reads nothing, and Payments is asked once, for the reservation-fee bookings of the page.
+     * The money lines of the bookings with accepted terms, by appointment id, in centavos. `due_at_clinic` is nothing once the visit will
+     * not take place; a completed visit keeps it, as the platform records no desk payment of it yet. Only a booking that pays online, the
+     * reservation fee or everything, has `paid_online` and `due_online`. Only a priced self-pay visit can have such terms, so a page
+     * without one reads nothing, and Payments is asked once, for the bookings of the page that pay online.
      *
      * @param  list<Appointment>  $appointments
      * @return array<string, array{due_at_clinic: int, paid_online: int|null, due_online: int|null}>
@@ -134,7 +134,7 @@ final class AppointmentReader
             return [];
         }
         $terms = DB::table('appointment_terms')->whereIn('appointment_terms.appointment_id', array_keys($priced))
-            ->whereIn('payment_choice', [PaymentChoice::Clinic->value, PaymentChoice::ReservationFee->value])
+            ->whereNotNull('payment_choice')
             ->leftJoin('reservation_fee_waivers', fn (JoinClause $join) => $join->on('reservation_fee_waivers.appointment_id', '=', 'appointment_terms.appointment_id')
                 ->where('source', 'STAFF'))
             ->get(['appointment_terms.appointment_id', 'payment_choice', 'total_due', 'online_due', 'source']);
@@ -144,14 +144,14 @@ final class AppointmentReader
                 [$row->payment_choice, $row->online_due] = [PaymentChoice::Clinic->value, 0];
             }
         }
-        $feeOnly = array_values($terms->where('payment_choice', PaymentChoice::ReservationFee->value)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all());
-        $held = $feeOnly === [] ? [] : $this->onlinePayments->held($feeOnly);
+        $payOnline = array_values($terms->where('payment_choice', '!=', PaymentChoice::Clinic->value)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all());
+        $held = $payOnline === [] ? [] : $this->onlinePayments->held($payOnline);
 
         $money = [];
         foreach ($terms as $row) {
             $id = (string) $row->appointment_id;
             $status = AppointmentStatus::from($priced[$id]->status);
-            $online = $row->payment_choice === PaymentChoice::ReservationFee->value;
+            $online = $row->payment_choice !== PaymentChoice::Clinic->value;
             $money[$id] = [
                 'due_at_clinic' => $status->isOff() ? 0 : (int) $row->total_due - (int) $row->online_due,
                 'paid_online' => $online ? ($held[$id] ?? 0) : null,

@@ -62,6 +62,8 @@ final class AppointmentActions
                 throw new InvalidAppointmentTransition('This appointment has started or you are checked in. Please speak to the clinic.', 'patient_cancel_closed');
             }
 
+            // Withdrawn before the clinic approved it: all of the money goes back by itself (Q4 = A), whoever cancels and whenever.
+            $waiting = $appointment->status === AppointmentStatus::PendingConfirmation->value;
             $eligibility = $this->refundEligibility($appointment, $party, $reason);
             // Judged on the locked row, so what the caller agreed to is what gets recorded.
             if ($cancellable && $expectedEligibility !== false && $expectedEligibility !== $eligibility?->value) {
@@ -73,7 +75,9 @@ final class AppointmentActions
                 'refund_eligibility' => $eligibility?->value,
             ]);
             // Same transaction: a recorded entitlement and its request for staff to decide exist together or not at all.
-            if ($eligibility !== null) {
+            if ($waiting) {
+                $this->refunds->returnUnapproved($appointment->id);
+            } elseif ($eligibility !== null) {
                 $this->refunds->request($appointment->id, $eligibility, $party === CancellationParty::Patient || $reason === CancellationReason::PatientRequest, $actor->id,
                     $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null);
             }
@@ -101,10 +105,13 @@ final class AppointmentActions
             return ['refund_eligibility' => null, 'refund_request_amount' => null, 'free_cancel_until' => null];
         }
 
+        // While it waits for the clinic, the money goes back whenever it is withdrawn, at the latest when the clinic's time ends.
+        $until = self::waitingUntil($appointment) ?? ($this->freeAsFlagged($appointment) ? $appointment->starts_at : $appointment->freeCancelUntil());
+
         return [
             'refund_eligibility' => $eligibility->value,
             'refund_request_amount' => $this->refunds->wouldRequest($appointment->id, $eligibility, true, $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null),
-            'free_cancel_until' => ($this->freeAsFlagged($appointment) ? $appointment->starts_at : $appointment->freeCancelUntil())->utc()->toIso8601ZuluString(),
+            'free_cancel_until' => $until->utc()->toIso8601ZuluString(),
         ];
     }
 
@@ -121,14 +128,17 @@ final class AppointmentActions
         });
     }
 
-    /** The clinic or doctor turns it down: cancelled as BOOKING_DECLINED and the time released. Nothing was paid, so nothing is refunded. */
+    /** The clinic or doctor turns it down: cancelled as BOOKING_DECLINED, the time released and anything paid online returned in full. */
     public function decline(string $appointmentId, User $actor): Appointment
     {
         return $this->answer($appointmentId, $actor, function (Appointment $appointment, CancellationParty $party) use ($actor): void {
             $this->states->apply($appointment, AppointmentStatus::Cancelled, $actor, $this->actorType($party), CancellationReason::BookingDeclined->value, [
                 'cancelled_by_party' => $party->value,
                 'cancellation_reason' => CancellationReason::BookingDeclined->value,
+                'refund_eligibility' => $this->paidOnline($appointment) ? RefundEligibility::Full->value : null,
             ]);
+            $this->refunds->returnUnapproved($appointment->id);
+            $this->refunds->closeOpenPayments($appointment->id);
             $this->releaseTime($appointment);
             $this->recordAnswer('appointments.declined', $appointment);
             $this->notices->declined($appointment);
@@ -156,7 +166,10 @@ final class AppointmentActions
                 'amount_waived' => (int) DB::table('appointment_terms')->where('appointment_id', $appointment->id)->value('reservation_fee')];
             DB::table('reservation_fee_waivers')->insert(['appointment_id' => $appointment->id, ...$waiver, 'authorized_by' => $actor->id]);
             $appointment->forgetPaymentChoice();
-            $this->states->apply($appointment, AppointmentStatus::Confirmed, $actor, $this->actorType(CancellationParty::Clinic), 'FEE_WAIVED');
+            // Where the clinic approves by hand, the manager's waiver is that approval: the time is one the patient may no longer move.
+            $approval = DB::table('appointment_terms')->where('appointment_id', $appointment->id)->value('approval_mode') === 'MANUAL'
+                ? ['confirm_by' => CarbonImmutable::now()->startOfSecond()] : [];
+            $this->states->apply($appointment, AppointmentStatus::Confirmed, $actor, $this->actorType(CancellationParty::Clinic), 'FEE_WAIVED', $approval);
             AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE')->update(['status' => 'CONVERTED', 'updated_at' => now()]);
             $slotId = $appointment->getAttribute('doctor_availability_slot_id');
             if (is_string($slotId)) {
@@ -227,7 +240,11 @@ final class AppointmentActions
             try {
                 $this->locked((string) $id, function (Appointment $appointment) use (&$done) {
                     if (self::waitingUntil($appointment)?->lte($this->clock->now()) === true) {
-                        $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', 'APPROVAL_EXPIRED');
+                        $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', 'APPROVAL_EXPIRED', [
+                            'refund_eligibility' => $this->paidOnline($appointment) ? RefundEligibility::Full->value : null,
+                        ]);
+                        $this->refunds->returnUnapproved($appointment->id);
+                        $this->refunds->closeOpenPayments($appointment->id);
                         $this->releaseTime($appointment);
                         $this->notices->approvalExpired($appointment);
                         $done++;
@@ -366,8 +383,12 @@ final class AppointmentActions
      */
     private function refundEligibility(Appointment $appointment, CancellationParty $party, CancellationReason $reason): ?RefundEligibility
     {
-        // Nothing was captured before confirmation; payment (6.2) judges a late capture from policy_snapshot.
-        $unpaid = in_array(AppointmentStatus::from($appointment->status), [AppointmentStatus::PendingPayment, AppointmentStatus::PendingConfirmation], true);
+        // Waiting for the clinic: nothing was agreed yet, so what was paid online goes back whole (booking fees increment 9).
+        if ($appointment->status === AppointmentStatus::PendingConfirmation->value) {
+            return $this->paidOnline($appointment) ? RefundEligibility::Full : null;
+        }
+        // Nothing was captured before a payment; a late capture is judged by payment (6.2).
+        $unpaid = $appointment->status === AppointmentStatus::PendingPayment->value;
         // An HMO appointment took no money from the patient, and neither did one to be paid at the clinic.
         if ($appointment->fee_amount === 0 || $unpaid || $appointment->payer_type === 'HMO' || $appointment->paysAtClinic()) {
             return null;
@@ -382,6 +403,12 @@ final class AppointmentActions
         $free = CarbonImmutable::now()->lte($appointment->freeCancelUntil()) || $this->freeAsFlagged($appointment);
 
         return $free ? RefundEligibility::Full : RefundEligibility::None;
+    }
+
+    /** A waiting booking that had something to pay online can only wait with it captured (the database guard). */
+    private function paidOnline(Appointment $appointment): bool
+    {
+        return DB::table('appointment_terms')->where('appointment_id', $appointment->id)->where('online_due', '>', 0)->exists();
     }
 
     /** D-22a: a flagged appointment is free to cancel until it starts. */

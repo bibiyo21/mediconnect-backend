@@ -14,7 +14,8 @@ use Illuminate\Support\Facades\DB;
 
 final class BookableSlotsService implements BookableSlots
 {
-    public function __construct(private readonly SlotHolds $holds, private readonly SchedulingPolicies $policies, private readonly Settings $settings) {}
+    public function __construct(private readonly SlotHolds $holds, private readonly SchedulingPolicies $policies, private readonly Settings $settings,
+        private readonly AnswerDeadlines $deadlines) {}
 
     public function lockForBooking(string $slotId, ?CarbonImmutable $at = null): BookableSlot
     {
@@ -66,6 +67,18 @@ final class BookableSlotsService implements BookableSlots
             CarbonImmutable::parse((string) $slot->starts_at)->utc(), CarbonImmutable::parse((string) $slot->ends_at)->utc(),
             (string) ($row->timezone ?? config('mediconnect.timezone')), (int) $row->fee_amount, (string) $row->currency, $rules, (bool) $row->is_follow_up
         );
+    }
+
+    public function answerDeadline(?string $clinicLocationId, CarbonImmutable $from, CarbonImmutable $startsAt, int $holdHours, int $noticeMinutes): ?CarbonImmutable
+    {
+        $latest = $startsAt->subMinutes($noticeMinutes);
+        $opened = $clinicLocationId === null ? $from->addMinutes(AnswerDeadlines::OPEN_MINUTES)
+            : ($this->deadlines->openedFor([$clinicLocationId], $from, $latest)[$clinicLocationId] ?? null);
+        if ($opened === null || $opened->gt($latest)) {
+            return null;
+        }
+
+        return $from->addHours($holdHours)->max($opened)->min($latest)->startOfSecond();
     }
 
     public function holdForProposal(string $slotId, string $patientProfileId, string $appointmentId, User $actor, CarbonImmutable $notAfter, CarbonImmutable $currentStartsAt): array
