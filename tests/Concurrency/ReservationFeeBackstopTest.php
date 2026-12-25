@@ -462,3 +462,27 @@ it('freezes the amount and currency of a payment whose booking has no accepted t
     expect((int) DB::table('payments')->where('id', $payment->id)->value('amount'))->toBe(99900)
         ->and($change(['amount' => 65000]))->toThrow(QueryException::class, 'cannot be changed');
 });
+
+it('counts no money that went back to an unanswered request, also by direct SQL (review book9 B-4)', function () {
+    DB::table('scheduling_policies')->whereNotNull('scope_id')->update(['approval_mode' => 'MANUAL']);
+    [$other] = rfr_book($this->slots[1], $user = patient_account(), PaymentChoice::ReservationFee);
+    $payment = app(PaymentCheckout::class)->start($other, PaymentMethod::Gcash, $user, null);
+    fake_gateway()->settle((string) $payment->provider_payment_id, PaymentStatus::Paid);
+    rfr_sync($payment->id)();
+    expect(DB::table('appointments')->where('id', $other)->value('status'))->toBe('PENDING_CONFIRMATION');
+    DB::table('appointments')->where('id', $other)->update(['confirm_by' => CarbonImmutable::now()->subMinute()]);
+    app(AppointmentActions::class)->expireUnanswered();
+    expect(DB::table('appointments')->where('id', $other)->value('status'))->toBe('EXPIRED')
+        ->and(DB::table('refunds')->where('payment_id', $payment->id)->value('reason_code'))->toBe('BOOKING_NOT_APPROVED');
+    $migration = 'database/migrations/2027_01_24_060000_do_not_count_returned_money_for_confirming.php';
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
+    $refused = fn (string $status) => rfr_refused(fn () => rfr_status($other, $status));
+
+    expect($refused('CONFIRMED'))->toBeTrue()->and($refused('PENDING_CONFIRMATION'))->toBeTrue();
+
+    $run('migrate:rollback');
+    expect($refused('CONFIRMED'))->toBeFalse();
+    DB::table('appointments')->where('id', $other)->update(['status' => 'EXPIRED']);
+    $run('migrate');
+    expect($refused('CONFIRMED'))->toBeTrue();
+});
