@@ -4,6 +4,7 @@ namespace App\Modules\Appointments\Services;
 
 use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Models\Appointment;
+use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Notifications\Contracts\SendsNotifications;
 
@@ -13,7 +14,11 @@ use App\Modules\Notifications\Contracts\SendsNotifications;
  */
 final class AppointmentNotices
 {
-    public function __construct(private readonly SendsNotifications $notifications, private readonly AppointmentAccess $access) {}
+    public function __construct(
+        private readonly SendsNotifications $notifications,
+        private readonly AppointmentAccess $access,
+        private readonly ClinicAccess $clinics,
+    ) {}
 
     public function booked(Appointment $appointment): void
     {
@@ -24,6 +29,25 @@ final class AppointmentNotices
             default => ['Appointment booked', 'Your appointment request was saved. Payment is needed to confirm it.', 'A new appointment was added to your calendar.'],
         };
         $this->send($appointment, 'appointments.booking_created', $title, $body, $doctorBody);
+        if ($appointment->status === 'PENDING_CONFIRMATION') {
+            $this->approvers($appointment, 'appointments.booking_created', $title, $doctorBody);
+        }
+    }
+
+    /**
+     * The clinic members who can answer a waiting request (review book6 A-2); without this nobody there learns of it before it expires.
+     * Whoever was already told as the patient, a guardian or the doctor is not told twice.
+     */
+    private function approvers(Appointment $appointment, string $type, string $title, string $body): void
+    {
+        $location = $appointment->clinic_location_id;
+        if ($location === null) {
+            return;
+        }
+        $told = [...$this->access->patientUserIds($appointment->patient_profile_id), DoctorProfile::query()->whereKey($appointment->doctor_profile_id)->value('user_id')];
+        foreach (array_diff($this->clinics->memberUserIdsAllowedAtLocation('appointments.approve', $location), $told) as $userId) {
+            $this->notifications->notify($userId, $type, $title, $body, ['appointment_id' => $appointment->id], false);
+        }
     }
 
     public function approved(Appointment $appointment): void

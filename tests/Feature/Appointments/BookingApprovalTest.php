@@ -5,6 +5,7 @@ use App\Modules\Appointments\Jobs\ExpireUnansweredBookings;
 use App\Modules\Clinics\Models\ClinicMember;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Jobs\ExpireSlotReservations;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Database\QueryException;
@@ -424,4 +425,41 @@ it('A-1: does not let the patient move a time the clinic approved, but lets the 
     expect(approval_row($id)->starts_at)->not->toBe($startsAt)->and(approval_slot_status($this->freeSlots[0]))->toBe('OPEN');
     // The new time is the clinic's own; the patient still cannot move it elsewhere.
     expect(approval_show($id, $this->headers)->json('data.allowed_actions'))->not->toContain('reschedule');
+});
+
+it('A-2: tells the members of the location who can answer that a request waits, and nobody else', function () {
+    approval_manual();
+    [$staff] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId);
+    [$clinicWide] = clinic_member($this->clinicId, Role::ClinicManager);
+    [$removed] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId, 'REMOVED');
+    $otherLocation = (string) Str::uuid7();
+    DB::table('clinic_locations')->insert(['id' => $otherLocation, 'clinic_id' => $this->clinicId, 'name' => 'Annex', 'address_line1' => '2 Side St', 'city' => 'Pasig', 'timezone' => 'Asia/Manila',
+        'created_at' => now(), 'updated_at' => now()]);
+    [$elsewhere] = clinic_member($this->clinicId, Role::ClinicStaff, $otherLocation);
+    [, $otherClinicManager] = clinic_with_manager('Other Clinic');
+    $managerId = DB::table('clinic_members')->where('clinic_id', $this->clinicId)->orderBy('joined_at')->orderBy('id')->pluck('user_id')->all();
+    app('auth')->forgetGuards();
+
+    approval_waiting();
+
+    foreach ([$staff, $clinicWide] as $member) {
+        [$notice] = approval_notices($member->id, 'appointments.booking_created');
+        expect(approval_notices($member->id, 'appointments.booking_created'))->toHaveCount(1)
+            ->and($notice)->toContain('waiting for approval')->not->toContain('Free follow-up')->not->toContain('Maria');
+    }
+    expect(approval_notices($removed->id, 'appointments.booking_created'))->toBe([])
+        ->and(approval_notices($elsewhere->id, 'appointments.booking_created'))->toBe([]);
+    $told = DB::table('notifications')->where('type', 'appointments.booking_created')->pluck('notifiable_id')->all();
+    // The patient, the doctor, and the three members of the location (the first manager and the two added).
+    expect($told)->toHaveCount(5)->and(array_unique($told))->toHaveCount(5);
+});
+
+it('A-2: tells the clinic nothing about a booking that is confirmed at once', function () {
+    approval_manual();
+    [$staff] = clinic_member($this->clinicId, Role::ClinicStaff, $this->locationId);
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['approval_mode' => 'AUTO']);
+    $hold = approval_hold($this->headers, $this->freeSlots[0]);
+    approval_book($this->headers, $hold, approval_terms($this->headers, $hold)->json('data.terms_hash'))->assertCreated()->assertJsonPath('data.status', 'CONFIRMED');
+
+    expect(approval_notices($staff->id, 'appointments.booking_created'))->toBe([]);
 });

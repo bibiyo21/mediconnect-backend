@@ -49,6 +49,14 @@ interface ClinicAccess
     public function memberAllowsAtLocation(User $user, string $permission, string $locationId): bool;
 
     /**
+     * The other way round from memberAllowsAtLocation(): the active accounts whose membership covers the location and whose clinic role holds
+     * the permission, sorted. No global role counts.
+     *
+     * @return list<string> user ids
+     */
+    public function memberUserIdsAllowedAtLocation(string $permission, string $locationId): array;
+
+    /**
      * The relationship alone, whatever the user's roles or permissions: an active membership that covers this location.
      * For conflict-of-interest refusals only; it never grants anything.
      */

@@ -56,6 +56,23 @@ final class ClinicAccessService implements ClinicAccess
         return $clinicId !== null && $this->grants($user, $permission, $clinicId, $locationId, false, false);
     }
 
+    public function memberUserIdsAllowedAtLocation(string $permission, string $locationId): array
+    {
+        $clinicId = $this->clinicOfLocation($locationId);
+        if ($clinicId === null) {
+            return [];
+        }
+        $members = ClinicMember::where('clinic_id', $clinicId)->where('status', 'ACTIVE')
+            ->where(fn ($q) => $q->whereNull('clinic_location_id')->orWhere('clinic_location_id', $locationId))->get();
+        $users = User::query()->with(['roles.permissions', 'permissions'])->whereIn('id', $members->pluck('user_id'))->get()->keyBy('id');
+
+        return array_values($members->filter(function (ClinicMember $member) use ($users, $permission) {
+            $user = $users->get($member->user_id);
+
+            return $user !== null && $user->isActive() && $user->can($permission) && $this->memberGrants($user, $member->member_role, $permission);
+        })->pluck('user_id')->unique()->sort()->values()->all());
+    }
+
     public function isMemberAtLocation(User $user, string $locationId): bool
     {
         $clinicId = $this->clinicOfLocation($locationId);
