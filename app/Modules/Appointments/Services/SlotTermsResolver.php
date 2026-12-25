@@ -47,7 +47,7 @@ final class SlotTermsResolver
                 ? $this->followUps->find($patientProfileId, $slot, $rules) : null;
         $approves = ! $hmo && $rules['approval_mode'] === 'MANUAL';
         // HAG-169: a clinic that approves by hand gets its open hour to answer, or the time is not booked there, however it is paid.
-        $deadline = $approves ? $this->slots->answerDeadline($slot->clinicLocationId, $at, $slot->startsAt,
+        $deadline = $approves ? $this->slots->answerDeadline($slot->doctorProfileId, $slot->clinicLocationId, $at, $slot->startsAt,
             (int) $slot->policy['confirmation_hold_hours'], (int) $slot->policy['min_booking_notice_minutes']) : null;
         if ($approves && $deadline === null) {
             throw new SlotUnavailable('This time is too close for the clinic to approve it. Please choose a later time.');

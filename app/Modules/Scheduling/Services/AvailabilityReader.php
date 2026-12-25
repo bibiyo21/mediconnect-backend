@@ -117,7 +117,7 @@ final class AvailabilityReader
         if (array_filter($manual, 'is_string') === []) {
             return $slots;
         }
-        $opened = $this->deadlines->openedFor(array_values(array_unique(array_filter($manual))), $now, $until);
+        $opened = $this->deadlines->openedFor($doctorId, array_values(array_unique(array_filter($manual))), $now, $until);
         $opened[''] = $now->addMinutes(AnswerDeadlines::OPEN_MINUTES);
 
         return array_values(array_filter($slots, function (array $slot) use ($manual, $opened, $policyFor) {

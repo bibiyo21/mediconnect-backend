@@ -69,11 +69,11 @@ final class BookableSlotsService implements BookableSlots
         );
     }
 
-    public function answerDeadline(?string $clinicLocationId, CarbonImmutable $from, CarbonImmutable $startsAt, int $holdHours, int $noticeMinutes): ?CarbonImmutable
+    public function answerDeadline(string $doctorProfileId, ?string $clinicLocationId, CarbonImmutable $from, CarbonImmutable $startsAt, int $holdHours, int $noticeMinutes): ?CarbonImmutable
     {
         $latest = $startsAt->subMinutes($noticeMinutes);
         $opened = $clinicLocationId === null ? $from->addMinutes(AnswerDeadlines::OPEN_MINUTES)
-            : ($this->deadlines->openedFor([$clinicLocationId], $from, $latest)[$clinicLocationId] ?? null);
+            : ($this->deadlines->openedFor($doctorProfileId, [$clinicLocationId], $from, $latest)[$clinicLocationId] ?? null);
         if ($opened === null || $opened->gt($latest)) {
             return null;
         }

@@ -385,7 +385,7 @@ final class PayableAppointmentsService implements PayableAppointments
     {
         $rule = fn (string $field) => (int) (($appointment->policy_snapshot ?? [])[$field] ?? 0);
 
-        return $this->slots->answerDeadline($appointment->clinic_location_id, CarbonImmutable::now(), $appointment->starts_at,
+        return $this->slots->answerDeadline($appointment->doctor_profile_id, $appointment->clinic_location_id, CarbonImmutable::now(), $appointment->starts_at,
             $rule('confirmation_hold_hours'), $rule('min_booking_notice_minutes'));
     }
 }

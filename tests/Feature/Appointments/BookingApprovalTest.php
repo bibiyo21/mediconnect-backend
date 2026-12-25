@@ -197,6 +197,21 @@ it('gives the clinic no longer than until the booking notice before the start', 
     expect(CarbonImmutable::parse(approval_row($id)->confirm_by)->equalTo($startsAt->subMinutes(60)))->toBeTrue();
 });
 
+it('counts a closure entered as a schedule exception as closed, in booking and offered times alike (review book9 B-1)', function (bool $everyPlace) {
+    approval_manual();
+    $this->travelTo(CarbonImmutable::parse('2027-03-05 18:00', 'Asia/Manila')); // Friday, after closing; Sunday has no hours
+    app('auth')->forgetGuards();
+    $this->postJson('/api/v1/schedule-exceptions', ['exception_type' => 'CLINIC_CLOSURE', 'starts_at' => '2027-03-06T00:00:00+08:00', 'ends_at' => '2027-03-06T23:59:00+08:00',
+        ...($everyPlace ? [] : ['clinic_location_id' => $this->locationId])], session_for(User::query()->findOrFail($this->doctor->user_id)))->assertCreated();
+    $this->headers = session_for($this->patient);
+
+    // The clinic opens again on Monday at 08:00, so its open hour ends at 09:00: with the hour of booking notice, nothing before 10:00.
+    $offered = collect($this->getJson("/api/v1/doctors/{$this->doctor->id}/availability?from=2027-03-08&to=2027-03-08")->assertOk()->json('data'))->min('starts_at');
+    expect(CarbonImmutable::parse($offered)->gte(CarbonImmutable::parse('2027-03-08 10:00', 'Asia/Manila')))->toBeTrue();
+
+    expect(CarbonImmutable::parse(approval_row(approval_waiting())->confirm_by)->equalTo(CarbonImmutable::parse('2027-03-08 09:00', 'Asia/Manila')))->toBeTrue();
+})->with(['for this location' => [false], 'for every place' => [true]]);
+
 it('does not book a time that is too close for the clinic to approve', function () {
     approval_manual();
     $startsAt = CarbonImmutable::parse((string) DB::table('doctor_availability_slots')->where('id', $this->freeSlots[0])->value('starts_at'));

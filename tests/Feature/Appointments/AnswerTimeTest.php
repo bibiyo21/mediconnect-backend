@@ -190,7 +190,7 @@ it('asks no more queries for the offered times of many slots than of one', funct
 
 function at_opened(string $from, string $until, string $locationId): ?string
 {
-    $deadline = app(BookableSlots::class)->answerDeadline($locationId, CarbonImmutable::parse($from, 'Asia/Manila'), CarbonImmutable::parse($until, 'Asia/Manila'), 0, 0);
+    $deadline = app(BookableSlots::class)->answerDeadline(test()->doctor->id, $locationId, CarbonImmutable::parse($from, 'Asia/Manila'), CarbonImmutable::parse($until, 'Asia/Manila'), 0, 0);
 
     return $deadline?->setTimezone('Asia/Manila')->format('D H:i');
 }

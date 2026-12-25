@@ -3,14 +3,15 @@
 namespace App\Modules\Scheduling\Services;
 
 use App\Modules\Scheduling\Slots\HolidayInput;
+use App\Modules\Scheduling\Slots\Intervals;
 use App\Modules\Scheduling\Slots\SlotGenerator;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
  * How long a clinic that approves by hand has to answer (owner, HAG-169): at least OPEN_MINUTES while it is open. "Open" is the location's
- * opening hours in its own time zone, a holiday or closure of the clinic or the location replacing them. A location with no opening hours
- * entered counts every hour as open.
+ * opening hours in its own time zone, a holiday or closure of the clinic or the location replacing them, less the doctor's clinic closures
+ * entered as schedule exceptions (review book9 B-1). A location with no opening hours entered counts every hour as open.
  */
 final class AnswerDeadlines
 {
@@ -22,13 +23,13 @@ final class AnswerDeadlines
     public function __construct(private readonly SlotGenerator $generator) {}
 
     /**
-     * For each location, the moment it has been open for OPEN_MINUTES since $from; null when that is after $until. Three queries, however
+     * For each location, the moment it has been open for OPEN_MINUTES since $from; null when that is after $until. Four queries, however
      * many locations.
      *
      * @param  list<string>  $locationIds
      * @return array<string, CarbonImmutable|null>
      */
-    public function openedFor(array $locationIds, CarbonImmutable $from, CarbonImmutable $until): array
+    public function openedFor(string $doctorProfileId, array $locationIds, CarbonImmutable $from, CarbonImmutable $until): array
     {
         if ($locationIds === []) {
             return [];
@@ -43,6 +44,10 @@ final class AnswerDeadlines
         $holidayRows = DB::table('clinic_holidays')->whereIn('clinic_id', $locations->pluck('clinic_id')->unique()->all())
             ->whereBetween('date', [$from->subDay()->toDateString(), $until->addDay()->toDateString()])
             ->orderByRaw('clinic_location_id IS NULL')->get();
+        // Closed for check-in too (CheckInEligibility): for one location, or for every place when none is named.
+        $closures = DB::table('doctor_schedule_exceptions')->where('doctor_profile_id', $doctorProfileId)->where('exception_type', 'CLINIC_CLOSURE')
+            ->where('effect', 'BLOCK')->where('status', 'ACTIVE')->where('starts_at', '<', $until)->where('ends_at', '>', $from)
+            ->get(['clinic_location_id', 'starts_at', 'ends_at']);
 
         $out = [];
         foreach ($locations as $location) {
@@ -53,7 +58,13 @@ final class AnswerDeadlines
                     $holidays[] = new HolidayInput($id, (string) $h->date, (bool) $h->is_closed, $h->special_opens_at, $h->special_closes_at);
                 }
             }
-            $out[$id] = $this->walk($id, (string) ($location->timezone ?? config('mediconnect.timezone')), $hours, $holidays, $from, $until);
+            $closed = [];
+            foreach ($closures as $c) {
+                if ($c->clinic_location_id === null || $c->clinic_location_id === $id) {
+                    $closed[] = [CarbonImmutable::parse($c->starts_at)->getTimestamp(), CarbonImmutable::parse($c->ends_at)->getTimestamp()];
+                }
+            }
+            $out[$id] = $this->walk($id, (string) ($location->timezone ?? config('mediconnect.timezone')), $hours, $holidays, $closed, $from, $until);
         }
 
         return $out;
@@ -62,8 +73,9 @@ final class AnswerDeadlines
     /**
      * @param  array<string, list<array{day: int, opens: string, closes: string, from: string|null, until: string|null}>>  $hours
      * @param  list<HolidayInput>  $holidays
+     * @param  list<array{int, int}>  $closed
      */
-    private function walk(string $locationId, string $timezone, array $hours, array $holidays, CarbonImmutable $from, CarbonImmutable $until): ?CarbonImmutable
+    private function walk(string $locationId, string $timezone, array $hours, array $holidays, array $closed, CarbonImmutable $from, CarbonImmutable $until): ?CarbonImmutable
     {
         $closedOn = array_flip(array_map(fn (HolidayInput $h) => $h->date, $holidays));
         $left = self::OPEN_MINUTES * 60;
@@ -73,7 +85,7 @@ final class AnswerDeadlines
             $windows = ! isset($hours[$locationId]) && ! isset($closedOn[$date])
                 ? [[$day->getTimestamp(), $day->addDay()->getTimestamp()]]
                 : $this->generator->openWindows($locationId, $date, $day->dayOfWeekIso, $timezone, $hours, $holidays);
-            foreach ($windows as [$opens, $closes]) {
+            foreach (Intervals::subtract($windows, $closed) as [$opens, $closes]) {
                 $opens = max($opens, $from->getTimestamp());
                 if ($closes - $opens >= $left) {
                     $at = CarbonImmutable::createFromTimestamp($opens + $left, 'UTC');

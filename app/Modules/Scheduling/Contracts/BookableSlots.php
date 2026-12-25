@@ -61,10 +61,10 @@ interface BookableSlots
 
     /**
      * Until when a clinic that approves by hand may answer, counted from $from, the moment it can (HAG-169): $holdHours later, or later
-     * still until the location has been open for an hour since $from, and never past $startsAt less the booking notice. Null when the time
+     * still until the location has been open for an hour since $from (less the doctor's clinic closures), and never past $startsAt less the booking notice. Null when the time
      * left does not give it that open hour: the time cannot then be booked there. A null location counts every hour as open.
      */
-    public function answerDeadline(?string $clinicLocationId, CarbonImmutable $from, CarbonImmutable $startsAt, int $holdHours, int $noticeMinutes): ?CarbonImmutable;
+    public function answerDeadline(string $doctorProfileId, ?string $clinicLocationId, CarbonImmutable $from, CarbonImmutable $startsAt, int $holdHours, int $noticeMinutes): ?CarbonImmutable;
 
     /**
      * For a payment that arrived after its hold was lost (D-10): locks the slot of this doctor, mode and time when it is still offered
