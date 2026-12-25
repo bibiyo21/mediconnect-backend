@@ -4,6 +4,7 @@ use App\Modules\Audit\Contracts\RecordsSecurityEvents;
 use App\Modules\Audit\Enums\SecurityEventType;
 use App\Modules\Audit\Enums\Severity;
 use App\Modules\Authentication\Contracts\LiveSessions;
+use App\Modules\Authentication\Contracts\ResetsMfa;
 use App\Modules\Authentication\Services\SessionIssuer;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Models\ClinicMember;
@@ -15,6 +16,7 @@ use App\Modules\Notifications\Realtime\Channels;
 use App\Modules\Notifications\Realtime\RealtimeConfigGuard;
 use App\Modules\Notifications\Services\RealtimeReconciler;
 use App\Modules\Notifications\Services\RealtimeSessions;
+use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Models\User;
 use GuzzleHttp\Exception\ConnectException;
@@ -836,4 +838,154 @@ it('answers 422, not 500, when a sign-in reaches the issuer without a platform',
 
     expect(fn () => app(SessionIssuer::class)->signIn(request(), $user, [], true, web: false))
         ->toThrow(ValidationException::class);
+});
+
+/*
+ * review-book4 A-1: with a role that needs two-step sign-in, only a sign-in that gave the code keeps a socket once its access
+ * token has ended. Before, any unused refresh token or recently seen browser did, so a channel joined in the 15 minutes stayed open.
+ */
+
+/** A request from the browser session, the user read again as a new request would. */
+function browser(string $uri, array $data): array
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson('/api/v1/'.$uri, $data, ['Origin' => WEB_ORIGIN])->assertOk()->json('data') ?? [];
+}
+
+/** Signs in on a phone or in a browser, without the code (the account has none yet) or with it. */
+function sign_in_on(string $client, User $user, ?string $secret = null): void
+{
+    if ($secret === null) {
+        $client === 'phone' ? swept($user) : cookie_session($user);
+
+        return;
+    }
+
+    test()->travel(31)->seconds();
+    app('auth')->forgetGuards();
+    $login = ['identifier' => $user->email, 'password' => TEST_PASSWORD];
+
+    if ($client === 'phone') {
+        $challenge = native_login($user)->assertOk()->json('data.mfa_challenge_id');
+        test()->postJson('/api/v1/auth/mfa/verify', ['mfa_challenge_id' => $challenge, 'code' => current_totp($secret)])->assertOk();
+    } else {
+        $challenge = browser('auth/login', $login)['mfa_challenge_id'];
+        browser('auth/mfa/verify', ['mfa_challenge_id' => $challenge, 'code' => current_totp($secret)]);
+    }
+    app('auth')->forgetGuards();
+}
+
+/** Sets two-step sign-in up from the sign-in itself. */
+function set_up_on(string $client, User $user): void
+{
+    if ($client === 'phone') {
+        enroll_mfa($user);
+
+        return;
+    }
+
+    cookie_session($user);
+    $secret = browser('auth/mfa/totp/setup', ['current_password' => TEST_PASSWORD])['secret'];
+    browser('auth/mfa/totp/confirm', ['code' => current_totp($secret)]);
+    app('auth')->forgetGuards();
+}
+
+function make_manager(User $user): void
+{
+    grant_role($user, Role::ClinicManager);
+    (new ClinicMember)->forceFill(['clinic_id' => test()->clinic, 'user_id' => $user->id, 'member_role' => 'CLINIC_MANAGER', 'status' => 'ACTIVE', 'joined_at' => now()])->save();
+}
+
+it('closes the channel a sign-in without the code joined, once its access token has ended', function (string $client) {
+    $person = account(Role::Patient);
+    sign_in_on($client, $person);
+    make_manager($person);
+    put_on("clinic.{$this->locA}.queue", $person->id);
+
+    if ($client === 'phone') {
+        sweep(); // the access token still has full access: the recorded 15 minutes
+        expect($this->pusher->terminated)->toBe([]);
+    }
+    $this->travel(16)->minutes();
+    sweep();
+
+    expect($this->pusher->terminated)->toBe([$person->id]);
+})->with(['phone', 'browser']);
+
+it('keeps the socket of a manager whose sign-in gave the code', function (string $client) {
+    $person = account(Role::Patient);
+    sign_in_on($client, $person, enroll_elsewhere($person));
+    make_manager($person);
+    put_on("clinic.{$this->locA}.queue", $person->id);
+
+    $this->travel(16)->minutes();
+    sweep();
+
+    expect($this->pusher->terminated)->toBe([]);
+})->with(['phone', 'browser']);
+
+it('keeps the socket of a manager who set two-step sign-in up in this sign-in', function (string $client) {
+    $person = account(Role::Patient);
+    make_manager($person);
+    set_up_on($client, $person);
+    put_on("clinic.{$this->locA}.queue", $person->id);
+
+    $this->travel(16)->minutes();
+    sweep();
+
+    expect($this->pusher->terminated)->toBe([]);
+})->with(['phone', 'browser']);
+
+it('leaves an account without such a role as it was, with or without the code', function (string $client) {
+    $person = account(Role::Patient);
+    sign_in_on($client, $person);
+    enroll_elsewhere($person);
+    put_on("user.{$person->id}", $person->id);
+
+    $this->travel(16)->minutes();
+    sweep();
+
+    expect($this->pusher->terminated)->toBe([]);
+})->with(['phone', 'browser']);
+
+it('keeps a sign-in without the code again once the role is removed', function () {
+    $person = account(Role::Patient);
+    sign_in_on('phone', $person);
+    grant_role($person, Role::ClinicManager);
+    $this->travel(16)->minutes();
+    expect(app(LiveSessions::class)->liveUserIds([$person->id]))->toBe([]);
+
+    app(AssignsRoles::class)->revoke($person->fresh(), Role::ClinicManager);
+    put_on("user.{$person->id}", $person->id);
+    sweep();
+
+    expect($this->pusher->terminated)->toBe([])->and(app(LiveSessions::class)->liveUserIds([$person->id]))->toBe([$person->id]);
+});
+
+it('carries no code over a two-step sign-in reset', function () {
+    $person = account(Role::Patient);
+    sign_in_on('browser', $person, enroll_elsewhere($person));
+    grant_role($person, Role::ClinicManager);
+    expect(app(LiveSessions::class)->liveUserIds([$person->id]))->toBe([$person->id]);
+
+    app(ResetsMfa::class)->reset($person->fresh());
+    sign_in_on('phone', $person); // owes a new setup: limited
+
+    expect(app(LiveSessions::class)->liveUserIds([$person->id]))->toBe([]);
+});
+
+it('reads the roles for the sweep without a query per account', function () {
+    $queries = function (array $ids): int {
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        app(LiveSessions::class)->liveUserIds($ids);
+        DB::disableQueryLog();
+
+        return count(DB::getQueryLog());
+    };
+    $users = [swept(account(Role::Patient)), swept(account(Role::ClinicStaff)), swept(account(Role::ClinicManager))];
+    $ids = array_map(fn (User $u) => $u->id, $users);
+
+    expect($queries($ids))->toBe($queries([$ids[0]]))->toBe(4); // active accounts, access tokens, refresh tokens, browsers: as before
 });

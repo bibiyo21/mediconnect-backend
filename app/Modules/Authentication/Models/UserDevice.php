@@ -18,7 +18,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $app_version
  * @property CarbonImmutable|null $last_seen_at
  * @property CarbonImmutable|null $revoked_at
- * @property CarbonImmutable|null $mfa_verified_at token sign-ins: when this one gave the second factor; never set from the client
+ * @property CarbonImmutable|null $mfa_verified_at when this sign-in gave the second factor; never set from the client
  * @property Carbon|null $created_at
  * @property-read User|null $user
  *

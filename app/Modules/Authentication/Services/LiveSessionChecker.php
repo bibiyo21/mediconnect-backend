@@ -4,8 +4,11 @@ namespace App\Modules\Authentication\Services;
 
 use App\Modules\Authentication\Contracts\LiveSessions;
 use App\Modules\Authentication\Enums\DevicePlatform;
+use App\Modules\Rbac\Enums\Role;
 use App\Modules\Users\Enums\UserStatus;
 use App\Modules\Users\Models\User;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -20,6 +23,11 @@ use Illuminate\Support\Facades\DB;
  *   minutes). Redis sessions have no user index, so this is the readable proxy: a browser idle for
  *   session.lifetime + MARGIN_MINUTES is treated as signed out. Every logout, device revocation and
  *   suspension also revokes the device.
+ *
+ * With a role that needs two-step sign-in, a refresh token and a browser count only when that sign-in gave the code
+ * (user_devices.mfa_verified_at, review-book4 A-1): a sign-in without it is limited, but could otherwise keep a channel joined while its
+ * access token still had full access. Null means not given. Sockets belong to the account, not the device, so one sign-in with the
+ * code keeps all of that account's sockets.
  *
  * A passive page with no REST traffic for that long therefore loses its socket; the client must
  * refetch and re-authenticate on reconnect.
@@ -80,18 +88,26 @@ final class LiveSessionChecker implements LiveSessions
             ->where(fn ($q) => $q->whereNull('t.expires_at')->orWhere('t.expires_at', '>', $now))
             ->pluck('t.tokenable_id')->all();
 
+        // A subquery, so the roles cost no query of their own.
+        $needsCode = User::query()->whereIn('id', $active)
+            ->whereHas('roles', fn (Builder $role) => $role->whereIn('name', array_column(array_filter(Role::cases(), fn (Role $r) => $r->requiresMfa()), 'value')))
+            ->select('id');
+        $signInCounts = fn (QueryBuilder $q) => $q->whereNotNull('d.mfa_verified_at')->orWhereNotIn('d.user_id', $needsCode);
+
         $viaRefreshToken = DB::table('auth_refresh_tokens as r')
             ->join('user_devices as d', 'd.id', '=', 'r.user_device_id')
             ->whereIn('d.user_id', $active)
             ->whereNull('d.revoked_at')
             ->whereNull('r.used_at')->whereNull('r.revoked_at')->where('r.expires_at', '>', $now)
+            ->where($signInCounts)
             ->pluck('d.user_id')->all();
 
         $webCutoff = $now->copy()->subMinutes((int) config('session.lifetime') + self::MARGIN_MINUTES);
-        $viaWebDevice = DB::table('user_devices')
-            ->whereIn('user_id', $active)->where('platform', DevicePlatform::Web->value)->whereNull('revoked_at')
-            ->where('last_seen_at', '>', $webCutoff)
-            ->pluck('user_id')->all();
+        $viaWebDevice = DB::table('user_devices as d')
+            ->whereIn('d.user_id', $active)->where('d.platform', DevicePlatform::Web->value)->whereNull('d.revoked_at')
+            ->where('d.last_seen_at', '>', $webCutoff)
+            ->where($signInCounts)
+            ->pluck('d.user_id')->all();
 
         return array_values(array_map('strval', array_unique(array_merge($viaAccessToken, $viaRefreshToken, $viaWebDevice))));
     }

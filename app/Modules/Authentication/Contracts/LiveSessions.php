@@ -13,7 +13,8 @@ interface LiveSessions
      * a full-ability unexpired access token or an unused unexpired refresh token on a non-revoked
      * device, or a non-revoked WEB (browser) device seen within the session lifetime plus a small
      * margin (web sessions live in Redis and cannot be listed per user, so the device heartbeat
-     * stands for them; see LiveSessionChecker).
+     * stands for them; see LiveSessionChecker). With a role that needs two-step sign-in, the refresh
+     * token or browser device counts only when that sign-in gave the code.
      *
      * @param  list<string>  $userIds
      * @return list<string>

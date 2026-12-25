@@ -6,6 +6,7 @@ use App\Modules\Authentication\Exceptions\AuthFailure;
 use App\Modules\Authentication\Http\Requests\CurrentPasswordRequest;
 use App\Modules\Authentication\Http\Requests\MfaCodeRequest;
 use App\Modules\Authentication\Models\PersonalAccessToken;
+use App\Modules\Authentication\Models\UserDevice;
 use App\Modules\Authentication\Services\CurrentPassword;
 use App\Modules\Authentication\Services\DeviceRevocation;
 use App\Modules\Authentication\Services\MfaService;
@@ -67,6 +68,8 @@ final class MfaController
                 return $issuer->rotateTokens($device, $user, (string) Str::uuid7(), fullAccess: true)->toArray();
             });
         } elseif ($request->hasSession()) {
+            // On the device row too: the realtime sweep cannot read the session.
+            UserDevice::where('user_id', $user->id)->whereKey($request->session()->get('auth.device_id'))->update(['mfa_verified_at' => now()]);
             $request->session()->put('auth.mfa_satisfied', true);
             $request->session()->put('auth.mfa_verified', true);
             $request->session()->regenerate();

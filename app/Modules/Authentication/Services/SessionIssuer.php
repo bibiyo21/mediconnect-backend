@@ -24,8 +24,9 @@ use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
  * $fullAccess = false is used when MFA is required but not set up yet: the
  * client may only reach the MFA enrollment endpoints, and gets no refresh token.
  * $mfaVerified = true says the second factor was given in this sign-in. It is
- * remembered for a role granted later: a web session keeps it in the session
- * (EnsureMfaSatisfied), a token sign-in on its device row (RefreshTokenService).
+ * remembered on the device row, for a role granted later: token renewal reads it
+ * (RefreshTokenService) and so does the realtime sweep (LiveSessionChecker). A web
+ * session also keeps it in the session, for its requests (EnsureMfaSatisfied).
  */
 final class SessionIssuer
 {
@@ -80,7 +81,7 @@ final class SessionIssuer
 
     private function startWebSession(Request $request, User $user, bool $fullAccess, bool $mfaVerified): IssuedSession
     {
-        $device = $this->createDevice($request, $user, ['platform' => DevicePlatform::Web->value]);
+        $device = $this->createDevice($request, $user, ['platform' => DevicePlatform::Web->value], $mfaVerified);
 
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
@@ -96,10 +97,7 @@ final class SessionIssuer
     private function issueNativeTokens(Request $request, User $user, array $deviceInfo, bool $fullAccess, bool $mfaVerified): IssuedSession
     {
         return DB::transaction(function () use ($request, $user, $deviceInfo, $fullAccess, $mfaVerified) {
-            $device = $this->createDevice($request, $user, $deviceInfo);
-            if ($mfaVerified) {
-                $device->forceFill(['mfa_verified_at' => now()])->save();
-            }
+            $device = $this->createDevice($request, $user, $deviceInfo, $mfaVerified);
 
             return $this->tokensFor($device, $user, $fullAccess, (string) Str::uuid7());
         });
@@ -139,7 +137,7 @@ final class SessionIssuer
     }
 
     /** @param array{platform?: string|null, name?: string|null, app_version?: string|null} $deviceInfo */
-    private function createDevice(Request $request, User $user, array $deviceInfo): UserDevice
+    private function createDevice(Request $request, User $user, array $deviceInfo, bool $mfaVerified): UserDevice
     {
         $device = new UserDevice([
             'platform' => $deviceInfo['platform'] ?? throw ValidationException::withMessages(['device.platform' => 'The device platform (IOS or ANDROID) is required for token sign-ins.']),
@@ -149,6 +147,9 @@ final class SessionIssuer
             'last_ip_hash' => Fingerprint::ip($request->ip()),
         ]);
         $device->user()->associate($user);
+        if ($mfaVerified) {
+            $device->forceFill(['mfa_verified_at' => now()]);
+        }
         $device->save();
 
         return $device;
