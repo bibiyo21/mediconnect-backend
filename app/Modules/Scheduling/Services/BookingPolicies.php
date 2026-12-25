@@ -58,7 +58,8 @@ final class BookingPolicies
         /** @var list<stdClass> $rows */
         $rows = $this->scoped($locationIds, array_keys($modes))
             ->selectRaw('DISTINCT ON (scope_type, scope_id, later) *, count(*) OVER (PARTITION BY scope_type, scope_id) AS version')
-            ->selectRaw('effective_from > ? AS later', [$this->plannedAfter($now)])
+            // Later: not due yet, and not merely a save dated a few seconds ahead of the moment it was made (review book12 N-2).
+            ->selectRaw("effective_from > ? AND effective_from > COALESCE(created_at, '-infinity') + INTERVAL '1 minute' AS later", [$now])
             ->orderBy('scope_type')->orderBy('scope_id')->orderBy('later')
             // A row that has ended does not hide an older one still in force (review book5 A-1); every row still counts for the version.
             ->orderByRaw('(effective_until IS NOT NULL AND effective_until <= ?)', [$now])

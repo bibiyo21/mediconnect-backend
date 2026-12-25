@@ -316,10 +316,10 @@ it('refuses to save while a row is planned for later (review book4 B-2)', functi
 });
 
 /** A location row made by hand with its own settings, to start at $from. */
-function set_policy_row(string $from, array $values, ?string $until = null): void
+function set_policy_row(string $from, array $values, ?string $until = null, ?string $createdAt = null): void
 {
     DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC_LOCATION', 'scope_id' => test()->locationId,
-        'effective_from' => $from, 'effective_until' => $until, ...$values]);
+        'effective_from' => $from, 'effective_until' => $until, ...($createdAt === null ? [] : ['created_at' => $createdAt]), ...$values]);
 }
 
 it('answers with the settings in force now and names a change planned for later beside them', function () {
@@ -353,6 +353,13 @@ it('counts a save dated a few seconds ahead as in force, as a save itself does',
     }
 
     get_policies($this->manager)->assertOk()->assertJsonPath('data.0.version', 3)->assertJsonPath('data.0.settings.approval_mode', 'MANUAL')->assertJsonMissingPath('data.0.planned');
+});
+
+it('shows the settings bookings still use until a planned change is due, also in its last minute (review book12 N-2)', function () {
+    set_policy_row('2026-01-01 00:00:00+00', ['approval_mode' => 'MANUAL']);
+    set_policy_row(now()->addSeconds(40)->toIso8601String(), ['approval_mode' => 'AUTO'], createdAt: now()->subDays(3)->toIso8601String());
+
+    get_policies($this->manager)->assertOk()->assertJsonPath('data.0.settings.approval_mode', 'MANUAL')->assertJsonPath('data.0.planned.settings.approval_mode', 'AUTO');
 });
 
 it('reads a planned change with as many queries as none', function () {
