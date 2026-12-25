@@ -264,9 +264,13 @@ final class PayableAppointmentsService implements PayableAppointments
 
     public function dueAtClinic(string $appointmentId): ?int
     {
-        $appointment = Appointment::query()->find($appointmentId);
+        // One query: only a booking that pays its reservation fee alone has a desk amount beside its payment, unless staff waived the fee.
+        $terms = DB::table('appointment_terms as t')->join('appointments as a', 'a.id', '=', 't.appointment_id')
+            ->where('t.appointment_id', $appointmentId)->where('t.payment_choice', PaymentChoice::ReservationFee->value)
+            ->whereNotExists(fn ($waiver) => $waiver->from('reservation_fee_waivers')->where('appointment_id', $appointmentId)->where('source', 'STAFF'))
+            ->first(['a.status', 't.total_due', 't.online_due']);
 
-        return $appointment === null || ! $appointment->paysReservationFeeOnly() ? null : $appointment->dueAtClinic();
+        return $terms === null ? null : (AppointmentStatus::from((string) $terms->status)->isOff() ? 0 : (int) $terms->total_due - (int) $terms->online_due);
     }
 
     private function lockHold(string $appointmentId): ?AppointmentSlotReservation

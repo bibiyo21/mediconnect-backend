@@ -266,8 +266,9 @@ final class AppointmentReader
             $actions[] = 'waive_fee';
         }
         $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
-        // As the desk actions themselves: never on one's own visit, or that of someone one acts for.
-        $own = $this->access->mayActForPatient($user, $appointment->patient_profile_id);
+        $completer = $this->access->providerParty($user, $appointment, 'appointments.complete');
+        // As the desk actions themselves: never on one's own visit, or that of someone one acts for. Asked only of a doctor or clinic.
+        $own = ($desk !== null || $completer !== null) && $this->access->mayActForPatient($user, $appointment->patient_profile_id);
         if (! $own && ($desk === CancellationParty::Clinic || ($desk === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))) {
             foreach (['check_in' => AppointmentStatus::CheckedIn, 'no_show' => AppointmentStatus::NoShow] as $name => $to) {
                 if (AppointmentStateMachine::allows($from, $to) && ($name !== 'no_show' || $appointment->getAttribute('consultation_type') !== 'ONLINE')) {
@@ -276,7 +277,6 @@ final class AppointmentReader
             }
         }
 
-        $completer = $this->access->providerParty($user, $appointment, 'appointments.complete');
         if (! $own && ($completer === CancellationParty::Clinic || ($completer === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))
             && in_array($from, [AppointmentStatus::CheckedIn, AppointmentStatus::InProgress], true) && CarbonImmutable::now()->gte($appointment->starts_at)
             && ! $this->consultations->awaitsEnd($appointment->id)) {

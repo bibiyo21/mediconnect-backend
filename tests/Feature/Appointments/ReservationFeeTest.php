@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Administration\Contracts\Settings;
+use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
@@ -665,3 +666,28 @@ it('uses the same number of queries for one waived and one waiting booking and f
 
     expect($count())->toBe($one);
 });
+
+it('asks for the desk amount of a payment with one query (review book8 A-5)', function () {
+    rf_policy();
+    $full = rf_book(0, 'FULL_ONLINE')['appointment'];
+    $feeOnly = rf_book(1)['appointment'];
+    $due = fn (string $id) => app(PayableAppointments::class)->dueAtClinic($id);
+
+    expect(query_count(fn () => $due($full)))->toBe(1)->and(query_count(fn () => $due($feeOnly)))->toBe(1)
+        ->and($due($full))->toBeNull()->and($due($feeOnly))->toBe(45000);
+});
+
+it('does not ask whether a patient may act for themselves at the desk on their own read (review book8 A-5)', function () {
+    rf_policy();
+    $id = rf_confirmed()['appointment'];
+    $profiles = 0;
+    rf_show($id); // warms the caches
+    DB::listen(function ($query) use (&$profiles) {
+        $profiles += (int) str_contains($query->sql, 'from "patient_profiles" where "patient_profiles"."id" =');
+    });
+    rf_show($id);
+
+    expect($profiles)->toBeLessThanOrEqual(PROFILE_LOOKUPS_OF_A_PATIENT_READ);
+});
+
+const PROFILE_LOOKUPS_OF_A_PATIENT_READ = 6;
