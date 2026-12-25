@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Administration\Contracts\Settings;
+use App\Modules\Appointments\Contracts\CancellationRefunds;
 use App\Modules\Appointments\Jobs\ExpireUnansweredBookings;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Jobs\ReconcilePayments;
@@ -9,6 +10,7 @@ use App\Modules\Scheduling\Services\SlotHolds;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 
@@ -371,4 +373,26 @@ it('confirms on payment as today while the switch is off', function () {
     pa_capture($payment);
 
     expect(pa_status($appointment))->toBe('CONFIRMED')->and(pa_local($appointment))->toBeNull()->and(DB::table('appointment_terms')->count())->toBe(0);
+});
+
+it('goes on with the other unanswered bookings when one of them cannot be ended, and reports it (review book9 B-3)', function () {
+    Exceptions::fake();
+    $first = pa_waiting();
+    $this->travel(1)->minutes();
+    $second = pa_waiting(1);
+    // The first one's refund cannot be written, run after run.
+    $real = app(CancellationRefunds::class);
+    $failing = Mockery::mock(CancellationRefunds::class);
+    $failing->shouldReceive('returnUnapproved')->andReturnUsing(fn (string $id) => $id === $first['appointment']
+        ? throw new RuntimeException('forced') : $real->returnUnapproved($id));
+    $failing->shouldReceive('closeOpenPayments')->andReturnUsing(fn (string $id) => $real->closeOpenPayments($id));
+    app()->instance(CancellationRefunds::class, $failing);
+    pa_at('2027-03-08 09:15');
+
+    app()->call([new ExpireUnansweredBookings, 'handle']);
+
+    expect(pa_status($first['appointment']))->toBe('PENDING_CONFIRMATION')
+        ->and(pa_status($second['appointment']))->toBe('EXPIRED')
+        ->and(array_column(pa_refunds(), 'reason_code'))->toBe(['BOOKING_NOT_APPROVED']);
+    Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'forced');
 });

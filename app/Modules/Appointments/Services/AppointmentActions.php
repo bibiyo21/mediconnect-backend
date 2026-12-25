@@ -25,6 +25,7 @@ use Closure;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 /**
  * Changes to a booked appointment: cancel, approve, decline, the end of an unanswered approval, check-in, no-show, complete. Authority is judged on the locked row. Lock order: hold, appointment, slot
@@ -239,8 +240,9 @@ final class AppointmentActions
         $due = Appointment::query()->where('status', AppointmentStatus::PendingConfirmation->value)->where('confirm_by', '<=', $this->clock->now())
             ->orderBy('confirm_by')->limit(1000)->pluck('id');
         foreach ($due as $id) {
+            $expired = false;
             try {
-                $this->locked((string) $id, function (Appointment $appointment) use (&$done) {
+                $this->locked((string) $id, function (Appointment $appointment) use (&$expired) {
                     if (self::waitingUntil($appointment)?->lte($this->clock->now()) === true) {
                         $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', 'APPROVAL_EXPIRED', [
                             'refund_eligibility' => $this->paidOnline($appointment) ? RefundEligibility::Full->value : null,
@@ -249,13 +251,17 @@ final class AppointmentActions
                         $this->refunds->closeOpenPayments($appointment->id);
                         $this->releaseTime($appointment);
                         $this->notices->approvalExpired($appointment);
-                        $done++;
+                        $expired = true;
                     }
 
                     return $appointment;
                 });
+                $done += (int) $expired;
             } catch (AppointmentBusy) {
                 // The next run takes it; past its deadline it can no longer be answered meanwhile.
+            } catch (Throwable $e) {
+                // One booking that cannot be ended must not hold back every later one (review book9 B-3).
+                report($e);
             }
         }
 
