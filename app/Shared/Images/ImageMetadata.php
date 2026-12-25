@@ -11,6 +11,11 @@ final class ImageMetadata
 {
     private const PNG_SIGNATURE = "\x89PNG\r\n\x1a\n";
 
+    /**
+     * A camera's JPEG has some tens of segments. Far more is a file made to cost memory and time (review book7 B-5), and is not read.
+     */
+    private const JPEG_MOST_SEGMENTS = 5000;
+
     /** Picture, colour and animation chunks. Every other one (tEXt, zTXt, iTXt, eXIf, tIME, private ones) is dropped. */
     private const PNG_KEPT = ['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'cHRM', 'gAMA', 'iCCP', 'sBIT', 'sRGB', 'cICP', 'bKGD', 'hIST', 'pHYs', 'sPLT', 'acTL', 'fcTL', 'fdAT'];
 
@@ -37,6 +42,7 @@ final class ImageMetadata
         $orientation = null;
         $scanned = false;
         $at = 2;
+        $read = 0;
         while ($at < $length) {
             // Stray bytes and fill bytes before a marker are skipped, as decoders do.
             $at = strpos($in, "\xFF", $at);
@@ -48,6 +54,9 @@ final class ImageMetadata
             }
             if ($at >= $length) {
                 break;
+            }
+            if (++$read > self::JPEG_MOST_SEGMENTS) {
+                return null;
             }
             $marker = ord($in[$at++]);
             // End of the picture. What follows (a second image, a video, a trailer) is left behind.

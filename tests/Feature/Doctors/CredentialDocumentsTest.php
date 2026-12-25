@@ -343,3 +343,13 @@ it('B-3: queues the scan again when the first try to queue it failed', function 
 
     expect(DoctorCredential::count())->toBe(1)->and($this->scanner->calls)->toBe(1);
 });
+
+it('B-5: refuses a photo made of thousands of tiny segments, and keeps one with a few thousand', function () {
+    $headers = doctor_headers();
+    $crafted = fn (int $comments): string => "\xFF\xD8".str_repeat("\xFF\xFE\x00\x02", $comments)."\xFF\xDA".pack('n', 8)."\x01\x01\0\0\x3F\0".'pixels'."\xFF\xD9";
+
+    upload($headers, $crafted(5001), 'id.jpg')->assertStatus(422)->assertJsonPath('errors.file.0', 'This image could not be read. Save it again or take a new photo.');
+    expect(DoctorCredential::count())->toBe(0);
+    app('auth')->forgetGuards();
+    upload($headers, $crafted(4000), 'id.jpg')->assertCreated();
+});
