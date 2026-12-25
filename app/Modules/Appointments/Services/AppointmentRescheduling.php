@@ -173,8 +173,12 @@ final class AppointmentRescheduling
         if ($appointment->payer_type === 'HMO' || ($appointment->fee_amount > 0 && ! $appointment->paysAtClinic())) {
             return;
         }
-        // A waived fee stays with the booking: what the new time's rules ask as a fee does not count against it (increment 12).
+        // A staff waiver never leaves the patient less than the paid fee would (increment 12): while a paid booking could still be moved, this
+        // one can too, and afterwards it is held to the rules of paying at the clinic, the fee aside.
         $waived = DB::table('reservation_fee_waivers')->where('appointment_id', $appointment->id)->where('source', 'STAFF')->exists();
+        if ($waived && CarbonImmutable::now()->lte($appointment->freeCancelUntil())) {
+            return;
+        }
         $terms = $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now(), $waived);
         if ($terms === null) {
             return;

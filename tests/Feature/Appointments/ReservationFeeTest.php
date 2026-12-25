@@ -601,28 +601,39 @@ it('asks nothing back and nothing more when a waived booking is cancelled or mis
     expect(DB::table('refunds')->count())->toBe(0)->and(DB::table('appointments')->value('refund_eligibility'))->toBeNull();
 })->with(['patient', 'clinic', 'no-show']);
 
-it('lets the patient move a waived booking while the clinic still takes money there', function (bool $still) {
+it('lets the patient move a waived booking wherever a paid one could go', function (array $change) {
     rf_policy();
     $id = rf_book()['appointment'];
     rf_waive($this->manager, $id)->assertOk();
-    if (! $still) {
-        DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['pay_at_clinic' => false]);
-    }
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update($change);
 
-    $moved = rf_act($this->headers, $id, 'reschedule', ['reservation_id' => rf_hold($this->slots[3])]);
+    rf_act($this->headers, $id, 'reschedule', ['reservation_id' => rf_hold($this->slots[3])])->assertOk()->assertJsonPath('data.due_at_clinic.amount', 65000);
+})->with([
+    'nothing changed' => [['reservation_fee_amount' => 20000]],
+    'the clinic now takes online payment only' => [['pay_at_clinic' => false]],
+    'the clinic now approves by hand' => [['approval_mode' => 'MANUAL']],
+]);
 
-    $still ? $moved->assertOk()->assertJsonPath('data.due_at_clinic.amount', 65000)
-        : $moved->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
+it('after the free cancellation time, moves a waived booking only where the clinic takes money at the clinic', function (bool $still) {
+    rf_policy();
+    $id = rf_book()['appointment'];
+    rf_waive($this->manager, $id)->assertOk();
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['pay_at_clinic' => $still]);
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 08:00', 'Asia/Manila')); // an hour before the visit
+
+    $moved = rf_act(session_for($this->patient), $id, 'reschedule', ['reservation_id' => rf_hold($this->slots[8], session_for($this->patient))]);
+
+    $still ? $moved->assertOk() : $moved->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
 })->with([true, false]);
 
-it('counts a waived booking among those to be paid at the clinic', function () {
+it('counts a waived booking against no limit, as a paid one is not counted', function () {
     config(['appointments.unpaid_limits.upcoming_per_patient' => 1]);
     rf_policy();
     rf_waive($this->manager, rf_book()['appointment'])->assertOk();
     DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['reservation_fee_type' => 'NONE', 'reservation_fee_amount' => null, 'reservation_fee_deductible' => null]);
     $hold = rf_hold($this->slots[1]);
 
-    rf_post($hold, ['payment_choice' => 'CLINIC', 'accepted_terms' => rf_terms($hold)['terms_hash']])->assertStatus(422)->assertJsonValidationErrors('payment_choice');
+    rf_post($hold, ['payment_choice' => 'CLINIC', 'accepted_terms' => rf_terms($hold)['terms_hash']])->assertCreated();
 });
 
 it('takes no waiver while the switch is off', function () {
