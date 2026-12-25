@@ -642,3 +642,23 @@ it('has its own rate limit, apart from that of the other appointment reads', fun
     approval_awaiting($this->manager)->assertOk();
     approval_awaiting($this->manager)->assertStatus(429);
 });
+
+/* Review book7 B-2: a booking the clinic approved and then flagged for a change cannot be moved by its patient; the text says what to do. */
+
+it('B-2: says that the clinic must give a new time when an approved booking needs one', function () {
+    approval_manual();
+    $id = approval_waiting();
+    approval_answer($id, 'approve', $this->manager)->assertOk();
+    approval_leave();
+    expect((bool) approval_row($id)->needs_rescheduling)->toBeTrue();
+
+    // The next Monday: the doctor is away on the day of the booking.
+    $later = DB::table('doctor_availability_slots')->where('local_date', '2027-03-15')
+        ->where('doctor_service_mode_id', approval_row($id)->doctor_service_mode_id)->orderBy('starts_at')->value('id');
+
+    approval_move($id, approval_hold($this->headers, $later), $this->headers)->assertStatus(409)
+        ->assertJsonPath('reason_code', 'reschedule_needs_approval')
+        ->assertJsonPath('message', 'This time no longer works. The clinic must give you a new time, or you can cancel and book again.');
+
+    expect(approval_show($id, $this->headers)->json('data.allowed_actions'))->toContain('cancel')->not->toContain('reschedule');
+});

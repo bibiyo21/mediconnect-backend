@@ -60,7 +60,10 @@ final class AppointmentRescheduling
         // A clinic that approves by hand approved this time too (review book6 A-1): only it may give another. `confirm_by` marks a booking
         // that waited for its answer.
         if ($window && $appointment->confirm_by !== null) {
-            return ['reschedule_needs_approval', 'The clinic approved this time. To change it, ask the clinic for a new time, or cancel and book again.'];
+            // A flagged one has a time that no longer works, so asking to keep it is no answer (review book7 B-2).
+            return ['reschedule_needs_approval', $appointment->getAttribute('needs_rescheduling')
+                ? 'This time no longer works. The clinic must give you a new time, or you can cancel and book again.'
+                : 'The clinic approved this time. To change it, ask the clinic for a new time, or cancel and book again.'];
         }
         // Without this, a paid booking could be moved far ahead and then cancelled for a full refund (D-22). A flagged one already earns
         // that refund (D-22a); only provider and platform changes set the flag.

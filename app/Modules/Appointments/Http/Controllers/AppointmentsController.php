@@ -135,7 +135,7 @@ final class AppointmentsController
      * be cancelled for free, or while it is flagged `needs_rescheduling`; the move clears the flag, and the new time follows the normal
      * rules. An HMO visit is never refused over its HMO: it stays CONFIRMED and coverage goes back to PENDING for the clinic, or stays as
      * it was once the patient agreed to pay. A booking the clinic approved by hand cannot be moved by the patient (reason_code
-     * `reschedule_needs_approval`): the clinic proposes a new time, or cancel and book again. A booking with nothing paid online (free, or
+     * `reschedule_needs_approval`), also while it is flagged `needs_rescheduling`: the clinic proposes a new time, or cancel and book again. A booking with nothing paid online (free, or
      * to be paid at the clinic) is refused (`reschedule_terms_changed`) when for the new time the clinic no longer offers that way to pay or
      * approves by hand. Any refusal leaves the appointment as it was.
      */
