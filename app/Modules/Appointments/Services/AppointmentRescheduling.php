@@ -43,7 +43,7 @@ final class AppointmentRescheduling
      * Whether this appointment, as it is now, may be moved by its patient. The new time is judged separately.
      *
      * @param  bool  $window  the patient's own move: the paid free-cancel window and a clinic's approval apply; neither does to a time the
-     *     clinic or doctor proposed (D-22b)
+     *                        clinic or doctor proposed (D-22b)
      * @return array{0: string, 1: string}|null reason code and message when it may not
      */
     public static function refusal(Appointment $appointment, bool $window = true): ?array
