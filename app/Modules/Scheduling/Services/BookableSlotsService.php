@@ -46,7 +46,8 @@ final class BookableSlotsService implements BookableSlots
     private function slot(string $slotId, ?CarbonImmutable $at, bool $lock): BookableSlot
     {
         $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->when($lock, fn ($q) => $q->lockForUpdate())->first() ?? throw new SlotUnavailable;
-        $this->holds->assertStillOffered($slot, CarbonImmutable::now());
+        // Only a booking that is refused counts as a rejected double booking, not a read of the terms (review book5 A-3).
+        $this->holds->assertStillOffered($slot, CarbonImmutable::now(), countRejection: $lock);
 
         $row = DB::table('doctor_service_modes as m')->join('doctor_services as ds', 'ds.id', '=', 'm.doctor_service_id')
             ->leftJoin('clinic_locations as l', 'l.id', '=', 'm.clinic_location_id')
