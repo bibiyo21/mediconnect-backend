@@ -9,6 +9,7 @@ use App\Modules\Authentication\Models\PersonalAccessToken;
 use App\Modules\Authentication\Models\UserDevice;
 use App\Modules\Authentication\Services\CurrentPassword;
 use App\Modules\Authentication\Services\DeviceRevocation;
+use App\Modules\Authentication\Services\IssuedSession;
 use App\Modules\Authentication\Services\MfaService;
 use App\Modules\Authentication\Services\SessionIssuer;
 use App\Modules\Authentication\Services\StepUp;
@@ -49,12 +50,12 @@ final class MfaController
         $user = $request->user();
         $recoveryCodes = $this->mfa->confirmEnrollment($user, (string) $request->input('code'));
 
-        $data = ['recovery_codes' => $recoveryCodes];
+        $session = null;
         $token = $user->currentAccessToken();
 
         if ($token instanceof PersonalAccessToken && $token->device) {
             $device = $token->device;
-            $data += DB::transaction(function () use ($user, $device, $issuer, $revocation) {
+            $session = DB::transaction(function () use ($user, $device, $issuer, $revocation) {
                 // An administrator's reset holds this lock while it ends every session: never hand one out after it.
                 User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
                 if (! $this->mfa->isEnrolled($user)) {
@@ -65,7 +66,7 @@ final class MfaController
                 // This sign-in has now given the second factor itself.
                 $device->forceFill(['mfa_verified_at' => now()])->save();
 
-                return $issuer->rotateTokens($device, $user, (string) Str::uuid7(), fullAccess: true)->toArray();
+                return $issuer->rotateTokens($device, $user, (string) Str::uuid7(), fullAccess: true);
             });
         } elseif ($request->hasSession()) {
             // On the device row too: the realtime sweep cannot read the session.
@@ -75,7 +76,18 @@ final class MfaController
             $request->session()->regenerate();
         }
 
-        return ApiResponse::success($data, message: 'Multi-factor authentication is on. Store the recovery codes somewhere safe.');
+        return ApiResponse::success($this->enrolled($recoveryCodes, $session), message: 'Multi-factor authentication is on. Store the recovery codes somewhere safe.');
+    }
+
+    /**
+     * `device_id`, `mfa` and `tokens` only for an app, whose tokens are replaced by this sign-in.
+     *
+     * @param  list<string>  $recoveryCodes
+     * @return array{recovery_codes: list<string>, device_id?: string, mfa?: array{setup_required: bool, setup_url: string|null}, tokens?: array{token_type: 'Bearer', access_token: string|null, access_token_expires_at: string|null, refresh_token: string|null, refresh_token_expires_at: string|null}}
+     */
+    private function enrolled(array $recoveryCodes, ?IssuedSession $session): array
+    {
+        return ['recovery_codes' => $recoveryCodes] + ($session?->toArray() ?? []);
     }
 
     /**

@@ -29,6 +29,10 @@ final class AdminSettingsController
     {
         $settings->set($settingKey, $request->input('value'));
 
-        return ApiResponse::success(['key' => $settingKey, 'value' => $settings->get($settingKey)], message: 'Setting saved.');
+        return ApiResponse::success([
+            'key' => $settingKey,
+            /** @var string|int|float|bool|array<array-key, mixed>|null The setting's own JSON value. */
+            'value' => $settings->get($settingKey),
+        ], message: 'Setting saved.');
     }
 }

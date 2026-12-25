@@ -18,6 +18,21 @@ abstract class TestCase extends BaseTestCase
         return $app;
     }
 
+    /** Every successful answer is held against the published contract (review book8 A-2). */
+    protected function createTestResponse($response, $request)
+    {
+        $found = contract_mismatches($request, $response);
+        if ($found !== []) {
+            if (($log = getenv('CONTRACT_COLLECT')) !== false) {
+                file_put_contents($log, implode("\n", $found)."\n", FILE_APPEND | LOCK_EX);
+            } else {
+                $this->fail("The answer does not match openapi.json:\n".implode("\n", $found));
+            }
+        }
+
+        return parent::createTestResponse($response, $request);
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

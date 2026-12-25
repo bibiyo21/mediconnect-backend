@@ -58,7 +58,9 @@ final class HealthController
             $checks['realtime_sweep'] = $this->sweepState(); // non-fatal, like search
         }
 
-        return ApiResponse::success(['status' => $ready ? 'ready' : 'not_ready', 'checks' => $checks], status: $ready ? 200 : 503);
+        $body = ['status' => $ready ? 'ready' : 'not_ready', 'checks' => $checks];
+
+        return $ready ? ApiResponse::success($body) : ApiResponse::success($body, status: 503);
     }
 
     /**

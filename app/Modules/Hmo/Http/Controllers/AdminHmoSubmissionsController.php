@@ -32,7 +32,7 @@ final class AdminHmoSubmissionsController
     {
         $out = $this->submissions->approve($this->user($request), $id, $request->verifiedOrganization(), $request->validated('note'));
 
-        return ApiResponse::success(['hmo' => new AdminHmoResource($out['hmo']), 'memberships_moved' => $out['memberships_moved'], 'memberships_skipped' => $out['memberships_skipped']], message: 'The submission was approved.');
+        return ApiResponse::success(['hmo' => new AdminHmoResource($out['hmo']), 'memberships_moved' => (int) $out['memberships_moved'], 'memberships_skipped' => (int) $out['memberships_skipped']], message: 'The submission was approved.');
     }
 
     /** Point the submission at an existing verified organization; memberships saved under it move there. */
@@ -40,7 +40,7 @@ final class AdminHmoSubmissionsController
     {
         $out = $this->submissions->resolve($this->user($request), $id, (string) $request->validated('hmo_id'), $request->validated('note'));
 
-        return ApiResponse::success(['hmo' => new AdminHmoResource($out['hmo']), 'memberships_moved' => $out['memberships_moved'], 'memberships_skipped' => $out['memberships_skipped']], message: 'The submission was resolved.');
+        return ApiResponse::success(['hmo' => new AdminHmoResource($out['hmo']), 'memberships_moved' => (int) $out['memberships_moved'], 'memberships_skipped' => (int) $out['memberships_skipped']], message: 'The submission was resolved.');
     }
 
     public function reject(NoteHmoSubmissionRequest $request, string $id): JsonResponse

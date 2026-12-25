@@ -25,6 +25,7 @@ final class WalkInPolicyResource extends JsonResource
             'doctor_profile_id' => $this->resource['doctor_profile_id'],
             'allow_patient_app_registration' => (bool) $policy->allowPatientAppRegistration,
             'cutoff_minutes_before_close' => (int) $policy->cutoffMinutesBeforeClose,
+            /** @var string|null */
             'number_prefix' => $policy->numberPrefix,
             'capacity_mode' => $policy->capacityMode->value,
             /** How many times a called patient may be recalled before staff may mark a no-show. */

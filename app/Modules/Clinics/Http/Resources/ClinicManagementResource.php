@@ -41,6 +41,7 @@ final class ClinicManagementResource extends JsonResource
             'name' => $c->name,
             'slug' => $c->slug,
             'description' => $c->description,
+            /** @var string|null Null in the answer to creating a clinic. */
             'status' => $c->status,
             'organization' => ['id' => $c->organization->id, 'name' => $c->organization->name, 'legal_name' => $c->organization->legal_name, 'organization_type' => $c->organization->organization_type],
             'locations' => $c->locations->map(fn (ClinicLocation $l) => [

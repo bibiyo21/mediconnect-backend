@@ -10,7 +10,9 @@ use App\Shared\Logging\ScrubbingLogManager;
 use App\Shared\Malware\ClamdScanner;
 use App\Shared\OpenApi\DocumentsErrorEnvelope;
 use App\Shared\OpenApi\MarksAuthenticatedOperations;
+use App\Shared\OpenApi\MarksOptionalKeys;
 use App\Shared\OpenApi\MarksOptionalTokens;
+use App\Shared\OpenApi\TypesEnvelopeMeta;
 use App\Shared\Search\TypesenseEngine;
 use App\Shared\Services\SystemClock;
 use Dedoc\Scramble\Scramble;
@@ -62,6 +64,8 @@ class AppServiceProvider extends ServiceProvider
             $openApi->components->addSecurityScheme('session', SecurityScheme::apiKey('cookie', 'mediconnect-session'));
             (new DocumentsErrorEnvelope)($openApi);
             (new MarksOptionalTokens)($openApi);
+            (new TypesEnvelopeMeta)($openApi);
+            (new MarksOptionalKeys)($openApi);
         });
     }
 }

@@ -39,7 +39,9 @@ final class CommissionRuleResource extends JsonResource
             'status' => $this->status,
             'effective_from' => $time($rule->effective_from),
             'effective_until' => $time($rule->effective_until),
+            /** @var string|null */
             'reason' => $rule->reason,
+            /** @var string|null */
             'created_by' => $rule->created_by,
             'created_at' => $time($rule->created_at),
         ];
