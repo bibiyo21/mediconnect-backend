@@ -17,8 +17,8 @@ use stdClass;
 /**
  * The booking settings a clinic writes on its own `scheduling_policies` rows, CLINIC_LOCATION and SERVICE_MODE only (booking-fees-design.md
  * sections 6 to 8). A row is never edited: a change ends it and adds a new one, and the version is the number of rows of that scope. The
- * new row keeps every other value of the old one, so what `SchedulingPolicies::resolve()` gives bookings does not change. Bookings keep the
- * values copied onto them.
+ * new row keeps every other value of the old one, so what `SchedulingPolicies::resolve()` gives bookings does not change: a clinic's
+ * cancellation hours are written to `booking_cancellation_hours`, which resolve() does not read. Bookings keep the values copied onto them.
  *
  * @phpstan-import-type Settings from SchedulingPolicies
  *
@@ -114,15 +114,17 @@ final class BookingPolicies
             $inForce = $this->inForce($latest);
             $this->refuseRowsSetByHand($latest, $inForce);
             $before = SchedulingPolicies::settings($inForce === null ? [] : [$inForce]);
-            // The hours are not written here: they stay the row's, and show only with a DEADLINE rule.
-            $hours = $inForce?->free_cancellation_hours;
-            $new['free_cancellation_hours'] = $new['cancellation_rule'] === 'DEADLINE' && $hours !== null ? (int) $hours : null;
+            // The hours go with a DEADLINE rule only. Left out, they stay the row's; the request lets them be sent only while the switch is on.
+            $deadline = $new['cancellation_rule'] === 'DEADLINE';
+            $clinicHours = $deadline ? ($new['free_cancellation_hours'] ?? $inForce?->booking_cancellation_hours) : null;
+            $hours = $deadline ? ($clinicHours ?? $inForce?->free_cancellation_hours) : null;
+            $new['free_cancellation_hours'] = $hours === null ? null : (int) $hours;
             if ($new === $before) {
                 return $this->view($scopeType, $scopeId, $location, $latest === null ? null : (object) [...(array) $latest, 'version' => $version]);
             }
-            // The database requires the hours on the same row, and they cannot be set here: bookings read them today.
-            if ($new['cancellation_rule'] === 'DEADLINE' && $hours === null) {
-                throw ValidationException::withMessages(['cancellation_rule' => ['A cancellation deadline needs a number of hours, which cannot be set yet.']]);
+            // The database requires the hours on the same row.
+            if ($deadline && $hours === null) {
+                throw ValidationException::withMessages(['cancellation_rule' => ['A cancellation deadline needs a number of hours.']]);
             }
 
             // Timestamps are whole seconds: two versions of one second would collide.
@@ -136,6 +138,7 @@ final class BookingPolicies
             $row = [
                 ...($inForce === null ? [] : (array) $inForce),
                 ...array_diff_key($new, ['free_cancellation_hours' => null]),
+                'booking_cancellation_hours' => $clinicHours,
                 'desk_methods' => $new['desk_methods'] === null ? null : '{'.implode(',', $new['desk_methods']).'}',
                 'id' => (string) Str::uuid7(), 'scope_type' => $scopeType, 'scope_id' => $scopeId,
                 'effective_from' => $from, 'effective_until' => null, 'created_by' => $actorId, 'created_at' => now(), 'updated_at' => now(),

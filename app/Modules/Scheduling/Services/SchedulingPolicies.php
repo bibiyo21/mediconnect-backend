@@ -2,6 +2,7 @@
 
 namespace App\Modules\Scheduling\Services;
 
+use App\Modules\Scheduling\DTOs\BookingPolicy;
 use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use LogicException;
@@ -51,14 +52,23 @@ final class SchedulingPolicies
     /**
      * The booking, reservation fee and follow-up settings (booking-fees-design.md section 7). A single setting comes from the most specific
      * level that sets it; each the reservation fee and the follow-up rule each come whole from the most specific level that sets them, never mixed.
-     * The free cancellation hours here are the ones of the row that sets a DEADLINE rule, else null; resolve() reads them field by field.
-     * Null means no level says anything: today's behaviour. No booking or price reads these yet.
+     * The free cancellation hours here are the ones of the row that sets a DEADLINE rule (the clinic's own, else that row's), else null;
+     * resolve() reads `free_cancellation_hours` field by field and never the clinic's. Null means no level says anything: today's behaviour.
+     * Bookings read these only through `BookableSlots::bookingPolicy()`, while the platform switch is on.
      *
      * @return Settings
      */
     public function bookingRules(string $doctorProfileId, ?string $clinicLocationId = null, ?string $serviceModeId = null, ?DateTimeInterface $at = null): array
     {
-        return self::settings($this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at));
+        return $this->bookingPolicy($doctorProfileId, $clinicLocationId, $serviceModeId, $at)->rules;
+    }
+
+    /** bookingRules() with the ids of the rows in force. The caller checks that the location and the service mode belong together. */
+    public function bookingPolicy(string $doctorProfileId, ?string $clinicLocationId = null, ?string $serviceModeId = null, ?DateTimeInterface $at = null): BookingPolicy
+    {
+        $rows = $this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at);
+
+        return new BookingPolicy(self::settings($rows), array_map(fn (stdClass $row) => (string) $row->id, $rows));
     }
 
     /**
@@ -101,7 +111,8 @@ final class SchedulingPolicies
             'followup_scope' => $followup?->followup_scope,
             'followup_window_days' => $int($followup?->followup_window_days),
             // A deadline and its hours are one row's: another level's hours never move a clinic's deadline.
-            'free_cancellation_hours' => $cancellation?->cancellation_rule === 'DEADLINE' ? $int($cancellation->free_cancellation_hours) : null,
+            'free_cancellation_hours' => $cancellation?->cancellation_rule === 'DEADLINE'
+                ? $int($cancellation->booking_cancellation_hours ?? $cancellation->free_cancellation_hours ?? null) : null,
         ];
     }
 

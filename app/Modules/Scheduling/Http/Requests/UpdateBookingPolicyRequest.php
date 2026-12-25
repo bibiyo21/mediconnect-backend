@@ -2,6 +2,7 @@
 
 namespace App\Modules\Scheduling\Http\Requests;
 
+use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\Services\BookingPolicyAccess;
 use App\Modules\Users\Models\User;
 use Closure;
@@ -49,8 +50,10 @@ final class UpdateBookingPolicyRequest extends FormRequest
             'pay_at_clinic' => ['nullable', 'boolean'],
             'desk_methods' => ['nullable', 'array', 'min:1'],
             'desk_methods.*' => ['string', 'distinct', Rule::in(['CASH', 'CARD', 'BANK_TRANSFER', 'OTHER'])],
-            /** DEADLINE is accepted only where the hours are already set; they cannot be set here yet. */
+            /** DEADLINE needs hours: `free_cancellation_hours`, or hours the settings already have. */
             'cancellation_rule' => ['nullable', 'string', Rule::in(['FREE', 'DEADLINE', 'NON_REFUNDABLE'])],
+            /** With DEADLINE only: how long before the start a booking can still be cancelled free. Accepted only while the platform switch is on. */
+            'free_cancellation_hours' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:720', 'prohibited_unless:cancellation_rule,DEADLINE'],
             'reservation_fee_type' => ['nullable', 'string', Rule::in(['NONE', 'FIXED', 'PERCENT'])],
             /** Centavos. */
             'reservation_fee_amount' => ['nullable', 'integer', 'min:1', 'max:100000000', 'required_if:reservation_fee_type,FIXED', 'prohibited_unless:reservation_fee_type,FIXED'],
@@ -71,7 +74,9 @@ final class UpdateBookingPolicyRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $v) {
-            foreach (array_diff(array_keys($this->all()), self::KEYS) as $key) {
+            // While the switch is off the hours are not a setting, as before it existed.
+            $keys = app(BookableSlots::class)->bookingSettingsEnabled() ? [...self::KEYS, 'free_cancellation_hours'] : self::KEYS;
+            foreach (array_diff(array_keys($this->all()), $keys) as $key) {
                 $v->errors()->add((string) $key, 'This setting is not supported.');
             }
         });

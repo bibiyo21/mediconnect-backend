@@ -206,6 +206,7 @@ function narrowed_in_code(): array
         'POST api/v1/walk-ins/{id}/transfer' => WalkInAccess::class,
         // A listed service's queue state and the caller's own eligibility; no other person's record is in the answer.
         'GET api/v1/walk-ins/join-preview' => JoinPreview::class,
+        'GET api/v1/availability/holds/{reservationId}/terms' => AppointmentAccess::class,
         'GET api/v1/appointments' => AppointmentAccess::class,
         'GET api/v1/appointments/{id}' => AppointmentAccess::class,
         'POST api/v1/appointments' => AppointmentAccess::class,

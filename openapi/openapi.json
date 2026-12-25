@@ -11719,7 +11719,7 @@
             },
             "post": {
                 "operationId": "appointments.store",
-                "description": "Needs an `Idempotency-Key`. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,\n`membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:\nthe regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
+                "description": "Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are\nno longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,\n`membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:\nthe regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
                 "summary": "Book an appointment from your hold",
                 "tags": [
                     "Appointments"
@@ -21961,6 +21961,125 @@
                     },
                     "409": {
                         "description": "INVALID_STATE_TRANSITION (reason_code open_submission_limit), DAILY_LIMIT_REACHED (reason_code daily_submission_limit), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/availability/holds/{reservationId}/terms": {
+            "get": {
+                "operationId": "appointments.holdTerms",
+                "description": "What it costs, how it can be paid and until when it can be cancelled free, as the server works them out now. 404 for a hold that is\nnot yours and while clinic booking settings are not switched on; `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time\ncan no longer be booked.",
+                "summary": "The terms of booking a held time",
+                "tags": [
+                    "HoldTerms"
+                ],
+                "parameters": [
+                    {
+                        "name": "reservationId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "payer_type",
+                        "in": "query",
+                        "description": "How the visit will be booked; SELF_PAY when left out.",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "SELF_PAY",
+                                "HMO"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/HoldTermsResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -37395,6 +37514,12 @@
                         "type": "string",
                         "format": "uuid",
                         "description": "The patient's saved HMO card. Required for HMO, refused for SELF_PAY."
+                    },
+                    "accepted_terms": {
+                        "type": "string",
+                        "description": "`terms_hash` from GET /availability/holds/{id}/terms: book only if the terms are still those.",
+                        "minLength": 64,
+                        "maxLength": 64
                     }
                 },
                 "required": [
@@ -41741,6 +41866,116 @@
                     "regulator_not_listed"
                 ],
                 "title": "HmoSuggestionResource"
+            },
+            "HoldTermsResource": {
+                "type": "object",
+                "properties": {
+                    "reservation_id": {
+                        "type": "string"
+                    },
+                    "payer_type": {
+                        "type": "string"
+                    },
+                    "terms_hash": {
+                        "type": "string",
+                        "description": "Send it back as `accepted_terms` when booking."
+                    },
+                    "consultation_fee": {
+                        "type": "object",
+                        "properties": {
+                            "amount": {
+                                "type": "string"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "reservation_fee": {
+                        "type": "object",
+                        "description": "0 when there is none.",
+                        "properties": {
+                            "amount": {
+                                "type": "string"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "reservation_fee_deductible": {
+                        "type": "string",
+                        "description": "Whether the reservation fee is part of the consultation fee."
+                    },
+                    "total_due": {
+                        "type": "object",
+                        "properties": {
+                            "amount": {
+                                "type": "string"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "payment_options": {
+                        "type": "array",
+                        "description": "Empty when there is nothing to pay online (a free or an HMO visit).",
+                        "items": {}
+                    },
+                    "approval_mode": {
+                        "type": "string"
+                    },
+                    "cancellation": {
+                        "type": "object",
+                        "properties": {
+                            "rule": {
+                                "type": "string"
+                            },
+                            "free_cancellation_hours": {
+                                "type": "string"
+                            },
+                            "free_cancel_until": {
+                                "type": "string",
+                                "description": "The last moment of a free cancel for this time."
+                            }
+                        },
+                        "required": [
+                            "rule",
+                            "free_cancellation_hours",
+                            "free_cancel_until"
+                        ]
+                    },
+                    "hold_expires_at": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "reservation_id",
+                    "payer_type",
+                    "terms_hash",
+                    "consultation_fee",
+                    "reservation_fee",
+                    "reservation_fee_deductible",
+                    "total_due",
+                    "payment_options",
+                    "approval_mode",
+                    "cancellation",
+                    "hold_expires_at"
+                ],
+                "title": "HoldTermsResource"
             },
             "JoinPreviewResource": {
                 "type": "object",
@@ -46990,13 +47225,22 @@
                             "string",
                             "null"
                         ],
-                        "description": "DEADLINE is accepted only where the hours are already set; they cannot be set here yet.",
+                        "description": "DEADLINE needs hours: `free_cancellation_hours`, or hours the settings already have.",
                         "enum": [
                             "FREE",
                             "DEADLINE",
                             "NON_REFUNDABLE",
                             null
                         ]
+                    },
+                    "free_cancellation_hours": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "With DEADLINE only: how long before the start a booking can still be cancelled free. Accepted only while the platform switch is on.",
+                        "minimum": 0,
+                        "maximum": 720
                     },
                     "reservation_fee_type": {
                         "type": [

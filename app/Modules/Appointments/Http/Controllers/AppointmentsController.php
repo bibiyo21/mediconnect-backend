@@ -66,7 +66,8 @@ final class AppointmentsController
     /**
      * Book an appointment from your hold.
      *
-     * Needs an `Idempotency-Key`. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free
+     * Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are
+     * no longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free
      * one is CONFIRMED. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
      * before or at the visit, and no answer cancels the visit. 422 when the account or patient has too many upcoming HMO appointments, or
      * when the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,
@@ -76,7 +77,8 @@ final class AppointmentsController
      */
     public function store(BookAppointmentRequest $request): JsonResponse
     {
-        $appointment = $this->booking->book((string) $request->validated('reservation_id'), $this->user($request), $request->validated('hmo_membership_id'));
+        $appointment = $this->booking->book((string) $request->validated('reservation_id'), $this->user($request), $request->validated('hmo_membership_id'),
+            $request->validated('accepted_terms'));
 
         return $this->respond($request, $appointment, 201);
     }

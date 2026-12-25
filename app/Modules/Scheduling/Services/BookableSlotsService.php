@@ -2,9 +2,11 @@
 
 namespace App\Modules\Scheduling\Services;
 
+use App\Modules\Administration\Contracts\Settings;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\DTOs\BookableSlot;
+use App\Modules\Scheduling\DTOs\BookingPolicy;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
@@ -12,18 +14,45 @@ use Illuminate\Support\Facades\DB;
 
 final class BookableSlotsService implements BookableSlots
 {
-    public function __construct(private readonly SlotHolds $holds, private readonly SchedulingPolicies $policies) {}
+    public function __construct(private readonly SlotHolds $holds, private readonly SchedulingPolicies $policies, private readonly Settings $settings) {}
 
-    public function lockForBooking(string $slotId): BookableSlot
+    public function lockForBooking(string $slotId, ?CarbonImmutable $at = null): BookableSlot
     {
-        $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->lockForUpdate()->first() ?? throw new SlotUnavailable;
+        return $this->slot($slotId, $at, lock: true);
+    }
+
+    public function describe(string $slotId, ?CarbonImmutable $at = null): BookableSlot
+    {
+        return $this->slot($slotId, $at, lock: false);
+    }
+
+    public function bookingSettingsEnabled(): bool
+    {
+        return $this->settings->get(self::SWITCH) === true;
+    }
+
+    public function bookingPolicy(BookableSlot $slot, ?CarbonImmutable $at = null): ?BookingPolicy
+    {
+        if (! $this->bookingSettingsEnabled()) {
+            return null;
+        }
+        // Settings are a location's or a service mode's: a pair that does not match would give another clinic's.
+        DB::table('doctor_service_modes')->where('id', $slot->serviceModeId)->where('doctor_profile_id', $slot->doctorProfileId)
+            ->where('clinic_location_id', $slot->clinicLocationId)->exists() || throw new SlotUnavailable;
+
+        return $this->policies->bookingPolicy($slot->doctorProfileId, $slot->clinicLocationId, $slot->serviceModeId, $at);
+    }
+
+    private function slot(string $slotId, ?CarbonImmutable $at, bool $lock): BookableSlot
+    {
+        $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->when($lock, fn ($q) => $q->lockForUpdate())->first() ?? throw new SlotUnavailable;
         $this->holds->assertStillOffered($slot, CarbonImmutable::now());
 
         $row = DB::table('doctor_service_modes as m')->join('doctor_services as ds', 'ds.id', '=', 'm.doctor_service_id')
             ->leftJoin('clinic_locations as l', 'l.id', '=', 'm.clinic_location_id')
             ->where('m.id', $slot->doctor_service_mode_id)->where('m.status', 'ACTIVE')->where('ds.status', 'ACTIVE')
             ->first(['ds.id as service_id', 'ds.consultation_type', 'ds.fee_amount', 'ds.currency', 'l.timezone']) ?? throw new SlotUnavailable;
-        $policy = $this->policies->resolve((string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id);
+        $policy = $this->policies->resolve((string) $slot->doctor_profile_id, $slot->clinic_location_id, (string) $slot->doctor_service_mode_id, $at);
 
         $rules = [];
         foreach (['free_cancellation_hours', 'late_grace_minutes', 'noshow_refund_percent', 'doctor_cancel_refund_percent'] as $field) {

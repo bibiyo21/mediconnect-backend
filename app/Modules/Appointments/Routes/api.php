@@ -1,9 +1,14 @@
 <?php
 
 use App\Modules\Appointments\Http\Controllers\AppointmentsController;
+use App\Modules\Appointments\Http\Controllers\HoldTermsController;
 use Illuminate\Support\Facades\Route;
 
 /* Appointments module routes, under /api/v1 (api-specification.md §2.8). */
+
+// Booking fees increment 5: the terms of a held time, under the hold's path; the terms are Appointments'.
+Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'throttle:appointment-read'])
+    ->get('availability/holds/{reservationId}/terms', HoldTermsController::class)->whereUuid('reservationId');
 
 Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->prefix('appointments')->group(function () {
     Route::get('/', [AppointmentsController::class, 'index'])->middleware('throttle:appointment-read');

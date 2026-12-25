@@ -2,10 +2,14 @@
 
 namespace App\Modules\Appointments\Services;
 
+use App\Modules\Appointments\DTOs\SlotTerms;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Exceptions\AppointmentBusy;
+use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
+use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Hmo\Contracts\CoverageChecks;
 use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
@@ -39,13 +43,18 @@ final class AppointmentBooking
         private readonly AppointmentStateMachine $states,
         private readonly AppointmentNotices $notices,
         private readonly CoverageChecks $coverage,
+        private readonly SlotTermsResolver $terms,
+        private readonly RecordsAudit $audit,
     ) {}
 
-    /** @param  string|null  $membershipId  set for an HMO booking */
-    public function book(string $reservationId, User $actor, ?string $membershipId = null): Appointment
+    /**
+     * @param  string|null  $membershipId  set for an HMO booking
+     * @param  string|null  $acceptedTerms  the hash of the terms the patient was shown; null books as a client that shows none
+     */
+    public function book(string $reservationId, User $actor, ?string $membershipId = null, ?string $acceptedTerms = null): Appointment
     {
         try {
-            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->create($reservationId, $actor, $membershipId));
+            return LockTimeoutTransaction::run((int) config('appointments.lock_timeout_ms'), fn () => $this->create($reservationId, $actor, $membershipId, $acceptedTerms));
         } catch (QueryException $e) {
             // 55P03 / 40P01: a lock wait or deadlock. The hold may still be good, so the same request can be retried.
             if (in_array($e->getCode(), ['55P03', '40P01'], true)) {
@@ -60,7 +69,7 @@ final class AppointmentBooking
         }
     }
 
-    private function create(string $reservationId, User $actor, ?string $membershipId): Appointment
+    private function create(string $reservationId, User $actor, ?string $membershipId, ?string $acceptedTerms): Appointment
     {
         // HMO visits hold a doctor's time unpaid, so their count is capped. Locks first, as SlotHolds does, so parallel bookings are counted one by one.
         $patient = $membershipId === null ? null : AppointmentSlotReservation::query()->whereKey($reservationId)->where('booked_by_user_id', $actor->id)->value('patient_profile_id');
@@ -80,7 +89,8 @@ final class AppointmentBooking
             throw new SlotUnavailable('This hold was already used for a booking.');
         }
 
-        $slot = $this->slots->lockForBooking($hold->doctor_availability_slot_id);
+        // One time for the whole booking: a version of the settings that starts while it runs does not count.
+        $slot = $this->slots->lockForBooking($hold->doctor_availability_slot_id, $now);
         if ($slot->consultationType !== 'IN_PERSON') {
             throw ValidationException::withMessages(['reservation_id' => ['Online consultations cannot be booked yet.']]);
         }
@@ -89,6 +99,18 @@ final class AppointmentBooking
         }
         $covered = $membershipId === null ? null : $this->coverage->prepare($membershipId, $hold->patient_profile_id, $slot->doctorProfileId,
             (string) $slot->clinicLocationId, $slot->consultationType, $slot->startsAt->setTimezone($slot->timezone)->toDateString());
+        // The clinic's settings count only for a patient who accepted them; anyone else books as before.
+        $accepted = null;
+        if ($acceptedTerms !== null) {
+            $accepted = $this->terms->for($slot, $covered !== null, $now);
+            if ($accepted === null || ! hash_equals($accepted->hash, $acceptedTerms)) {
+                throw new InvalidAppointmentTransition('The terms of this booking changed. Please read them again.', 'terms_changed');
+            }
+        }
+        $policy = $this->policy($slot->policy);
+        if ($accepted !== null) {
+            $policy['free_cancellation_hours'] = $accepted->freeCancellationHours;
+        }
         // Nothing to wait for: an HMO visit, or a free one.
         $confirmed = $covered !== null || $slot->feeAmount === 0;
 
@@ -111,7 +133,7 @@ final class AppointmentBooking
             'hmo_membership_id' => $covered?->membershipId,
             'fee_amount' => $slot->feeAmount,
             'currency' => $slot->currency,
-            'policy_snapshot' => $this->policy($slot->policy),
+            'policy_snapshot' => $policy,
             'version' => 1,
         ])->save();
 
@@ -123,9 +145,25 @@ final class AppointmentBooking
         $this->slots->markBooked($slot->id);
         $this->participants($appointment, $actor);
         $this->states->opened($appointment, $actor, 'PATIENT');
+        if ($accepted !== null) {
+            $this->recordTerms($appointment, $accepted);
+        }
         $this->notices->booked($appointment);
 
         return $appointment;
+    }
+
+    private function recordTerms(Appointment $appointment, SlotTerms $terms): void
+    {
+        $values = [
+            'consultation_fee' => $terms->consultationFee, 'reservation_fee' => $terms->reservationFee, 'deductible' => $terms->deductible,
+            'total_due' => $terms->totalDue, 'online_due' => $terms->onlineDue(), 'currency' => $terms->currency,
+            'payment_choice' => ($terms->options[0] ?? null)?->choice->value, 'approval_mode' => $terms->approvalMode,
+            'cancellation_rule' => $terms->cancellationRule, 'free_cancellation_hours' => $terms->freeCancellationHours,
+        ];
+        DB::table('appointment_terms')->insert(['appointment_id' => $appointment->id, ...$values, 'policy_ids' => json_encode($terms->policyIds)]);
+        $this->audit->record('appointments.terms_accepted', 'appointment', $appointment->id, $values,
+            clinicId: ClinicLocation::whereKey($appointment->clinic_location_id)->value('clinic_id'));
     }
 
     /** Upcoming HMO visits, per patient and per booking account (own and dependants'). */
