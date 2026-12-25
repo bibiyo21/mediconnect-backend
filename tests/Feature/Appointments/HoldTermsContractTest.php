@@ -19,3 +19,9 @@ it('types the hold terms as integers, a boolean and a typed list of ways to pay'
         ->and($terms['approval_mode']['enum'])->toBe(['AUTO', 'MANUAL'])
         ->and($terms['cancellation']['properties']['free_cancellation_hours']['type'])->toBe('integer');
 });
+
+it('says that the total of an HMO visit is not money the patient owes', function () {
+    $doc = json_decode((string) file_get_contents(base_path('openapi/openapi.json')), true);
+
+    expect($doc['components']['schemas']['HoldTermsResource']['properties']['total_due']['description'] ?? '')->toContain('HMO')->toContain('not money the patient owes');
+});

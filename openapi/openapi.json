@@ -41921,6 +41921,7 @@
                     },
                     "total_due": {
                         "type": "object",
+                        "description": "What the visit costs in all, wherever it is paid. For payer_type HMO it is the consultation fee the HMO is asked to cover,\nnot money the patient owes: do not show it as due.",
                         "properties": {
                             "amount": {
                                 "type": "integer"

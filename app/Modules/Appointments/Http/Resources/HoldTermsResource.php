@@ -42,7 +42,12 @@ final class HoldTermsResource extends JsonResource
              * @var bool
              */
             'reservation_fee_deductible' => $terms->deductible,
-            /** @var array{amount: int, currency: string} */
+            /**
+             * What the visit costs in all, wherever it is paid. For payer_type HMO it is the consultation fee the HMO is asked to cover,
+             * not money the patient owes: do not show it as due.
+             *
+             * @var array{amount: int, currency: string}
+             */
             'total_due' => $money($terms->totalDue),
             /**
              * Empty when there is nothing to pay online (a free or an HMO visit).
