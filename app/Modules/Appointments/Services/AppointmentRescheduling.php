@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Services;
 
+use App\Modules\Appointments\DTOs\SlotTerms;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Enums\PaymentChoice;
@@ -177,7 +178,7 @@ final class AppointmentRescheduling
             // Paid online under terms: it may not move onto a time the clinic would now have to approve (booking fees increment 9). One
             // booked without terms moves as before.
             if (DB::table('appointment_terms')->where('appointment_id', $appointment->id)->exists()
-                && $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now())?->approvalMode === 'MANUAL') {
+                && $this->termsAt($appointment, $slot)?->approvalMode === 'MANUAL') {
                 throw $this->termsChanged();
             }
 
@@ -186,7 +187,7 @@ final class AppointmentRescheduling
         // A staff waiver never leaves the patient less than the paid fee would (increment 12): while a paid booking could still be moved, this
         // one can too, and afterwards it is held to the rules of paying at the clinic, the fee aside.
         $waived = DB::table('reservation_fee_waivers')->where('appointment_id', $appointment->id)->where('source', 'STAFF')->exists();
-        $terms = $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now(), $waived);
+        $terms = $this->termsAt($appointment, $slot, $waived);
         if ($terms === null) {
             return;
         }
@@ -201,6 +202,17 @@ final class AppointmentRescheduling
         }
         $approval = $appointment->fee_amount === 0 ? $terms->approvalMode : $terms->option(PaymentChoice::Clinic)?->approvalMode;
         if ($approval !== 'AUTO') {
+            throw $this->termsChanged();
+        }
+    }
+
+    /** The terms the new time would be booked under. */
+    private function termsAt(Appointment $appointment, BookableSlot $slot, bool $feeWaived = false): ?SlotTerms
+    {
+        try {
+            return $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now(), $feeWaived);
+        } catch (SlotUnavailable) {
+            // Too soon for an approving clinic to answer. No move goes to such a clinic's times, so later ones are no use (review book9 N-4).
             throw $this->termsChanged();
         }
     }

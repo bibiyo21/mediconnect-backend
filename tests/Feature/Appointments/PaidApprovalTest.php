@@ -325,6 +325,21 @@ it('hands out no payment link once the clinic can no longer be given its open ho
     expect(pa_status($appointment))->toBe('EXPIRED')->and(array_map(fn (array $r) => [$r['status'], $r['amount']], pa_refunds()))->toBe([['SUCCEEDED', 20000]]);
 });
 
+it('does not tell a patient to choose a later time when the clinic would refuse every one of them (review book9 N-4)', function () {
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['approval_mode' => 'AUTO']);
+    pa_at('2027-03-08 08:05');
+    $soon = $this->slots;
+    $this->slots = DB::table('doctor_availability_slots')->where('local_date', '2027-03-15')->orderBy('starts_at')->pluck('id')->all();
+    $appointment = pa_book(5);
+    pa_capture(pa_start($appointment)->assertCreated()->json('data.id'));
+    $this->slots = $soon;
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['approval_mode' => 'MANUAL']);
+    pa_at('2027-03-08 08:30'); // too close to 10:15 for the clinic's open hour
+    $this->headers = session_for($this->patient);
+
+    pa_act($this->headers, $appointment, 'reschedule', ['reservation_id' => pa_hold(3)])->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
+});
+
 it('never brings back an unanswered booking with a second payment: it goes to Finance', function () {
     $appointment = pa_book();
     $first = pa_start($appointment)->assertCreated()->json('data.id');
