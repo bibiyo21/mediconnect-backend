@@ -221,8 +221,8 @@ it('waits for a clinic that approves by hand, and is confirmed, declined or expi
     desk_policy(['approval_mode' => 'MANUAL']);
     $hold = desk_hold($this->headers, $this->slots[0]);
     $terms = desk_terms($this->headers, $hold);
-    // The visit paid online is still confirmed on payment, until approval of paid bookings (increment 9).
-    expect($terms['approval_mode'])->toBe('AUTO')->and($terms['payment_options'][0]['approval_mode'])->toBe('MANUAL');
+    // The clinic approves every way to pay, online too (increment 9).
+    expect($terms['approval_mode'])->toBe('MANUAL')->and(array_column($terms['payment_options'], 'approval_mode'))->toBe(['MANUAL', 'MANUAL']);
 
     $approved = desk_book($this->headers, $hold, ['payment_choice' => 'CLINIC', 'accepted_terms' => $terms['terms_hash']])
         ->assertCreated()->assertJsonPath('data.status', 'PENDING_CONFIRMATION')->assertJsonPath('data.confirm_by', CarbonImmutable::now()->addHours(24)->utc()->toIso8601ZuluString())->json('data.id');
@@ -240,20 +240,22 @@ it('waits for a clinic that approves by hand, and is confirmed, declined or expi
     desk_expect_no_money();
 });
 
-it('offers only online payment when the start is too close for the clinic to approve', function () {
+it('refuses a time too close for the clinic to approve, however it would be paid (HAG-169)', function () {
     desk_switch();
     desk_policy(['approval_mode' => 'MANUAL']);
-    $startsAt = CarbonImmutable::parse((string) DB::table('doctor_availability_slots')->where('id', $this->slots[0])->value('starts_at'));
-    $this->travelTo($startsAt->subMinutes(65));
+    // 10:40: with an hour of notice and the clinic open from 08:00, it has its open hour until 08:40.
+    $startsAt = CarbonImmutable::parse((string) DB::table('doctor_availability_slots')->where('id', $this->slots[4])->value('starts_at'));
+    $this->travelTo($startsAt->subMinutes(125));
     $this->headers = session_for($this->patient);
-    $hold = desk_hold($this->headers, $this->slots[0]);
+    $hold = desk_hold($this->headers, $this->slots[4]);
     $hash = desk_terms($this->headers, $hold)['terms_hash'];
     $this->travel(6)->minutes();
 
-    $terms = desk_terms($this->headers, $hold);
-    expect(desk_choices($terms))->toBe(['FULL_ONLINE']);
-    desk_book($this->headers, $hold, ['payment_choice' => 'CLINIC', 'accepted_terms' => $hash])->assertStatus(409)->assertJsonPath('reason_code', 'terms_changed');
-    desk_book($this->headers, $hold, ['accepted_terms' => $terms['terms_hash']])->assertCreated()->assertJsonPath('data.status', 'PENDING_PAYMENT');
+    app('auth')->forgetGuards();
+    $this->getJson("/api/v1/availability/holds/{$hold}/terms", $this->headers)->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+    desk_book($this->headers, $hold, ['payment_choice' => 'CLINIC', 'accepted_terms' => $hash])->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+    desk_book($this->headers, $hold, ['accepted_terms' => $hash])->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
+    expect(DB::table('appointments')->count())->toBe(0);
 });
 
 it('never shows or records a refund for an unpaid booking, before or after the free-cancel window', function (int $hoursBefore, string $who) {
@@ -371,7 +373,7 @@ it('says nothing is due once the visit will not take place', function (string $s
     desk_show($this->headers, $id)->assertOk()->assertJsonPath('data.due_at_clinic', ['amount' => 0, 'currency' => 'PHP']);
 })->with(['CANCELLED', 'EXPIRED', 'NO_SHOW']);
 
-it('says nothing new for a booking without terms, or one paid online or with nothing to pay', function () {
+it('says nothing about money at the clinic for a booking without terms or with nothing to pay, and none for one paid online', function () {
     // An unpaid online booking keeps its hold, and an account may keep two: the free visit, which keeps none, comes first.
     desk_switch();
     $hold = desk_hold($this->headers, $this->freeSlots[0]);
@@ -381,7 +383,8 @@ it('says nothing new for a booking without terms, or one paid online or with not
     desk_switch(false);
     $none = desk_book($this->headers, desk_hold($this->headers, $this->slots[0]))->assertCreated()->json('data');
 
-    foreach ([$none, $online, $free] as $booking) {
+    expect($online['due_at_clinic']['amount'])->toBe(0);
+    foreach ([$none, $free] as $booking) {
         expect($booking)->not->toHaveKey('due_at_clinic')
             ->and(desk_show($this->headers, $booking['id'])->assertOk()->json('data'))->not->toHaveKey('due_at_clinic');
     }

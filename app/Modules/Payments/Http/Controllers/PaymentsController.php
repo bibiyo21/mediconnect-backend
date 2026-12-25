@@ -22,7 +22,8 @@ final class PaymentsController
     /**
      * Pay for an appointment.
      *
-     * Needs an `Idempotency-Key`. For your own or your dependant's PENDING_PAYMENT appointment. The amount is the booked fee. The time is
+     * Needs an `Idempotency-Key`. For your own or your dependant's PENDING_PAYMENT appointment. The server sets the amount. Where the clinic approves by hand, payment sends the booking to it
+     * (PENDING_CONFIRMATION); `409` with reason_code `approval_time_passed` when it no longer has the time to answer. The time is
      * held a little longer, once, while the payment is open. Send the payer to `next_action.url`, then poll the payment. Starting again
      * with the same method returns the open payment
      * and takes back an earlier cancel of it.

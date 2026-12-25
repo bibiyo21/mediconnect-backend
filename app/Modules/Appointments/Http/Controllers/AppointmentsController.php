@@ -95,7 +95,8 @@ final class AppointmentsController
      *
      * Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are
      * no longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free
-     * one is CONFIRMED, or PENDING_CONFIRMATION until `confirm_by` when the accepted terms say `approval_mode` MANUAL. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
+     * one is CONFIRMED, or PENDING_CONFIRMATION until `confirm_by` when the accepted terms say `approval_mode` MANUAL; a paid one then waits for the
+     * clinic the same way once the payment is verified, and is not confirmed until the clinic approves it. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
      * before or at the visit, and no answer cancels the visit. With `payment_choice` `CLINIC` (and terms that offer it) a priced self-pay
      * appointment is booked like a free one, unpaid; 422 on `payment_choice` when the terms do not offer it, or the patient or account has
      * too many upcoming appointments to pay at the clinic. With `RESERVATION_FEE` (same conditions) only the deductible reservation fee is
