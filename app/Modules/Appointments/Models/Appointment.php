@@ -53,6 +53,25 @@ class Appointment extends Model
         return $this->free_cancel_until === null ? $until : $until->min($this->free_cancel_until);
     }
 
+    /** The history reason of a booking that ended because its payment came too late for the clinic's open hour (HAG-169). */
+    public const PAID_TOO_LATE = 'APPROVAL_TOO_LATE';
+
+    /**
+     * Why an EXPIRED booking of a clinic that approves by hand ended: it waited and was not answered (`confirm_by` is kept), or its payment
+     * came too late for the clinic to answer. Null for every other booking.
+     *
+     * @return 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null
+     */
+    public static function expiryReason(AppointmentStatus $status, bool $waited, bool $paidTooLate): ?string
+    {
+        return match (true) {
+            $status !== AppointmentStatus::Expired => null,
+            $waited => 'CLINIC_DID_NOT_ANSWER',
+            $paidTooLate => 'PAYMENT_TOO_LATE_FOR_CLINIC',
+            default => null,
+        };
+    }
+
     private ?string $paymentChoice = null;
 
     public function forgetPaymentChoice(): void

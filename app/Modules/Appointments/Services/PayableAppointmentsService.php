@@ -275,7 +275,9 @@ final class PayableAppointmentsService implements PayableAppointments
     {
         $row = DB::table('appointments as a')->leftJoin('appointment_terms as t', 't.appointment_id', '=', 'a.id')
             ->leftJoin('reservation_fee_waivers as w', fn (JoinClause $join) => $join->on('w.appointment_id', '=', 'a.id')->where('w.source', 'STAFF'))
-            ->where('a.id', $appointmentId)->first(['a.status', 'a.confirm_by', 't.payment_choice', 't.total_due', 't.online_due', 'w.source']);
+            ->where('a.id', $appointmentId)->select(['a.status', 'a.confirm_by', 't.payment_choice', 't.total_due', 't.online_due', 'w.source'])
+            ->selectRaw('EXISTS (SELECT 1 FROM appointment_status_history h WHERE h.appointment_id = a.id AND h.reason = ?) AS paid_too_late', [Appointment::PAID_TOO_LATE])
+            ->first();
         if ($row === null) {
             return ['status' => '', 'due_at_clinic' => null, 'expiry_reason' => null];
         }
@@ -285,7 +287,7 @@ final class PayableAppointmentsService implements PayableAppointments
         return [
             'status' => $status->value,
             'due_at_clinic' => ! $online ? null : ($status->isOff() ? 0 : (int) $row->total_due - (int) $row->online_due),
-            'expiry_reason' => $status === AppointmentStatus::Expired && $row->confirm_by !== null ? 'CLINIC_DID_NOT_ANSWER' : null,
+            'expiry_reason' => Appointment::expiryReason($status, $row->confirm_by !== null, (bool) $row->paid_too_late),
         ];
     }
 
@@ -305,7 +307,7 @@ final class PayableAppointmentsService implements PayableAppointments
         $confirmBy = $approves ? $this->answerBy($appointment) : null;
         if ($approves && $confirmBy === null) {
             // Too late for the clinic's open hour (HAG-169): the booking ends now and the money goes back. Never confirmed without the clinic.
-            $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', 'APPROVAL_TOO_LATE');
+            $this->states->apply($appointment, AppointmentStatus::Expired, null, 'SYSTEM', Appointment::PAID_TOO_LATE);
             $held = AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE');
             $slotIds = (clone $held)->pluck('doctor_availability_slot_id')->filter()->values()->all();
             $held->update(['status' => 'RELEASED', 'updated_at' => now()]);

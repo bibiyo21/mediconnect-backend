@@ -10,7 +10,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A payment as its payer sees it. No provider ids and nothing about cards.
  *
- * @property array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|null} $resource
+ * @property array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null} $resource
  */
 final class PaymentResource extends JsonResource
 {
@@ -45,7 +45,7 @@ final class PaymentResource extends JsonResource
             /**
              * Sent only when the booking expired because the clinic did not answer the request in time. The money is returned in full.
              *
-             * @var 'CLINIC_DID_NOT_ANSWER'
+             * @var 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'
              */
             'expiry_reason' => $this->when($this->resource['expiry_reason'] !== null, fn () => $this->resource['expiry_reason']),
             /** True while money of a different amount than this payment is with Finance: no new payment can be started. False once it was returned. */

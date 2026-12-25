@@ -283,6 +283,13 @@ it('returns the money and ends the booking when the payment arrives too late for
         ->and(DB::table('appointment_status_history')->whereIn('to_status', ['PENDING_CONFIRMATION', 'CONFIRMED'])->count())->toBe(0)
         ->and(DB::table('appointment_slot_reservations')->where('status', 'ACTIVE')->count())->toBe(0)
         ->and(DB::table('doctor_availability_slots')->where('id', $this->slots[3])->value('status'))->toBe('OPEN');
+    // A booking that ended on the payment says so; one whose hold had already ended just expired (review book9 N-5).
+    $reason = $swept ? null : 'PAYMENT_TOO_LATE_FOR_CLINIC';
+    $mine = session_for($this->patient);
+    expect(pa_get("/api/v1/appointments/{$appointment}", $mine)->json('data.expiry_reason'))->toBe($reason)
+        ->and(pa_get('/api/v1/appointments', $mine)->json('data.0.expiry_reason'))->toBe($reason)
+        ->and(pa_get("/api/v1/appointments/{$appointment}", $this->manager)->json('data.expiry_reason'))->toBe($reason)
+        ->and(pa_get("/api/v1/payments/{$payment}", $mine)->json('data.expiry_reason'))->toBe($reason);
 })->with([
     'while the time is still held' => ['2027-03-08 08:05', '2027-03-08 08:20', false],
     'after the hold ended' => ['2027-03-07 18:00', '2027-03-08 08:20', true],

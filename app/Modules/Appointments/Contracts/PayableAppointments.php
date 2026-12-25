@@ -46,9 +46,9 @@ interface PayableAppointments
     /**
      * What a payment read says about its booking, in one query. `due_at_clinic` (centavos) only for a booking with accepted terms that pays
      * online: 0 where all of it is paid online or the visit will not take place, and null where staff waived the fee. `expiry_reason` only
-     * for one that expired because the clinic did not answer.
+     * for one that expired because the clinic did not answer, or because the payment came too late for it to answer.
      *
-     * @return array{status: string, due_at_clinic: int|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|null}
+     * @return array{status: string, due_at_clinic: int|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null}
      */
     public function paymentFacts(string $appointmentId): array;
 

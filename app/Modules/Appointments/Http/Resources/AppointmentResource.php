@@ -2,7 +2,6 @@
 
 namespace App\Modules\Appointments\Http\Resources;
 
-use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Services\AppointmentActions;
@@ -17,7 +16,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
  * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, has_open_reschedule_proposal: bool} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null, has_open_reschedule_proposal: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
@@ -91,12 +90,12 @@ class AppointmentResource extends JsonResource
              */
             'confirm_by' => $this->when($waitingUntil !== null, fn () => (string) $waitingUntil?->utc()->toIso8601ZuluString()),
             /**
-             * Sent only for an EXPIRED booking that waited for the clinic's approval: the clinic did not answer in time. Anything paid
-             * online is returned in full.
+             * Sent only for an EXPIRED booking of a clinic that approves by hand: the clinic did not answer in time, or the payment came
+             * too late for it to answer. Anything paid online is returned in full.
              *
-             * @var 'CLINIC_DID_NOT_ANSWER'
+             * @var 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'
              */
-            'expiry_reason' => $this->when($a->status === AppointmentStatus::Expired->value && $a->confirm_by !== null, 'CLINIC_DID_NOT_ANSWER'),
+            'expiry_reason' => $this->when($this->resource['expiry_reason'] !== null, fn () => $this->resource['expiry_reason']),
             /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */
             'cancelled_by_party' => $a->getAttribute('cancelled_by_party'),
             /** A reason code. */

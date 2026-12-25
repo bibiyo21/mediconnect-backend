@@ -37809,8 +37809,11 @@
                     },
                     "expiry_reason": {
                         "type": "string",
-                        "description": "Sent only for an EXPIRED booking that waited for the clinic's approval: the clinic did not answer in time. Anything paid\nonline is returned in full.",
-                        "const": "CLINIC_DID_NOT_ANSWER"
+                        "description": "Sent only for an EXPIRED booking of a clinic that approves by hand: the clinic did not answer in time, or the payment came\ntoo late for it to answer. Anything paid online is returned in full.",
+                        "enum": [
+                            "CLINIC_DID_NOT_ANSWER",
+                            "PAYMENT_TOO_LATE_FOR_CLINIC"
+                        ]
                     },
                     "cancelled_by_party": {
                         "type": [
@@ -38338,8 +38341,11 @@
                     },
                     "expiry_reason": {
                         "type": "string",
-                        "description": "Sent only for an EXPIRED booking that waited for the clinic's approval: the clinic did not answer in time. Anything paid\nonline is returned in full.",
-                        "const": "CLINIC_DID_NOT_ANSWER"
+                        "description": "Sent only for an EXPIRED booking of a clinic that approves by hand: the clinic did not answer in time, or the payment came\ntoo late for it to answer. Anything paid online is returned in full.",
+                        "enum": [
+                            "CLINIC_DID_NOT_ANSWER",
+                            "PAYMENT_TOO_LATE_FOR_CLINIC"
+                        ]
                     },
                     "cancelled_by_party": {
                         "type": [
@@ -45066,7 +45072,10 @@
                     "expiry_reason": {
                         "type": "string",
                         "description": "Sent only when the booking expired because the clinic did not answer the request in time. The money is returned in full.",
-                        "const": "CLINIC_DID_NOT_ANSWER"
+                        "enum": [
+                            "CLINIC_DID_NOT_ANSWER",
+                            "PAYMENT_TOO_LATE_FOR_CLINIC"
+                        ]
                     },
                     "under_review": {
                         "type": "boolean",
