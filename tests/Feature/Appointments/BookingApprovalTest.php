@@ -393,3 +393,35 @@ it('lists the clinic\'s waiting bookings with their deadlines in the same number
 
     expect($queries(3))->toBe($one);
 });
+
+/* Review book6 findings A-1 to A-3. */
+
+function approval_move(string $id, string $hold, array $headers): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/appointments/{$id}/reschedule", ['reservation_id' => $hold], [...$headers, 'Idempotency-Key' => (string) Str::uuid7()]);
+}
+
+it('A-1: does not let the patient move a time the clinic approved, but lets the clinic propose one', function () {
+    approval_manual();
+    $id = approval_waiting();
+    approval_answer($id, 'approve', $this->manager)->assertOk();
+    $startsAt = approval_row($id)->starts_at;
+
+    $show = approval_show($id, $this->headers)->assertOk()->json('data');
+    expect($show['allowed_actions'])->toContain('cancel')->not->toContain('reschedule');
+    approval_move($id, approval_hold($this->headers, $this->freeSlots[1]), $this->headers)
+        ->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_needs_approval');
+    expect(approval_row($id)->starts_at)->toBe($startsAt)->and(approval_slot_status($this->freeSlots[0]))->toBe('BOOKED');
+
+    app('auth')->forgetGuards();
+    $proposal = $this->postJson("/api/v1/appointments/{$id}/reschedule-proposals", ['slot_id' => $this->freeSlots[2]], [...$this->manager, 'Idempotency-Key' => (string) Str::uuid7()])
+        ->assertCreated()->json('data.reschedule_proposal.id');
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/appointments/{$id}/reschedule-proposals/{$proposal}/accept", [], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertOk();
+
+    expect(approval_row($id)->starts_at)->not->toBe($startsAt)->and(approval_slot_status($this->freeSlots[0]))->toBe('OPEN');
+    // The new time is the clinic's own; the patient still cannot move it elsewhere.
+    expect(approval_show($id, $this->headers)->json('data.allowed_actions'))->not->toContain('reschedule');
+});

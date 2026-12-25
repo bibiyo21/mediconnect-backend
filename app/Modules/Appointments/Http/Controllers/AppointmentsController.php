@@ -108,7 +108,8 @@ final class AppointmentsController
      * before its start; the same doctor, service and fee, so no money moves. A paid appointment can be moved only while it could still
      * be cancelled for free, or while it is flagged `needs_rescheduling`; the move clears the flag, and the new time follows the normal
      * rules. An HMO visit is never refused over its HMO: it stays CONFIRMED and coverage goes back to PENDING for the clinic, or stays as
-     * it was once the patient agreed to pay. Any refusal leaves the appointment as it was.
+     * it was once the patient agreed to pay. A booking the clinic approved by hand cannot be moved by the patient (reason_code
+     * `reschedule_needs_approval`): the clinic proposes a new time, or cancel and book again. Any refusal leaves the appointment as it was.
      */
     public function reschedule(RescheduleAppointmentRequest $request, string $id): JsonResponse
     {

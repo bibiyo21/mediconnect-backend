@@ -42,7 +42,8 @@ final class AppointmentRescheduling
     /**
      * Whether this appointment, as it is now, may be moved by its patient. The new time is judged separately.
      *
-     * @param  bool  $window  whether the paid free-cancel window applies; not to a time the clinic or doctor proposed (D-22b)
+     * @param  bool  $window  the patient's own move: the paid free-cancel window and a clinic's approval apply; neither does to a time the
+     *     clinic or doctor proposed (D-22b)
      * @return array{0: string, 1: string}|null reason code and message when it may not
      */
     public static function refusal(Appointment $appointment, bool $window = true): ?array
@@ -53,6 +54,11 @@ final class AppointmentRescheduling
         $now = CarbonImmutable::now();
         if ($appointment->starts_at->lte($now)) {
             return ['reschedule_started', 'This appointment has started. Please speak to the clinic.'];
+        }
+        // A clinic that approves by hand approved this time too (review book6 A-1): only it may give another. `confirm_by` marks a booking
+        // that waited for its answer.
+        if ($window && $appointment->confirm_by !== null) {
+            return ['reschedule_needs_approval', 'The clinic approved this time. To change it, ask the clinic for a new time, or cancel and book again.'];
         }
         // Without this, a paid booking could be moved far ahead and then cancelled for a full refund (D-22). A flagged one already earns
         // that refund (D-22a); only provider and platform changes set the flag.
