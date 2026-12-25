@@ -43528,7 +43528,12 @@
                                 ]
                             },
                             "wait_status": {
-                                "type": "string"
+                                "type": "string",
+                                "enum": [
+                                    "ESTIMATED",
+                                    "NOT_AVAILABLE_YET",
+                                    "UNKNOWN"
+                                ]
                             }
                         },
                         "required": [
@@ -46305,6 +46310,87 @@
                 ],
                 "title": "PushPreferencesResource"
             },
+            "QueueBoardQueueResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "clinic_location_id": {
+                        "type": "string"
+                    },
+                    "doctor_profile_id": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "local_date": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "OPEN, PAUSED or CLOSED.",
+                        "enum": [
+                            "OPEN",
+                            "PAUSED",
+                            "CLOSED"
+                        ]
+                    },
+                    "number_prefix": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The queue number prefix (for example `A`)."
+                    },
+                    "capacity": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "description": "Null means no cap (only the cutoff stops registrations)."
+                    },
+                    "cutoff_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "UTC."
+                    },
+                    "doctor_name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "live_count": {
+                        "type": "integer",
+                        "description": "Entries still in the queue (REGISTERED, WAITING, CALLED, IN_CONSULTATION, SKIPPED)."
+                    },
+                    "entries": {
+                        "type": "array",
+                        "description": "In call order: in consultation and called, then waiting by the queue rule, then skipped.",
+                        "items": {
+                            "$ref": "#/components/schemas/WalkInEntryResource"
+                        }
+                    }
+                },
+                "required": [
+                    "id",
+                    "clinic_location_id",
+                    "doctor_profile_id",
+                    "local_date",
+                    "status",
+                    "number_prefix",
+                    "capacity",
+                    "cutoff_at",
+                    "doctor_name",
+                    "live_count",
+                    "entries"
+                ],
+                "title": "QueueBoardQueueResource"
+            },
             "QueueBoardResource": {
                 "type": "object",
                 "properties": {
@@ -46319,12 +46405,14 @@
                         "description": "The queue's local date (Y-m-d)."
                     },
                     "restricted": {
-                        "type": "string",
+                        "type": "boolean",
                         "description": "True when any queue is shown in the restricted view (no names, phones, HMO text or notes)."
                     },
                     "queues": {
                         "type": "array",
-                        "items": {}
+                        "items": {
+                            "$ref": "#/components/schemas/QueueBoardQueueResource"
+                        }
                     }
                 },
                 "required": [
@@ -49996,7 +50084,15 @@
                                 "description": "The clinic's answer for a saved HMO card, with the organization's name; null without one.",
                                 "properties": {
                                     "status": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "enum": [
+                                            "NOT_CHECKED",
+                                            "PENDING",
+                                            "VERIFIED",
+                                            "REJECTED",
+                                            "EXPIRED",
+                                            "UNAVAILABLE"
+                                        ]
                                     },
                                     "hmo_name": {
                                         "type": [
@@ -50421,10 +50517,18 @@
                                     "object",
                                     "null"
                                 ],
-                                "description": "The clinic's answer for a saved HMO card (PENDING, VERIFIED, REJECTED, UNAVAILABLE, EXPIRED); null without one.",
+                                "description": "The clinic's answer for a saved HMO card; null without one.",
                                 "properties": {
                                     "status": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "enum": [
+                                            "NOT_CHECKED",
+                                            "PENDING",
+                                            "VERIFIED",
+                                            "REJECTED",
+                                            "EXPIRED",
+                                            "UNAVAILABLE"
+                                        ]
                                     },
                                     "hmo_name": {
                                         "type": [

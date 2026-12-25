@@ -38,7 +38,7 @@ final class JoinPreviewResource extends JsonResource
             'remote_refusal_reason_code' => $p['remote_refusal_reason_code'],
             /** @var array{amount: int, currency: string} The listed fee in minor units. Nothing is charged here. */
             'fee' => $p['fee'],
-            /** @var array{min_minutes: int|null, max_minutes: int|null, is_estimate: true, may_not_be_served_today: bool|null, wait_status: string}|null Present only when the app can register you now. No place in line: that would count the queue. */
+            /** @var array{min_minutes: int|null, max_minutes: int|null, is_estimate: true, may_not_be_served_today: bool|null, wait_status: 'ESTIMATED'|'NOT_AVAILABLE_YET'|'UNKNOWN'}|null Present only when the app can register you now. No place in line: that would count the queue. */
             'estimate' => $p['estimate'],
             /** True when the range reaches closing time: joining then needs `acknowledge_late_risk` (E1). */
             'requires_late_risk_acknowledgement' => (bool) $p['requires_late_risk_acknowledgement'],

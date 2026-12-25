@@ -97,3 +97,28 @@ it('does not require sign-in tokens, which a web client with a cookie never gets
             ->and($data['required'])->toContain('device_id', 'mfa')->not->toContain('tokens');
     }
 });
+
+it('types the walk-in board and its fixed lists (HAG-181)', function () {
+    $schemas = published_contract()['components']['schemas'];
+    $board = $schemas['QueueBoardResource']['properties'];
+
+    expect($board['restricted']['type'])->toBe('boolean')
+        ->and($board['queues']['items'])->toBe(['$ref' => '#/components/schemas/QueueBoardQueueResource'])
+        ->and($schemas['QueueBoardQueueResource']['properties']['live_count']['type'])->toBe('integer')
+        ->and($schemas['QueueBoardQueueResource']['properties']['entries']['items'])->toBe(['$ref' => '#/components/schemas/WalkInEntryResource'])
+        ->and(array_keys($schemas['QueueBoardQueueResource']['properties']))->toContain(...array_keys($schemas['QueueResource']['properties']));
+
+    $waits = ['ESTIMATED', 'NOT_AVAILABLE_YET', 'UNKNOWN'];
+    $statuses = ['NOT_CHECKED', 'PENDING', 'VERIFIED', 'REJECTED', 'EXPIRED', 'UNAVAILABLE'];
+    $seen = 0;
+    foreach ($schemas['WalkInEntryResource']['anyOf'] as $view) {
+        foreach (['coverage' => ['status', $statuses], 'estimate' => ['wait_status', $waits]] as $field => [$name, $values]) {
+            if (isset($view['properties'][$field])) {
+                expect($view['properties'][$field]['properties'][$name]['enum'])->toEqualCanonicalizing($values);
+                $seen++;
+            }
+        }
+    }
+    expect($seen)->toBe(4)
+        ->and($schemas['JoinPreviewResource']['properties']['estimate']['properties']['wait_status']['enum'])->toBe($waits);
+});

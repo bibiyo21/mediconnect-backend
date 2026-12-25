@@ -19,7 +19,7 @@ final class EstimateView
 
     public const UNKNOWN = 'UNKNOWN';
 
-    /** @return array{position: int, min_minutes: int|null, max_minutes: int|null, is_estimate: true, may_not_be_served_today: bool|null, wait_status: string} */
+    /** @return array{position: int, min_minutes: int|null, max_minutes: int|null, is_estimate: true, may_not_be_served_today: bool|null, wait_status: 'ESTIMATED'|'NOT_AVAILABLE_YET'|'UNKNOWN'} */
     public static function forPatient(WaitEstimate $e): array
     {
         $status = self::waitStatus($e);
@@ -35,7 +35,7 @@ final class EstimateView
         ];
     }
 
-    /** @return array{position: int, min_minutes: int|null, max_minutes: int|null, is_estimate: true, may_not_be_served_today: bool|null, wait_status: string, basis: list<string>} */
+    /** @return array{position: int, min_minutes: int|null, max_minutes: int|null, is_estimate: true, may_not_be_served_today: bool|null, wait_status: 'ESTIMATED'|'NOT_AVAILABLE_YET'|'UNKNOWN', basis: list<string>} */
     public static function forStaff(WaitEstimate $e, bool $withMinutes): array
     {
         $status = self::waitStatus($e);
@@ -51,6 +51,7 @@ final class EstimateView
         ];
     }
 
+    /** @return 'ESTIMATED'|'NOT_AVAILABLE_YET'|'UNKNOWN' */
     public static function waitStatus(WaitEstimate $e): string
     {
         if ($e->minMinutes === null || $e->maxMinutes === null || in_array(WaitBasis::Unknown, $e->basis, true)) {

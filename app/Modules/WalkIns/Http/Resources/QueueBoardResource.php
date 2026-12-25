@@ -26,16 +26,13 @@ final class QueueBoardResource extends JsonResource
             'timezone' => $board['location']->timezone,
             /** The queue's local date (Y-m-d). */
             'local_date' => $board['local_date'],
-            /** True when any queue is shown in the restricted view (no names, phones, HMO text or notes). */
+            /**
+             * True when any queue is shown in the restricted view (no names, phones, HMO text or notes).
+             *
+             * @var bool
+             */
             'restricted' => $board['restricted'],
-            'queues' => array_map(fn (array $row) => [
-                ...(new QueueResource($row['queue']))->toArray($request),
-                'doctor_name' => $row['doctor_name'],
-                /** Entries still in the queue (REGISTERED, WAITING, CALLED, IN_CONSULTATION, SKIPPED). */
-                'live_count' => $row['live_count'],
-                /** In call order: in consultation and called, then waiting by the queue rule, then skipped. */
-                'entries' => array_map(fn (EntryView $v) => (new WalkInEntryResource($v))->toArray($request), $row['entries']),
-            ], $board['queues']),
+            'queues' => QueueBoardQueueResource::collection($board['queues']),
         ];
     }
 }
