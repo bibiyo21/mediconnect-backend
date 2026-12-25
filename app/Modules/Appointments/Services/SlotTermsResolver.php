@@ -52,16 +52,10 @@ final class SlotTermsResolver
         if ($approves && $deadline === null) {
             throw new SlotUnavailable('This time is too close for the clinic to approve it. Please choose a later time.');
         }
-        if ($proof !== null) {
-            [$with, $without] = [$this->ways($slot, $hmo, $rules, true), $this->ways($slot, $hmo, $rules, false)];
-            $offered = array_column($with, 0);
-            $lost = array_diff(array_column($without, 0), $offered);
-            // A rule that leaves every way to pay and its amounts as they were gives the patient nothing: the standard terms, and no waiver
-            // to record (review book11 F-2). Nor may it take away paying the fee alone where paying at the clinic does not replace it
-            // (review book8 A-1).
-            if ($with === $without || ($lost !== [] && ! in_array(PaymentChoice::Clinic->value, $offered, true))) {
-                $proof = null;
-            }
+        // A rule that leaves every way to pay and its amounts as they were gives the patient nothing: the standard terms, and no waiver
+        // to record (review book11 F-2).
+        if ($proof !== null && $this->ways($slot, $hmo, $rules, true) === $this->ways($slot, $hmo, $rules, false)) {
+            $proof = null;
         }
         [$asked, $terms] = $this->calculated($slot, $hmo, $rules, $proof !== null);
         $atClinic = in_array(PaymentChoice::Clinic, array_column($asked->options, 'choice'), true);
