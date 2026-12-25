@@ -87,7 +87,7 @@ final class CoverageDecisions
             $check = DB::table('hmo_coverage_checks')->where('id', $id)->lockForUpdate()->first() ?? throw HmoRefused::notFound('The coverage check');
 
             $patient = $appointment->patientProfileId ?? $entry?->patient_profile_id;
-            if ($patient !== null && $this->appointments->mayActForPatient($user, $patient)) {
+            if (($appointment !== null && $appointment->bookedByUserId === $user->id) || ($patient !== null && $this->appointments->mayActForPatient($user, $patient))) {
                 throw new HmoRefused('conflict_of_interest', 'Somebody else must confirm your own coverage.', ErrorCode::Forbidden);
             }
             if (! in_array($check->status, ['PENDING', 'UNAVAILABLE'], true) || $check->self_pay_fallback_consent_id !== null) {

@@ -149,7 +149,7 @@ final class ClinicPaymentRecords implements ClinicPayments
     private function refusal(User $user, PayableAppointment $appointment, ClinicVisit $visit): ?ClinicPaymentRefused
     {
         return match (true) {
-            in_array($user->id, $this->appointments->patientUserIds($appointment->id), true) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record your own payment.', ErrorCode::Forbidden),
+            $visit->bookedByUserId === $user->id || in_array($user->id, $this->appointments->patientUserIds($appointment->id), true) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record your own payment.', ErrorCode::Forbidden),
             ! $visit->selfPayAtClinic => new ClinicPaymentRefused('not_self_pay_at_clinic', 'This visit is not an HMO visit the patient pays for at the clinic.'),
             ! $visit->selfPayConsented => new ClinicPaymentRefused('consent_missing', 'The patient has not agreed in the app to pay for this visit.'),
             $visit->completedAt === null => new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording the payment.'),

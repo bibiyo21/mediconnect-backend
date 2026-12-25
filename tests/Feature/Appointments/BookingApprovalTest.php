@@ -307,6 +307,22 @@ it('lets nobody answer their own or their dependant\'s booking', function () {
     expect(array_intersect(approval_show($id, $headers)->json('data.allowed_actions'), ['approve', 'decline']))->toBe([]);
 });
 
+it('lets whoever made the booking answer it in no other capacity, and does not count it as waiting for them (review book12 B-2)', function () {
+    approval_manual();
+    $id = approval_waiting();
+    [$member, $headers] = clinic_member($this->clinicId, Role::ClinicStaff);
+    // As if they had booked it for a person they no longer act for.
+    DB::table('appointments')->where('id', $id)->update(['booked_by_user_id' => $member->id]);
+
+    approval_answer($id, 'approve', $headers)->assertForbidden();
+    approval_answer($id, 'decline', $headers)->assertForbidden();
+    expect(approval_show($id, $headers)->json('data.allowed_actions'))->toBe([])
+        ->and(approval_awaiting($headers)->assertOk()->json('data.count'))->toBe(0);
+    [, $colleague] = clinic_member($this->clinicId, Role::ClinicStaff);
+    expect(approval_awaiting($colleague)->assertOk()->json('data.count'))->toBe(1);
+    approval_answer($id, 'approve', $colleague)->assertOk();
+});
+
 it('ends the wait at the deadline: the booking expires, the time reopens, and both sides are told once', function () {
     approval_manual();
     $id = approval_waiting();

@@ -128,6 +128,15 @@ it('does not let staff record their own payment', function () {
     cp_record(session_for($this->patient->refresh()))->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
 });
 
+it('does not let whoever made the booking record its payment (review book12 B-2)', function () {
+    cp_ready();
+    DB::table('appointments')->update(['booked_by_user_id' => $this->staffUser->id]);
+
+    cp_record($this->staff)->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+    expect(hmo_call('GET', "appointments/{$this->visit}", $this->staff)->assertOk()->json('data.allowed_actions'))->toBe([])
+        ->and(DB::table('clinic_payments')->count())->toBe(0);
+});
+
 it('replays the same request and refuses the replay once the caller lost the role', function () {
     cp_ready();
     $key = (string) Str::uuid7();

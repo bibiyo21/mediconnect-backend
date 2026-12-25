@@ -74,6 +74,7 @@ final class PayableAppointmentsService implements PayableAppointments
             in_array($coverage['status'] ?? null, ['REJECTED', 'UNAVAILABLE'], true),
             $coverage['self_pay_consented'] ?? false,
             $completed === null ? null : CarbonImmutable::parse($completed),
+            (string) $appointment->getAttribute('booked_by_user_id'),
         );
     }
 

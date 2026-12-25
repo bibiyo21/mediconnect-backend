@@ -84,6 +84,16 @@ it('records the clinic\'s VERIFIED answer once, with the card masked', function 
     hmo_call('POST', "appointments/{$id}/cancel", $this->headers, ['reason' => 'SCHEDULE_CONFLICT'])->assertOk()->assertJsonPath('data.refund_eligibility', null);
 });
 
+it('does not let whoever made the booking answer its coverage check (review book12 B-2)', function () {
+    hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
+    $check = DB::table('hmo_coverage_checks')->value('id');
+    $manager = DB::table('clinic_members')->where('member_role', 'CLINIC_MANAGER')->value('user_id');
+    DB::table('appointments')->update(['booked_by_user_id' => $manager]);
+
+    hmo_decide($this->manager, $check, 'VERIFIED')->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+    expect(DB::table('hmo_coverage_checks')->value('status'))->toBe('PENDING');
+});
+
 it('hides checks from anyone without authority at the location, and refuses confirming a removed card', function () {
     hmo_book($this->headers, $this->slots[0], $this->card)->assertCreated();
     $check = DB::table('hmo_coverage_checks')->value('id');

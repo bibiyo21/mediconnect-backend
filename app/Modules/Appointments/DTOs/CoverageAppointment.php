@@ -15,6 +15,7 @@ final class CoverageAppointment
         public readonly int $feeAmount,
         public readonly CarbonImmutable $startsAt,
         public readonly string $timezone,
+        public readonly string $bookedByUserId,
     ) {}
 
     /** Coverage can be answered, and paying yourself agreed to, until the visit ends. */

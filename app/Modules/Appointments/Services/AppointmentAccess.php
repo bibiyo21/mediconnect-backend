@@ -29,6 +29,15 @@ final class AppointmentAccess
         return $profile !== null && Gate::forUser($user)->allows('view', $profile);
     }
 
+    /**
+     * Whether the appointment is the user's own business: they made the booking (also for a person they no longer act for, review book12
+     * B-2), or they are or act for the patient. Nobody takes a desk action on such a visit.
+     */
+    public function isOwnVisit(User $user, Appointment $appointment): bool
+    {
+        return $appointment->getAttribute('booked_by_user_id') === $user->id || $this->mayActForPatient($user, $appointment->patient_profile_id);
+    }
+
     /** @return list<string> the user's own profile and those of dependants they are authorized for */
     public function patientProfileIds(User $user): array
     {

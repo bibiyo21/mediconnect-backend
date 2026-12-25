@@ -49,6 +49,9 @@ final class AppointmentActions
     {
         return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason, $expectedEligibility) {
             $party = $this->access->party($actor, $appointment, 'appointments.cancel') ?? $this->refuse($actor, $appointment);
+            // Whoever made the booking and no longer acts for the patient is left with the clinic's or doctor's capacity only, which
+            // they may not use on it (review book12 B-2).
+            abort_if($party !== CancellationParty::Patient && $this->access->isOwnVisit($actor, $appointment), 403, 'You cannot cancel a visit you booked as the clinic or doctor.');
             if (! in_array($reason, CancellationReason::forParty($party), true)) {
                 // The clinic or doctor whose own visit this is, or that of someone they act for, cancels as the patient only: a clinic
                 // cancel returns the whole fee (extends review book11 F-3).
@@ -193,15 +196,14 @@ final class AppointmentActions
     }
 
     /**
-     * A member of the appointment's location whose clinic role holds the permission, never for their own booking, that of someone they act
-     * for, or one they made. No global role passes.
+     * A member of the appointment's location whose clinic role holds the permission, never for their own visit (isOwnVisit). No global
+     * role passes.
      */
     private function mayGrantWaiver(User $user, Appointment $appointment): bool
     {
         return $appointment->clinic_location_id !== null
             && $this->clinics->memberAllowsAtLocation($user, 'appointments.waive_fee', $appointment->clinic_location_id)
-            && $appointment->getAttribute('booked_by_user_id') !== $user->id
-            && ! $this->access->mayActForPatient($user, $appointment->patient_profile_id);
+            && ! $this->access->isOwnVisit($user, $appointment);
     }
 
     /** @return array{0: string, 1: string}|null reason code and message when this booking's fee cannot be waived now */
@@ -268,13 +270,13 @@ final class AppointmentActions
 
     /**
      * The capacity in which the user may approve or decline: the clinic of the location, or the appointment's doctor while still assigned
-     * there. Never the patient or their guardian, whatever else they are.
+     * there. Never the patient, their guardian or whoever made the booking, whatever else they are.
      */
     public function approverParty(User $user, Appointment $appointment): ?CancellationParty
     {
         $party = $this->access->providerParty($user, $appointment, 'appointments.approve');
         if ($party === null || ($party === CancellationParty::Doctor && ! $this->access->doctorStillAssigned($appointment))
-            || $this->access->mayActForPatient($user, $appointment->patient_profile_id)) {
+            || $this->access->isOwnVisit($user, $appointment)) {
             return null;
         }
 
@@ -431,8 +433,8 @@ final class AppointmentActions
         // appointments.cancel is the appointment-handling permission the doctor and clinic roles hold (no check-in permission exists).
         $party = $this->access->providerParty($actor, $appointment, $permission);
         if ($party === null || ($party === CancellationParty::Doctor && ! $this->access->doctorStillAssigned($appointment))
-            // Nobody records their own visit, or that of someone they act for: a colleague or the doctor does it (review book11 F-3).
-            || $this->access->mayActForPatient($actor, $appointment->patient_profile_id)) {
+            // Nobody records their own visit, one they booked, or that of someone they act for: a colleague or the doctor does it.
+            || $this->access->isOwnVisit($actor, $appointment)) {
             $this->refuse($actor, $appointment);
         }
 

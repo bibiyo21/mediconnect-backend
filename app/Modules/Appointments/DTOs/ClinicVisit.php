@@ -15,5 +15,7 @@ final readonly class ClinicVisit
         public bool $selfPayConsented,
         /** Null until the visit is COMPLETED. */
         public ?CarbonImmutable $completedAt,
+        /** The account that made the booking: it never records this visit's payment. */
+        public string $bookedByUserId,
     ) {}
 }

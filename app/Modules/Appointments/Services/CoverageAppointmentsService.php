@@ -20,7 +20,8 @@ final class CoverageAppointmentsService implements CoverageAppointments
         }
 
         return new CoverageAppointment($appointment->id, $appointment->patient_profile_id, AppointmentStatus::from($appointment->status),
-            $appointment->fee_amount, $appointment->starts_at, (string) $appointment->getAttribute('timezone'));
+            $appointment->fee_amount, $appointment->starts_at, (string) $appointment->getAttribute('timezone'),
+            (string) $appointment->getAttribute('booked_by_user_id'));
     }
 
     public function coverageNeedsAttention(string $appointmentId): void

@@ -392,6 +392,31 @@ it('lets nobody cancel as the clinic, or propose a new time for, their own visit
     act($headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.cancelled_by_party', 'PATIENT');
 })->with(['their own visit', 'their dependant', 'the doctor\'s dependant']);
 
+it('takes no desk action from whoever made the booking, also after they removed the child (review book12 B-2)', function () {
+    [$member, $headers, $for] = provider_as_patient('their dependant');
+    $id = book($headers, take_hold($headers, $this->slots[0], $for))->assertCreated()->json('data.id');
+    DB::table('appointment_slot_reservations')->where('appointment_id', $id)->update(['status' => 'CONVERTED']);
+    DB::table('appointments')->where('id', $id)->update(['status' => 'CONFIRMED']);
+    $headers = session_for($member);
+    app('auth')->forgetGuards();
+    $this->deleteJson("/api/v1/patients/me/dependents/{$for['patient_profile_id']}", [], $headers)->assertOk();
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 09:20', 'Asia/Manila'));
+    $headers = session_for($member);
+
+    foreach (['CLINIC_CLOSED', 'DOCTOR_UNAVAILABLE', 'PATIENT_REQUEST'] as $reason) {
+        act($headers, $id, 'cancel', ['reason' => $reason])->assertForbidden();
+    }
+    propose($headers, $id, $this->slots[4])->assertForbidden();
+    act($headers, $id, 'check-in')->assertForbidden();
+    act($headers, $id, 'no-show')->assertForbidden();
+    expect(read($headers, "/{$id}")->assertOk()->json('data.allowed_actions'))->toBe([])
+        ->and(DB::table('refunds')->count())->toBe(0)->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CONFIRMED');
+    $colleague = session_for(clinic_member($this->clinicId, Role::ClinicStaff)[0]);
+    act($colleague, $id, 'check-in')->assertOk();
+    act($headers, $id, 'complete')->assertForbidden();
+    act($colleague, $id, 'complete')->assertOk();
+});
+
 it('records a no-show only after the late grace, and frees the time', function () {
     $id = book($this->headers, take_hold($this->headers, $this->freeSlots[0]))->assertCreated()->json('data.id');
     $this->travelTo(CarbonImmutable::parse($this->monday.' 13:14', 'Asia/Manila'));
@@ -1456,7 +1481,7 @@ it('gives a clinic staff caller exactly these appointment fields (whitelist)', f
     $keys = fn (array $row) => collect($row)->keys()->sort()->values()->all();
     $sorted = fn (string ...$names) => collect($names)->sort()->values()->all();
     $fields = ['id', 'reference_code', 'status', 'consultation_type', 'starts_at', 'ends_at', 'timezone', 'patient', 'doctor', 'location', 'service', 'payer_type', 'fee',
-        'hold_expires_at', 'cancelled_by_party', 'cancellation_reason', 'refund_eligibility', 'needs_rescheduling', 'checked_in_at', 'has_open_reschedule_proposal'];
+        'hold_expires_at', 'cancelled_by_party', 'cancellation_reason', 'refund_eligibility', 'needs_rescheduling', 'checked_in_at', 'has_open_reschedule_proposal', 'reservation_fee_waived_by_clinic'];
     $nested = function (array $row) use ($keys, $sorted) {
         expect($keys($row['patient']))->toBe($sorted('id', 'first_name', 'last_name'))
             ->and($keys($row['doctor']))->toBe($sorted('id', 'display_name'))

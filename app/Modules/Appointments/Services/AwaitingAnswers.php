@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The bookings that wait for a clinic member's answer, across every clinic they work at (review admin-approval, answer 3): the locations
- * where their membership holds `appointments.approve`, never a booking of their own or of someone they act for, and only while the deadline
+ * where their membership holds `appointments.approve`, never a booking of their own, of someone they act for or that they made, and only while the deadline
  * has not passed. The doctor's own capacity is not counted here: it is a membership of a location that this answers for.
  */
 final class AwaitingAnswers
@@ -39,7 +39,8 @@ final class AwaitingAnswers
             return ['count' => 0, 'nearest_confirm_by' => null, 'rows' => $withRows ? [] : null];
         }
         $waiting = Appointment::query()->where('status', AppointmentStatus::PendingConfirmation->value)->where('confirm_by', '>', $this->clock->now())
-            ->whereIn('clinic_location_id', $locations)->whereNotIn('patient_profile_id', $this->access->patientProfileIds($user));
+            ->whereIn('clinic_location_id', $locations)->whereNotIn('patient_profile_id', $this->access->patientProfileIds($user))
+            ->where('booked_by_user_id', '!=', $user->id);
 
         $first = (clone $waiting)->select('confirm_by')->orderBy('confirm_by')->limit(self::MOST)->toBase();
         /** @var object{waiting: int|string, nearest: string|null} $totals */

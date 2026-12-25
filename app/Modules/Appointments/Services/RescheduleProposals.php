@@ -42,7 +42,7 @@ final class RescheduleProposals
     public function providerParty(User $user, Appointment $appointment): ?CancellationParty
     {
         // Someone who can answer for the patient moves it as the patient: proposing and then accepting would skip the paid window.
-        if ($this->access->mayActForPatient($user, $appointment->patient_profile_id)) {
+        if ($this->access->isOwnVisit($user, $appointment)) {
             return null;
         }
 
@@ -182,7 +182,7 @@ final class RescheduleProposals
         }
         // The clinic or doctor whose own visit this is, or that of someone they act for, moves it as the patient (extends review book11 F-3).
         if ($this->access->providerParty($actor, $appointment, 'appointments.reschedule') !== null) {
-            abort(403, 'You cannot propose a new time for your own visit, or that of someone you act for.');
+            abort(403, 'You cannot propose a new time for your own visit, one you booked, or that of someone you act for.');
         }
         if ($this->access->party($actor, $appointment, 'appointments.reschedule') === CancellationParty::Patient) {
             throw new InvalidAppointmentTransition('Only the clinic or doctor can do this. Move the appointment yourself instead.', 'proposal_provider_only');

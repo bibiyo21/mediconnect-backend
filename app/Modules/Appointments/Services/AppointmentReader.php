@@ -247,7 +247,7 @@ final class AppointmentReader
         $actions = $this->payments->offered($user, $appointment->id) ? ['pay'] : [];
         $party = $this->access->party($user, $appointment, 'appointments.cancel');
         if ($party !== null && AppointmentStateMachine::allows($from, AppointmentStatus::Cancelled)
-            && ($party !== CancellationParty::Patient || AppointmentStateMachine::patientMayCancel($appointment))) {
+            && ($party === CancellationParty::Patient ? AppointmentStateMachine::patientMayCancel($appointment) : ! $this->access->isOwnVisit($user, $appointment))) {
             $actions[] = 'cancel';
         }
         if ($this->access->party($user, $appointment, 'appointments.reschedule') === CancellationParty::Patient && AppointmentRescheduling::refusal($appointment) === null) {
@@ -274,8 +274,8 @@ final class AppointmentReader
         }
         $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
         $completer = $this->access->providerParty($user, $appointment, 'appointments.complete');
-        // As the desk actions themselves: never on one's own visit, or that of someone one acts for. Asked only of a doctor or clinic.
-        $own = ($desk !== null || $completer !== null) && $this->access->mayActForPatient($user, $appointment->patient_profile_id);
+        // As the desk actions themselves: never on one's own visit (isOwnVisit). Asked only of a doctor or clinic.
+        $own = ($desk !== null || $completer !== null) && $this->access->isOwnVisit($user, $appointment);
         if (! $own && ($desk === CancellationParty::Clinic || ($desk === CancellationParty::Doctor && $this->access->doctorStillAssigned($appointment)))) {
             foreach (['check_in' => AppointmentStatus::CheckedIn, 'no_show' => AppointmentStatus::NoShow] as $name => $to) {
                 if (AppointmentStateMachine::allows($from, $to) && ($name !== 'no_show' || $appointment->getAttribute('consultation_type') !== 'ONLINE')) {
