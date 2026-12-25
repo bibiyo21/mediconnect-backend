@@ -245,3 +245,43 @@ it('locks documents while the profile is under review', function () {
     app(DoctorOnboarding::class)->transition($profile, OnboardingStatus::UnderReview, null);
     upload($headers)->assertStatus(409);
 });
+
+/* Review mobile-credentials m-4 m-7 (photo metadata). */
+
+function photo(string $extra = ''): string
+{
+    $segment = fn (string $marker, string $body): string => $marker.pack('n', strlen($body) + 2).$body;
+    $exif = "Exif\0\0MM".pack('nNn', 42, 8, 1).pack('nnNnn', 0x0112, 3, 1, 6, 0).pack('N', 0).'GPSLatitude 14.5995 HomeStreet';
+
+    return "\xFF\xD8".$segment("\xFF\xE0", "JFIF\0\x01\x01\0\0\x01\0\x01\0\0").$segment("\xFF\xE1", $exif).$segment("\xFF\xE1", "http://ns.adobe.com/xap/1.0/\0<x>GPSLongitude</x>")
+        .$segment("\xFF\xFE", 'taken at home').$segment("\xFF\xDB", "\0".str_repeat("\x01", 64))."\xFF\xDA".pack('n', 8)."\x01\x01\0\0\x3F\0".'pixels'.$extra."\xFF\xD9".'GPS in a trailer';
+}
+
+it('m-7: stores a photo without its place, comments and appended data, and keeps its orientation', function () {
+    $headers = doctor_headers();
+
+    $data = upload($headers, photo(), 'id.jpg')->assertCreated()->json('data');
+
+    $stored = app(CredentialDocuments::class)->read(DoctorCredential::findOrFail($data['id']));
+    expect($data['mime_type'])->toBe('image/jpeg')
+        ->and($stored)->not->toContain('GPS')->not->toContain('HomeStreet')->not->toContain('taken at home')
+        ->toContain('JFIF')->toContain('pixels')->toContain(pack('nnNnn', 0x0112, 3, 1, 6, 0))
+        ->and($data['size_bytes'])->toBe(strlen($stored))
+        ->and(DoctorCredential::findOrFail($data['id'])->sha256)->toBe(hash('sha256', $stored));
+});
+
+it('m-7: strips the text and EXIF chunks of a PNG', function () {
+    $chunk = fn (string $type, string $body): string => pack('N', strlen($body)).$type.$body.pack('N', crc32($type.$body));
+    $marked = substr(png(), 0, -12).$chunk('tEXt', "Comment\0GPSLatitude").$chunk('eXIf', 'GPSLongitude').substr(png(), -12).'GPS after the end';
+
+    $id = upload(doctor_headers(), $marked, 'id.png')->assertCreated()->json('data.id');
+
+    expect(app(CredentialDocuments::class)->read(DoctorCredential::findOrFail($id)))->toBe(png());
+});
+
+it('m-7: refuses a photo that cannot be read, so that nothing unchecked is stored', function () {
+    upload(doctor_headers(), "\xFF\xD8\xFF\xE1\xFF\xFFExif\0\0GPSLatitude", 'id.jpg')->assertStatus(422)
+        ->assertJsonPath('errors.file.0', 'This image could not be read. Save it again or take a new photo.');
+
+    expect(DoctorCredential::count())->toBe(0)->and(Storage::disk('documents')->allFiles())->toBe([]);
+});

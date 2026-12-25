@@ -10,6 +10,7 @@ use App\Modules\Doctors\Exceptions\CredentialNotAvailable;
 use App\Modules\Doctors\Jobs\ScanCredentialDocument;
 use App\Modules\Doctors\Models\DoctorCredential;
 use App\Modules\Doctors\Models\DoctorProfile;
+use App\Shared\Images\ImageMetadata;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
@@ -24,7 +25,9 @@ use Throwable;
  *
  * Files are encrypted with the application key before they leave the API, so
  * the object store never holds a readable copy whatever its own encryption
- * settings. Every new file is PENDING_SCAN until the scan job decides.
+ * settings. Every new file is PENDING_SCAN until the scan job decides. A photo
+ * is stored without its metadata (the place it was taken among it), for every
+ * client alike; a PDF is stored as sent.
  */
 final class CredentialDocuments
 {
@@ -40,6 +43,8 @@ final class CredentialDocuments
     {
         $contents = (string) file_get_contents($file->getRealPath());
         $mime = self::sniff($contents);
+        $contents = ImageMetadata::strip($contents, $mime)
+            ?? throw ValidationException::withMessages(['file' => ['This image could not be read. Save it again or take a new photo.']]);
         $key = 'credentials/'.$profile->id.'/'.Str::uuid7()->toString().'.bin';
 
         $credential = DB::transaction(function () use ($profile, $file, $type, $expiresOn, $contents, $mime, $key) {
