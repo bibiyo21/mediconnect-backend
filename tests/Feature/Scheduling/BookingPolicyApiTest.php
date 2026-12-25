@@ -363,6 +363,8 @@ it('shows the settings bookings still use until a planned change is due, also in
 });
 
 it('reads a planned change with as many queries as none', function () {
+    // The sign-in records "last used" once per new second: one query more or less by the clock alone (review book12 N-3).
+    $this->freezeSecond();
     put_policy($this->manager, ['approval_mode' => 'MANUAL'])->assertOk();
     get_policies($this->manager)->assertOk();
     $without = query_count(fn () => get_policies($this->manager)->assertOk());
