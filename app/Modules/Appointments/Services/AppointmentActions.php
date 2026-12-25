@@ -6,12 +6,14 @@ use App\Modules\Appointments\Contracts\CancellationRefunds;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Enums\FeeWaiverReason;
 use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Appointments\Exceptions\AppointmentBusy;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Audit\Contracts\RecordsAudit;
+use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Clinics\Models\ClinicLocation;
 use App\Modules\Consultations\Contracts\AppointmentConsultations;
 use App\Modules\Scheduling\Contracts\BookableSlots;
@@ -39,6 +41,7 @@ final class AppointmentActions
         private readonly DatabaseClock $clock,
         private readonly AppointmentConsultations $consultations,
         private readonly RecordsAudit $audit,
+        private readonly ClinicAccess $clinics,
     ) {}
 
     /** @param  string|false|null  $expectedEligibility  the outcome the caller was shown (null: nothing to refund); false: no guard */
@@ -130,6 +133,85 @@ final class AppointmentActions
             $this->recordAnswer('appointments.declined', $appointment);
             $this->notices->declined($appointment);
         });
+    }
+
+    /**
+     * A clinic manager waives the reservation fee of a booking that waits for it (booking fees increment 12, booking-fees-design.md
+     * section 5). The booking is confirmed with nothing paid online and everything due at the clinic; its open payment is closed, and
+     * money that still arrives is an extra charge Finance returns in full (D-10d). Judged on the locked row. No withdrawal.
+     */
+    public function waiveFee(string $appointmentId, User $actor, FeeWaiverReason $reason): Appointment
+    {
+        abort_unless($this->slots->bookingSettingsEnabled(), 404);
+
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason) {
+            if (! $this->mayGrantWaiver($actor, $appointment)) {
+                $this->refuse($actor, $appointment);
+            }
+            $refusal = $this->waiverRefusal($appointment);
+            if ($refusal !== null) {
+                throw new InvalidAppointmentTransition($refusal[1], $refusal[0], ['current_status' => [$appointment->status]]);
+            }
+            $waiver = ['source' => 'STAFF', 'reason_code' => $reason->value,
+                'amount_waived' => (int) DB::table('appointment_terms')->where('appointment_id', $appointment->id)->value('reservation_fee')];
+            DB::table('reservation_fee_waivers')->insert(['appointment_id' => $appointment->id, ...$waiver, 'authorized_by' => $actor->id]);
+            $appointment->forgetPaymentChoice();
+            $this->states->apply($appointment, AppointmentStatus::Confirmed, $actor, $this->actorType(CancellationParty::Clinic), 'FEE_WAIVED');
+            AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE')->update(['status' => 'CONVERTED', 'updated_at' => now()]);
+            $slotId = $appointment->getAttribute('doctor_availability_slot_id');
+            if (is_string($slotId)) {
+                $this->slots->markBooked($slotId);
+            }
+            $this->audit->record('appointments.fee_waived', 'appointment', $appointment->id, $waiver,
+                clinicId: ClinicLocation::whereKey($appointment->clinic_location_id)->value('clinic_id'));
+            $this->refunds->closeOpenPayments($appointment->id);
+            $this->notices->confirmed($appointment, 'The clinic waived the reservation fee. Your appointment is confirmed.');
+
+            return $appointment;
+        });
+    }
+
+    /** Whether waiveFee() would be accepted from this user now. Reads only. */
+    public function mayWaive(User $user, Appointment $appointment): bool
+    {
+        // Asked only of a booking that waits for payment, so other reads cost nothing more.
+        return $appointment->status === AppointmentStatus::PendingPayment->value && $this->slots->bookingSettingsEnabled()
+            && $this->mayGrantWaiver($user, $appointment) && $this->waiverRefusal($appointment) === null;
+    }
+
+    /**
+     * A member of the appointment's location whose clinic role holds the permission, never for their own booking, that of someone they act
+     * for, or one they made. No global role passes.
+     */
+    private function mayGrantWaiver(User $user, Appointment $appointment): bool
+    {
+        return $appointment->clinic_location_id !== null
+            && $this->clinics->memberAllowsAtLocation($user, 'appointments.waive_fee', $appointment->clinic_location_id)
+            && $appointment->getAttribute('booked_by_user_id') !== $user->id
+            && ! $this->access->mayActForPatient($user, $appointment->patient_profile_id);
+    }
+
+    /** @return array{0: string, 1: string}|null reason code and message when this booking's fee cannot be waived now */
+    private function waiverRefusal(Appointment $appointment): ?array
+    {
+        if (DB::table('reservation_fee_waivers')->where('appointment_id', $appointment->id)->exists()) {
+            return ['already_waived', 'The reservation fee of this booking was already waived or reduced.'];
+        }
+        if ($appointment->status !== AppointmentStatus::PendingPayment->value) {
+            return ['not_awaiting_payment', 'This appointment is not waiting for a payment.'];
+        }
+        if (! AppointmentSlotReservation::query()->where('appointment_id', $appointment->id)->where('status', 'ACTIVE')->where('expires_at', '>', CarbonImmutable::now())->exists()) {
+            return ['hold_expired', 'The time held for this booking has ended. The patient can book again.'];
+        }
+        if ($appointment->starts_at->lte(CarbonImmutable::now())) {
+            return ['appointment_started', 'This appointment has already started.'];
+        }
+        // Only a booking whose accepted terms leave the rest to the clinic: one paid in full online keeps the choice its patient made.
+        if (! $appointment->paysReservationFeeOnly()) {
+            return ['nothing_to_waive', 'This booking has no reservation fee to waive.'];
+        }
+
+        return null;
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace App\Modules\Appointments\Http\Controllers;
 
 use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Enums\FeeWaiverReason;
 use App\Modules\Appointments\Enums\PaymentChoice;
 use App\Modules\Appointments\Http\Requests\AnswerBookingRequest;
 use App\Modules\Appointments\Http\Requests\AnswerRescheduleProposalRequest;
@@ -14,6 +15,7 @@ use App\Modules\Appointments\Http\Requests\HandleAppointmentRequest;
 use App\Modules\Appointments\Http\Requests\ListAppointmentsRequest;
 use App\Modules\Appointments\Http\Requests\ProposeRescheduleRequest;
 use App\Modules\Appointments\Http\Requests\RescheduleAppointmentRequest;
+use App\Modules\Appointments\Http\Requests\WaiveFeeRequest;
 use App\Modules\Appointments\Http\Resources\AppointmentDetailResource;
 use App\Modules\Appointments\Http\Resources\AppointmentResource;
 use App\Modules\Appointments\Http\Resources\AwaitingAnswerResource;
@@ -205,6 +207,22 @@ final class AppointmentsController
     public function decline(AnswerBookingRequest $request, string $id): JsonResponse
     {
         return $this->respond($request, $this->actions->decline($id, $this->user($request)));
+    }
+
+    /**
+     * Waive the reservation fee (the clinic manager of the location).
+     *
+     * Needs an `Idempotency-Key`. Only for a PENDING_PAYMENT booking that pays its reservation fee alone online (`payment_choice`
+     * `RESERVATION_FEE`), while its time is held: it becomes CONFIRMED with nothing paid online and the whole consultation fee in
+     * `due_at_clinic`, and an open payment is closed (money that still arrives is returned in full by Finance). It cannot be withdrawn.
+     * 404 while clinic booking settings are not switched on, or without standing; 403 without `appointments.waive_fee` at the location,
+     * or for your own booking or that of someone you act for. `409 INVALID_STATE_TRANSITION` with reason_code `already_waived`,
+     * `not_awaiting_payment`, `hold_expired`, `appointment_started` or `nothing_to_waive`; `409 CONCURRENT_MODIFICATION`: retry with the
+     * same key.
+     */
+    public function waiveFee(WaiveFeeRequest $request, string $id): JsonResponse
+    {
+        return $this->respond($request, $this->actions->waiveFee($id, $this->user($request), FeeWaiverReason::from((string) $request->validated('reason_code'))));
     }
 
     /** Record that the patient has arrived (clinic or doctor, on the day). Needs an `Idempotency-Key`. */

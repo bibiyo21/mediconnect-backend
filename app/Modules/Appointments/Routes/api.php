@@ -24,6 +24,7 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->prefix('ap
     }
     Route::post('{id}/approve', [AppointmentsController::class, 'approve'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/decline', [AppointmentsController::class, 'decline'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
+    Route::post('{id}/fee-waiver', [AppointmentsController::class, 'waiveFee'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/check-in', [AppointmentsController::class, 'checkIn'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/complete', [AppointmentsController::class, 'complete'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);
     Route::post('{id}/no-show', [AppointmentsController::class, 'noShow'])->whereUuid('id')->middleware(['throttle:appointment-write', 'idempotent']);

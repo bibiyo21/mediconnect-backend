@@ -2,16 +2,22 @@
 
 use App\Modules\Administration\Contracts\Settings;
 use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Enums\FeeWaiverReason;
 use App\Modules\Appointments\Enums\PaymentChoice;
+use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
 use App\Modules\Appointments\Services\HoldTerms;
+use App\Modules\Clinics\Models\ClinicMember;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentMethod;
 use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Exceptions\PaymentNotAllowed;
 use App\Modules\Payments\Services\PaymentCheckout;
 use App\Modules\Payments\Services\PaymentSettlement;
+use App\Modules\Rbac\Contracts\AssignsRoles;
+use App\Modules\Rbac\Enums\Role;
 use App\Modules\Scheduling\Exceptions\SlotBusy;
 use App\Modules\Scheduling\Exceptions\SlotUnavailable;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
@@ -34,6 +40,7 @@ use Illuminate\Support\Str;
  */
 
 const RF_MIGRATION = 'database/migrations/2027_01_19_060000_require_the_online_money_before_confirming.php';
+const RF_WAIVER_MIGRATION = 'database/migrations/2027_01_20_060000_let_a_staff_waiver_confirm.php';
 
 beforeEach(function () {
     config(['database.connections.pgsql_second' => config('database.connections.pgsql'), 'appointments.lock_timeout_ms' => 3000]);
@@ -175,14 +182,18 @@ it('leaves bookings that ask nothing online as they were: no terms, pay at the c
 
 it('goes down and up, keeping the rows and refusing again', function () {
     $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_MIGRATION, '--force' => true]);
+    // The later migration replaces the function; it goes down first and comes back last.
+    $later = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_WAIVER_MIGRATION, '--force' => true]);
     $rows = fn () => [DB::table('appointments')->get()->all(), DB::table('appointment_terms')->get()->all()];
     $before = $rows();
 
+    $later('migrate:rollback');
     $run('migrate:rollback');
     expect(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeFalse()
         ->and(Schema::hasTable('appointment_terms'))->toBeTrue();
     rfr_status($this->appointment, 'PENDING_PAYMENT');
     $run('migrate');
+    $later('migrate');
 
     expect(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeTrue()
         ->and($rows()[1])->toEqual($before[1]);
@@ -236,4 +247,142 @@ it('refunds the whole fee exactly once when a cancel races the capture', functio
     $confirmedFirst = DB::table('appointment_status_history')->where('to_status', 'CONFIRMED')->exists();
     expect(DB::table('refunds')->get(['reason_code', 'amount'])->map(fn (object $r) => (array) $r)->all())
         ->toBe([['reason_code' => $confirmedFirst ? 'PATIENT_CANCELLATION' : 'CAPTURE_ON_CANCELLED_BOOKING', 'amount' => 20000]]);
+});
+
+/* Booking fees increment 12: a staff waiver is the one thing that may stand in for the captured money. */
+
+function rfr_waiver(string $appointmentId, array $values = []): void
+{
+    DB::table('reservation_fee_waivers')->insert(['appointment_id' => $appointmentId, 'source' => 'STAFF', 'reason_code' => 'GOODWILL', 'amount_waived' => 20000,
+        'authorized_by' => test()->user->id, ...$values]);
+}
+
+/** A manager of the clinic the booking is at. */
+function rfr_manager(): User
+{
+    $manager = account();
+    app(AssignsRoles::class)->assign($manager, Role::ClinicManager);
+    $clinic = DB::table('clinic_locations')->where('id', DB::table('appointments')->where('id', test()->appointment)->value('clinic_location_id'))->value('clinic_id');
+    (new ClinicMember)->forceFill(['clinic_id' => $clinic, 'user_id' => $manager->id, 'member_role' => 'CLINIC_MANAGER', 'status' => 'ACTIVE', 'joined_at' => now()])->save();
+
+    return $manager->refresh();
+}
+
+function rfr_waive(User $manager): Closure
+{
+    $appointment = test()->appointment;
+    $id = $manager->id;
+
+    return fn () => app(AppointmentActions::class)->waiveFee($appointment, User::findOrFail($id), FeeWaiverReason::Goodwill)->status;
+}
+
+it('lets a staff waiver of the whole reservation fee stand in for the money, and nothing else', function (array $waiver, bool $allowed) {
+    rfr_waiver($this->appointment, $waiver);
+
+    expect(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBe(! $allowed);
+})->with([
+    'a staff waiver of the fee' => [[], true],
+    'a follow-up rule waiver' => [['source' => 'POLICY', 'reason_code' => 'FOLLOW_UP', 'authorized_by' => null], false],
+    'a part of the fee' => [['amount_waived' => 19999], false],
+    'more than the fee' => [['amount_waived' => 20001], false],
+]);
+
+it('lets no staff waiver open a booking to be paid in full online, nor another booking', function () {
+    [$full] = rfr_book($this->slots[1], patient_account(), PaymentChoice::FullOnline);
+    rfr_waiver($full);
+    expect(rfr_refused(fn () => rfr_status($full, 'CONFIRMED')))->toBeTrue()
+        ->and(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeTrue();
+});
+
+it('takes no staff waiver with a reason outside the list', function () {
+    expect(fn () => DB::transaction(fn () => rfr_waiver($this->appointment, ['reason_code' => 'DIABETES'])))
+        ->toThrow(QueryException::class, 'reservation_fee_waivers_values_reason_check');
+});
+
+it('waives once when two managers do it at the same moment', function () {
+    $results = wi_race([rfr_waive(rfr_manager()), rfr_waive(rfr_manager())]);
+
+    expect(wi_outcomes($results))->toContain('ok', InvalidAppointmentTransition::class)
+        ->and(DB::table('reservation_fee_waivers')->count())->toBe(1)
+        ->and(DB::table('appointment_status_history')->where('to_status', 'CONFIRMED')->count())->toBe(1);
+});
+
+it('ends with the fee either paid or waived when the two race, never both kept', function () {
+    $results = wi_race([rfr_sync($this->payment->id), rfr_waive(rfr_manager())]);
+
+    expect($results[0])->toHaveKey('ok')->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED')->and(DB::table('payments')->value('status'))->toBe('PAID');
+    if (DB::table('reservation_fee_waivers')->exists()) {
+        expect($results[1])->toHaveKey('ok')
+            ->and(DB::table('refunds')->get(['reason_code', 'amount', 'status'])->map(fn (object $r) => (array) $r)->all())->toBe([['reason_code' => 'SERVICE_ISSUE', 'amount' => 20000, 'status' => 'REQUESTED']])
+            ->and(DB::table('financial_ledger')->where('direction', 'C')->pluck('account_type')->all())->toBe(['REFUND_PAYABLE']);
+    } else {
+        expect($results[1]['error'])->toBe(InvalidAppointmentTransition::class)->and(DB::table('refunds')->count())->toBe(0);
+        rfr_captured_once();
+    }
+});
+
+it('gives no waiver to a hold that has ended, whichever of waiver and expiry runs first', function () {
+    DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['expires_at' => now()->subSecond()]);
+
+    $results = wi_race([rfr_waive(rfr_manager()), fn () => app(SlotHolds::class)->expireDue()]);
+
+    expect($results[0]['error'])->toBe(InvalidAppointmentTransition::class)->and($results[1])->toHaveKey('ok')
+        ->and(DB::table('appointments')->value('status'))->toBe('EXPIRED')->and(DB::table('reservation_fee_waivers')->count())->toBe(0);
+});
+
+it('keeps one outcome when a cancel races the waiver', function () {
+    $appointment = $this->appointment;
+    $userId = $this->user->id;
+
+    $results = wi_race([rfr_waive(rfr_manager()), fn () => app(AppointmentActions::class)->cancel($appointment, User::findOrFail($userId), CancellationReason::Other)->status]);
+
+    expect($results[1])->toHaveKey('ok')->and(DB::table('appointments')->value('status'))->toBe('CANCELLED')
+        ->and(DB::table('reservation_fee_waivers')->count())->toBe(isset($results[0]['ok']) ? 1 : 0)->and(DB::table('refunds')->count())->toBe(0);
+    // The money that was on its way still goes back in full.
+    rfr_sync($this->payment->id)();
+    expect(DB::table('refunds')->get(['reason_code', 'amount'])->map(fn (object $r) => (array) $r)->all())->toBe([['reason_code' => 'CAPTURE_ON_CANCELLED_BOOKING', 'amount' => 20000]]);
+});
+
+it('leaves nothing payable when a payment start races the waiver', function () {
+    DB::table('payments')->where('id', $this->payment->id)->update(['status' => 'FAILED']);
+    $appointment = $this->appointment;
+    $userId = $this->user->id;
+
+    $results = wi_race([rfr_waive(rfr_manager()), fn () => app(PaymentCheckout::class)->start($appointment, PaymentMethod::Gcash, User::findOrFail($userId), null)->id]);
+
+    expect($results[0])->toHaveKey('ok')->and($results[1]['error'] ?? PaymentNotAllowed::class)->toBe(PaymentNotAllowed::class)
+        ->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+    // A payment that got in first is closed by the job the waiver queued.
+    foreach (DB::table('payments')->whereIn('status', PaymentStatus::open())->pluck('id') as $open) {
+        rfr_sync($open)();
+    }
+    expect(DB::table('payments')->whereIn('status', PaymentStatus::open())->count())->toBe(0)->and(DB::table('payment_transactions')->count())->toBe(0);
+});
+
+it('leaves nothing half done when the worker dies during a waiver, and the retry finishes', function () {
+    $waive = rfr_waive(rfr_manager());
+    $crash = true;
+    DB::listen(function ($query) use (&$crash) {
+        if ($crash && str_contains($query->sql, 'insert into "audit_logs"') && in_array('appointments.fee_waived', $query->bindings, true)) {
+            throw new LogicException('died');
+        }
+    });
+
+    expect($waive)->toThrow(LogicException::class)
+        ->and(DB::table('reservation_fee_waivers')->count())->toBe(0)->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT');
+    $crash = false;
+    expect($waive())->toBe('CONFIRMED')->and(DB::table('reservation_fee_waivers')->count())->toBe(1);
+});
+
+it('goes down and up for the waiver rule, and will not go down over a waived booking', function () {
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_WAIVER_MIGRATION, '--force' => true]);
+    $rows = fn () => [DB::table('appointments')->get()->all(), DB::table('appointment_terms')->get()->all()];
+    $before = $rows();
+
+    $run('migrate:rollback');
+    rfr_waiver($this->appointment);
+    expect(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeTrue();
+    $run('migrate');
+    expect($rows())->toEqual($before)->and(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeFalse()
+        ->and(fn () => $run('migrate:rollback'))->toThrow(RuntimeException::class);
 });

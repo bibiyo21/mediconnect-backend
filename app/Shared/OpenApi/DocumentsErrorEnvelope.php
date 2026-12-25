@@ -52,6 +52,8 @@ final class DocumentsErrorEnvelope
         'reschedule_patient_only', 'reschedule_not_confirmed', 'reschedule_started', 'reschedule_window_closed', 'reschedule_other_patient', 'reschedule_other_service', 'reschedule_price_differs',
         // Booking terms, clinic approval and a move against the clinic's rules (booking fees increments 5 to 7).
         'terms_changed', 'not_waiting_approval', 'approval_deadline_passed', 'reschedule_needs_approval', 'reschedule_terms_changed',
+        // A staff waiver of the reservation fee (increment 12).
+        'already_waived', 'appointment_started', 'nothing_to_waive',
         // Completing a visit and recording a no-show.
         'appointment_status_changed', 'not_completable', 'end_consultation', 'too_early', 'join_not_proven',
         // Proposed new times (D-22b).
@@ -125,6 +127,7 @@ final class DocumentsErrorEnvelope
         'POST appointments/{id}/reschedule-proposals/{proposalId}/accept' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, proposal_closed, reschedule_not_confirmed, reschedule_started, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the proposed time can no longer be given), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals/{proposalId}/decline' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only or proposal_closed), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals/{proposalId}/withdraw' => 'INVALID_STATE_TRANSITION (reason_code proposal_provider_only or proposal_closed), or CONCURRENT_MODIFICATION (retry with the same key).',
+        'POST appointments/{id}/fee-waiver' => 'INVALID_STATE_TRANSITION (reason_code already_waived, not_awaiting_payment, hold_expired, appointment_started or nothing_to_waive, with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/approve' => 'INVALID_STATE_TRANSITION (reason_code not_waiting_approval or approval_deadline_passed, both with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/decline' => 'INVALID_STATE_TRANSITION (reason_code not_waiting_approval or approval_deadline_passed, both with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/check-in' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED; reason_code not_appointment_day on another day), or CONCURRENT_MODIFICATION (retry).',

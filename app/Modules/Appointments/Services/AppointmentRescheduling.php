@@ -17,6 +17,7 @@ use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -172,7 +173,9 @@ final class AppointmentRescheduling
         if ($appointment->payer_type === 'HMO' || ($appointment->fee_amount > 0 && ! $appointment->paysAtClinic())) {
             return;
         }
-        $terms = $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now());
+        // A waived fee stays with the booking: what the new time's rules ask as a fee does not count against it (increment 12).
+        $waived = DB::table('reservation_fee_waivers')->where('appointment_id', $appointment->id)->where('source', 'STAFF')->exists();
+        $terms = $this->terms->for($slot, $appointment->patient_profile_id, false, CarbonImmutable::now(), $waived);
         if ($terms === null) {
             return;
         }

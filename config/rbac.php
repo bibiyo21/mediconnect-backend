@@ -12,7 +12,8 @@
  | permissions, which D-32 assigns to MEDICAL_ADMIN and ADMIN only, and
  | `payouts.process` (owner decision 2026-12-09: only FINANCE_OFFICER moves
  | payout money; SUPER_ADMIN keeps `payouts.view`)
- | and `clinics.manage_booking_policy` (booking-fees-design.md section 8: a clinic's booking settings are its manager's).
+ | and `clinics.manage_booking_policy`, `appointments.approve` and `appointments.waive_fee` (booking-fees-design.md section 8: a clinic's
+ | booking settings, approvals and waivers are its own people's).
  */
 
 return [
@@ -50,6 +51,7 @@ return [
         'appointments.reschedule',
         'appointments.complete',
         'appointments.approve',
+        'appointments.waive_fee',
         'walkins.register',
         'walkins.view',
         'walkins.manage_queue',
@@ -115,6 +117,7 @@ return [
         'payouts.process',
         'clinics.manage_booking_policy',
         'appointments.approve',
+        'appointments.waive_fee',
     ],
 
     /*
@@ -277,6 +280,7 @@ return [
             'appointments.reschedule' => 'AC',
             'appointments.complete' => 'AC',
             'appointments.approve' => 'AC',
+            'appointments.waive_fee' => 'AC',
             'walkins.register' => 'AC',
             'walkins.view' => 'AC',
             'walkins.manage_queue' => 'AC',

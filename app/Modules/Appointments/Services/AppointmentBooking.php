@@ -120,8 +120,10 @@ final class AppointmentBooking
             throw ValidationException::withMessages(['payment_choice' => [$choice === PaymentChoice::Clinic ? 'This visit cannot be paid at the clinic.' : 'This visit cannot be paid that way.']]);
         }
         if ($choice === PaymentChoice::Clinic) {
-            $this->assertBelowLimits(Appointment::query()->whereExists(fn ($terms) => $terms->from('appointment_terms')
-                ->whereColumn('appointment_terms.appointment_id', 'appointments.id')->where('payment_choice', PaymentChoice::Clinic->value)),
+            // Also those a staff waiver turned into one (increment 12).
+            $this->assertBelowLimits(Appointment::query()->where(fn (Builder $unpaid) => $unpaid
+                ->whereExists(fn ($terms) => $terms->from('appointment_terms')->whereColumn('appointment_terms.appointment_id', 'appointments.id')->where('payment_choice', PaymentChoice::Clinic->value))
+                ->orWhereExists(fn ($waiver) => $waiver->from('reservation_fee_waivers')->whereColumn('reservation_fee_waivers.appointment_id', 'appointments.id')->where('source', 'STAFF'))),
                 $actor, $hold->patient_profile_id, 'appointments.unpaid_limits', 'payment_choice', 'appointments to pay at the clinic', 'Cancel one, or pay for this one online.');
         }
         $policy = $this->policy($slot->policy);

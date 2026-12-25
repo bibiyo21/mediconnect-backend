@@ -13344,6 +13344,160 @@
                 ]
             }
         },
+        "/appointments/{id}/fee-waiver": {
+            "post": {
+                "operationId": "appointments.waiveFee",
+                "description": "Needs an `Idempotency-Key`. Only for a PENDING_PAYMENT booking that pays its reservation fee alone online (`payment_choice`\n`RESERVATION_FEE`), while its time is held: it becomes CONFIRMED with nothing paid online and the whole consultation fee in\n`due_at_clinic`, and an open payment is closed (money that still arrives is returned in full by Finance). It cannot be withdrawn.\n404 while clinic booking settings are not switched on, or without standing; 403 without `appointments.waive_fee` at the location,\nor for your own booking or that of someone you act for. `409 INVALID_STATE_TRANSITION` with reason_code `already_waived`,\n`not_awaiting_payment`, `hold_expired`, `appointment_started` or `nothing_to_waive`; `409 CONCURRENT_MODIFICATION`: retry with the\nsame key.",
+                "summary": "Waive the reservation fee (the clinic manager of the location)",
+                "tags": [
+                    "Appointments"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WaiveFeeRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/AppointmentResource"
+                                        },
+                                        "meta": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code already_waived, not_awaiting_payment, hold_expired, appointment_started or nothing_to_waive, with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/appointments/{id}/check-in": {
             "post": {
                 "operationId": "appointments.checkIn",
@@ -42632,6 +42786,9 @@
                             "approval_deadline_passed",
                             "reschedule_needs_approval",
                             "reschedule_terms_changed",
+                            "already_waived",
+                            "appointment_started",
+                            "nothing_to_waive",
                             "appointment_status_changed",
                             "not_completable",
                             "end_consultation",
@@ -42736,6 +42893,18 @@
                     "request_id"
                 ],
                 "title": "ErrorEnvelope"
+            },
+            "FeeWaiverReason": {
+                "type": "string",
+                "description": "Why a clinic manager waived a reservation fee (booking fees increment 12). Codes only: none says anything about the patient's health.\n",
+                "enum": [
+                    "FOLLOW_UP_VISIT",
+                    "ONLINE_PAYMENT_NOT_POSSIBLE",
+                    "CLINIC_ERROR",
+                    "GOODWILL",
+                    "OTHER"
+                ],
+                "title": "FeeWaiverReason"
             },
             "ForgotPasswordRequest": {
                 "type": "object",
@@ -49914,6 +50083,19 @@
                     "reason"
                 ],
                 "title": "VoidClinicPaymentRequest"
+            },
+            "WaiveFeeRequest": {
+                "type": "object",
+                "description": "A staff waiver: a listed reason, never free text. Whether the caller manages this appointment's location is judged on the locked row.",
+                "properties": {
+                    "reason_code": {
+                        "$ref": "#/components/schemas/FeeWaiverReason"
+                    }
+                },
+                "required": [
+                    "reason_code"
+                ],
+                "title": "WaiveFeeRequest"
             },
             "WalkInEntryResource": {
                 "anyOf": [

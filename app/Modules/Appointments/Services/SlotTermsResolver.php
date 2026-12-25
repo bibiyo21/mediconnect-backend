@@ -31,15 +31,17 @@ final class SlotTermsResolver
     /**
      * The terms in force at $at, the time the slot was read at. Null while the platform switch is off: there are then no terms to accept.
      *
+     * @param  bool  $feeWaived  the booking's reservation fee was waived by staff: the terms without any (increment 12)
+     *
      * @throws SlotUnavailable a free visit of a clinic that approves by hand starts too soon for it to answer
      */
-    public function for(BookableSlot $slot, string $patientProfileId, bool $hmo, CarbonImmutable $at): ?SlotTerms
+    public function for(BookableSlot $slot, string $patientProfileId, bool $hmo, CarbonImmutable $at, bool $feeWaived = false): ?SlotTerms
     {
         $policy = $this->slots->bookingPolicy($slot, $at);
         if ($policy === null) {
             return null;
         }
-        $rules = $policy->rules;
+        $rules = $feeWaived ? [...$policy->rules, 'reservation_fee_type' => null] : $policy->rules;
         // Looked up only where it can change something: a self-pay visit with a price, a fee and a rule that reduces it.
         $proof = ! $hmo && $slot->feeAmount > 0 && in_array($rules['followup_rule'], ['REDUCED', 'WAIVED'], true)
             && in_array($rules['reservation_fee_type'], ['FIXED', 'PERCENT'], true)

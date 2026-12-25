@@ -3,9 +3,11 @@
 namespace App\Modules\Appointments\Models;
 
 use App\Modules\Appointments\Enums\AppointmentStatus;
+use App\Modules\Appointments\Enums\PaymentChoice;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -53,6 +55,11 @@ class Appointment extends Model
 
     private ?string $paymentChoice = null;
 
+    public function forgetPaymentChoice(): void
+    {
+        $this->paymentChoice = null;
+    }
+
     /** To be paid at the clinic (booking fees increment 7): no money was taken, so nothing can be refunded. */
     public function paysAtClinic(): bool
     {
@@ -65,18 +72,30 @@ class Appointment extends Model
         return $this->paymentChoice() === 'RESERVATION_FEE';
     }
 
-    /** What the accepted terms leave for the clinic, in minor units: nothing once the visit will not take place. */
+    /** What is left for the clinic under the accepted terms, in minor units: nothing once the visit will not take place. */
     public function dueAtClinic(): int
     {
         $terms = DB::table('appointment_terms')->where('appointment_id', $this->id)->first(['total_due', 'online_due']);
 
-        return $terms === null || AppointmentStatus::from($this->status)->isOff() ? 0 : (int) $terms->total_due - (int) $terms->online_due;
+        // A booking to be paid at the clinic, also by a staff waiver, pays nothing online.
+        return $terms === null || AppointmentStatus::from($this->status)->isOff() ? 0 : (int) $terms->total_due - ($this->paysAtClinic() ? 0 : (int) $terms->online_due);
     }
 
-    /** As accepted when booking, '' when none was. Read once: the choice never changes. */
+    /**
+     * As accepted when booking, '' when none was; CLINIC once a clinic manager waived the reservation fee (increment 12). Read once per
+     * instance; the waiver calls forgetPaymentChoice() after it writes.
+     */
     private function paymentChoice(): string
     {
-        return $this->paymentChoice ??= (string) DB::table('appointment_terms')->where('appointment_id', $this->id)->value('payment_choice');
+        if ($this->paymentChoice === null) {
+            $terms = DB::table('appointment_terms')->where('appointment_terms.appointment_id', $this->id)
+                ->leftJoin('reservation_fee_waivers', fn (JoinClause $join) => $join->on('reservation_fee_waivers.appointment_id', '=', 'appointment_terms.appointment_id')
+                    ->where('source', 'STAFF'))
+                ->first(['payment_choice', 'source']);
+            $this->paymentChoice = $terms?->source !== null ? PaymentChoice::Clinic->value : (string) $terms?->payment_choice;
+        }
+
+        return $this->paymentChoice;
     }
 
     /** What `free_cancel_until` becomes if a proposed time is accepted now (D-22b): a passed cutoff of an unflagged paid booking stays. */

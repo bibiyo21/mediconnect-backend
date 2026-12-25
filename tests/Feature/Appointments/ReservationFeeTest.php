@@ -1,11 +1,14 @@
 <?php
 
 use App\Modules\Administration\Contracts\Settings;
+use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Services\PaymentSettlement;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Scheduling\Services\SlotHolds;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Support\Facades\DB;
@@ -405,4 +408,249 @@ it('uses the same number of queries for one reservation-fee booking and for seve
     rf_confirmed(2);
 
     expect(query_count($list))->toBe($one);
+});
+
+/*
+ * Booking fees increment 12: the clinic manager waives the reservation fee of a booking that waits for it. The booking is then confirmed
+ * with nothing paid online and all of it due at the clinic.
+ */
+
+function rf_waive(array $headers, string $id, array $body = ['reason_code' => 'GOODWILL'], ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/appointments/{$id}/fee-waiver", $body, [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+function rf_waivers(): array
+{
+    return DB::table('reservation_fee_waivers')->get(['appointment_id', 'source', 'amount_waived', 'reason_code'])->map(fn (object $row) => (array) $row)->all();
+}
+
+/** Makes the account a patient too, with a profile of their own. */
+function rf_as_patient(User $user): PatientProfile
+{
+    app(RoleAssignment::class)->assignApproved($user, Role::Patient);
+
+    return PatientProfile::query()->where('user_id', $user->id)->first()
+        ?? PatientProfile::factory()->create(['user_id' => $user->id, 'first_name' => 'Ben', 'last_name' => 'Reyes', 'date_of_birth' => '1990-05-01']);
+}
+
+it('waives the fee for the clinic manager: confirmed, nothing paid online, the whole fee due at the clinic, and recorded', function () {
+    rf_policy();
+    $case = rf_book();
+    $id = $case['appointment'];
+    expect(rf_show($id, $this->manager)->json('data.allowed_actions'))->toContain('waive_fee');
+
+    $answer = rf_waive($this->manager, $id)->assertOk()->assertJsonPath('data.status', 'CONFIRMED')
+        ->assertJsonPath('data.due_at_clinic', ['amount' => 65000, 'currency' => 'PHP'])->json('data');
+
+    expect($answer)->not->toHaveKey('paid_online')->not->toHaveKey('due_online')->and($answer['hold_expires_at'])->toBeNull()
+        ->and(rf_waivers())->toBe([['appointment_id' => $id, 'source' => 'STAFF', 'amount_waived' => 20000, 'reason_code' => 'GOODWILL']])
+        ->and(DB::table('reservation_fee_waivers')->value('authorized_by'))->toBe(DB::table('clinic_members')->where('member_role', 'CLINIC_MANAGER')->value('user_id'))
+        ->and(DB::table('appointment_status_history')->where('appointment_id', $id)->where('to_status', 'CONFIRMED')->get(['actor_type', 'reason'])->map(fn (object $r) => (array) $r)->all())
+        ->toBe([['actor_type' => 'STAFF', 'reason' => 'FEE_WAIVED']])
+        ->and(DB::table('appointment_slot_reservations')->where('id', $case['hold'])->value('status'))->toBe('CONVERTED')
+        ->and(DB::table('doctor_availability_slots')->where('id', $this->slots[0])->value('status'))->toBe('BOOKED');
+    $audit = DB::table('audit_logs')->where('action', 'appointments.fee_waived')->sole();
+    expect((string) json_encode($audit))->toContain('GOODWILL', '20000')->and($audit->clinic_id)->toBe($this->clinicId);
+    // The patient is told, with no amount in the notice.
+    expect(DB::table('notifications')->where('type', 'appointments.confirmed')->count())->toBeGreaterThan(0);
+
+    $mine = rf_show($id)->json('data');
+    expect($mine['allowed_actions'])->not->toContain('pay')->not->toContain('waive_fee')->and($mine['due_at_clinic']['amount'])->toBe(65000)
+        ->and($mine['cancellation_preview']['refund_eligibility'])->toBeNull()
+        ->and(rf_show($id, $this->manager)->json('data.allowed_actions'))->not->toContain('waive_fee');
+    rf_pay($id)->assertStatus(409)->assertJsonPath('reason_code', 'not_awaiting_payment');
+    expect(DB::table('payments')->count())->toBe(0)->and(rf_ledger())->toBe([]);
+});
+
+it('records it once: the same key answers again, a new one is refused', function () {
+    rf_policy();
+    $id = rf_book()['appointment'];
+    $key = (string) Str::uuid7();
+
+    $first = rf_waive($this->manager, $id, key: $key)->assertOk()->json('data');
+    rf_waive($this->manager, $id, key: $key)->assertOk()->assertJsonPath('data', $first);
+    rf_waive($this->manager, $id)->assertStatus(409)->assertJsonPath('reason_code', 'already_waived');
+
+    expect(rf_waivers())->toHaveCount(1)->and(DB::table('audit_logs')->where('action', 'appointments.fee_waived')->count())->toBe(1);
+});
+
+it('lets nobody else waive it', function (string $who, int $status) {
+    rf_policy();
+    $id = rf_book()['appointment'];
+    $headers = match ($who) {
+        'clinic staff' => clinic_member($this->clinicId, Role::ClinicStaff)[1],
+        'the doctor' => $this->doctorHeaders,
+        'the patient' => $this->headers,
+        'a super admin' => bearer(enroll_mfa(account(Role::SuperAdmin))[2]),
+        'an admin' => bearer(enroll_mfa(account(Role::Admin))[2]),
+        'finance' => bearer(enroll_mfa(account(Role::FinanceOfficer))[2]),
+        'a manager of another clinic' => clinic_with_manager('Reyes Clinic')[2],
+        'a manager of another location' => clinic_member($this->clinicId, Role::ClinicManager, add_location($this->clinicId, tap($this->manager, fn () => app('auth')->forgetGuards())))[1],
+    };
+
+    rf_waive($headers, $id)->assertStatus($status);
+
+    expect(rf_waivers())->toBe([])->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT');
+})->with([
+    ['clinic staff', 403], ['the doctor', 403], ['the patient', 403], ['a super admin', 403], ['an admin', 403], ['finance', 403],
+    ['a manager of another clinic', 404], ['a manager of another location', 404],
+]);
+
+it('lets a manager waive neither their own fee nor that of someone they act for', function (string $whose) {
+    rf_policy();
+    [$member, $headers] = clinic_member($this->clinicId, Role::ClinicManager);
+    $profile = rf_as_patient($member);
+    $body = [];
+    if ($whose === 'their dependant') {
+        app('auth')->forgetGuards();
+        $body['patient_profile_id'] = $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Reyes', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+            'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], [...$headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.id');
+    }
+    app('auth')->forgetGuards();
+    $hold = $this->postJson('/api/v1/availability/holds', ['slot_id' => $this->slots[0], ...$body], [...$headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.reservation_id');
+    app('auth')->forgetGuards();
+    $hash = $this->getJson("/api/v1/availability/holds/{$hold}/terms", $headers)->assertOk()->json('data.terms_hash');
+    app('auth')->forgetGuards();
+    $id = $this->postJson('/api/v1/appointments', ['reservation_id' => $hold, 'payer_type' => 'SELF_PAY', 'payment_choice' => 'RESERVATION_FEE', 'accepted_terms' => $hash],
+        [...$headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.id');
+
+    rf_waive($headers, $id)->assertForbidden();
+    expect(rf_show($id, $headers)->json('data.allowed_actions'))->not->toContain('waive_fee')->and(rf_waivers())->toBe([]);
+    // A colleague may.
+    rf_waive($this->manager, $id)->assertOk();
+    expect($profile->id)->not->toBeEmpty();
+})->with(['their own', 'their dependant']);
+
+it('takes one of the listed reasons only', function (array $body) {
+    rf_policy();
+    $id = rf_book()['appointment'];
+
+    rf_waive($this->manager, $id, $body)->assertStatus(422)->assertJsonValidationErrors('reason_code');
+    expect(rf_waivers())->toBe([]);
+})->with([[[]], [['reason_code' => 'FOLLOW_UP']], [['reason_code' => 'HYPERTENSION']]]);
+
+it('takes every listed reason', function (string $reason) {
+    rf_policy();
+    $id = rf_book()['appointment'];
+
+    rf_waive($this->manager, $id, ['reason_code' => $reason])->assertOk();
+    expect(rf_waivers()[0]['reason_code'])->toBe($reason);
+})->with(['FOLLOW_UP_VISIT', 'ONLINE_PAYMENT_NOT_POSSIBLE', 'CLINIC_ERROR', 'GOODWILL', 'OTHER']);
+
+it('refuses a booking that is not waiting for its reservation fee', function (string $case, string $reason) {
+    rf_policy();
+    $booked = rf_book(choice: $case === 'paid in full online' ? 'FULL_ONLINE' : 'RESERVATION_FEE');
+    $id = $booked['appointment'];
+    match ($case) {
+        'after the payment' => rf_paid(rf_pay($id)->assertCreated()->json('data.id')),
+        'hold ended, not swept' => $this->travel(11)->minutes(),
+        'hold swept' => [$this->travel(11)->minutes(), app(SlotHolds::class)->expireDue()],
+        'cancelled' => rf_act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk(),
+        'already reduced by the follow-up rule' => DB::table('reservation_fee_waivers')->insert(['appointment_id' => $id, 'source' => 'POLICY', 'reason_code' => 'FOLLOW_UP', 'amount_waived' => 10000]),
+        'paid in full online' => null,
+    };
+    $before = DB::table('appointments')->value('status');
+    $manager = $this->manager;
+
+    rf_waive($manager, $id)->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION')->assertJsonPath('reason_code', $reason);
+
+    expect(DB::table('appointments')->value('status'))->toBe($before)->and(DB::table('reservation_fee_waivers')->where('source', 'STAFF')->count())->toBe(0)
+        ->and(rf_show($id, $manager)->json('data.allowed_actions'))->not->toContain('waive_fee');
+})->with([
+    ['after the payment', 'not_awaiting_payment'], ['hold ended, not swept', 'hold_expired'], ['hold swept', 'not_awaiting_payment'],
+    ['cancelled', 'not_awaiting_payment'], ['already reduced by the follow-up rule', 'already_waived'], ['paid in full online', 'nothing_to_waive'],
+]);
+
+it('refuses a booking made without accepted terms', function () {
+    rf_policy();
+    $id = rf_post(rf_hold($this->slots[0]))->assertCreated()->json('data.id');
+
+    rf_waive($this->manager, $id)->assertStatus(409)->assertJsonPath('reason_code', 'nothing_to_waive');
+});
+
+it('closes the open payment, and returns in full money that arrives after all', function () {
+    rf_policy();
+    $id = rf_book()['appointment'];
+    $payment = rf_pay($id)->assertCreated()->json('data.id');
+
+    rf_waive($this->manager, $id)->assertOk();
+    expect(DB::table('payments')->value('status'))->toBe('CANCELLED');
+    rf_paid($payment);
+
+    expect(DB::table('appointments')->value('status'))->toBe('CONFIRMED')
+        ->and(DB::table('refunds')->get(['amount', 'status', 'reason_code'])->map(fn (object $r) => (array) $r)->all())
+        ->toBe([['amount' => 20000, 'status' => 'REQUESTED', 'reason_code' => 'SERVICE_ISSUE']])
+        // Owed back to the payer: nothing for the doctor, no commission.
+        ->and(rf_ledger())->toBe(['PAYMENT_CAPTURE GATEWAY_CLEARING D 20000', 'PAYMENT_CAPTURE REFUND_PAYABLE C 20000'])
+        ->and(rf_show($id)->json('data.due_at_clinic.amount'))->toBe(65000);
+});
+
+it('asks nothing back and nothing more when a waived booking is cancelled or missed', function (string $event) {
+    rf_policy();
+    $id = rf_book()['appointment'];
+    rf_waive($this->manager, $id)->assertOk();
+    match ($event) {
+        'patient' => rf_act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.refund_eligibility', null),
+        'clinic' => rf_act($this->manager, $id, 'cancel', ['reason' => 'CLINIC_CLOSED'])->assertOk()->assertJsonPath('data.refund_eligibility', null),
+        'no-show' => [$this->travelTo(CarbonImmutable::parse('2027-03-08 09:30', 'Asia/Manila')), rf_act(clinic_member($this->clinicId, Role::ClinicStaff)[1], $id, 'no-show')->assertOk()],
+    };
+
+    expect(DB::table('refunds')->count())->toBe(0)->and(DB::table('appointments')->value('refund_eligibility'))->toBeNull();
+})->with(['patient', 'clinic', 'no-show']);
+
+it('lets the patient move a waived booking while the clinic still takes money there', function (bool $still) {
+    rf_policy();
+    $id = rf_book()['appointment'];
+    rf_waive($this->manager, $id)->assertOk();
+    if (! $still) {
+        DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['pay_at_clinic' => false]);
+    }
+
+    $moved = rf_act($this->headers, $id, 'reschedule', ['reservation_id' => rf_hold($this->slots[3])]);
+
+    $still ? $moved->assertOk()->assertJsonPath('data.due_at_clinic.amount', 65000)
+        : $moved->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
+})->with([true, false]);
+
+it('counts a waived booking among those to be paid at the clinic', function () {
+    config(['appointments.unpaid_limits.upcoming_per_patient' => 1]);
+    rf_policy();
+    rf_waive($this->manager, rf_book()['appointment'])->assertOk();
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['reservation_fee_type' => 'NONE', 'reservation_fee_amount' => null, 'reservation_fee_deductible' => null]);
+    $hold = rf_hold($this->slots[1]);
+
+    rf_post($hold, ['payment_choice' => 'CLINIC', 'accepted_terms' => rf_terms($hold)['terms_hash']])->assertStatus(422)->assertJsonValidationErrors('payment_choice');
+});
+
+it('takes no waiver while the switch is off', function () {
+    rf_policy();
+    $id = rf_book()['appointment'];
+    app(Settings::class)->set('booking.clinic_settings_enabled', false);
+
+    rf_waive($this->manager, $id)->assertNotFound();
+
+    expect(rf_waivers())->toBe([])->and(rf_show($id, $this->manager)->json('data.allowed_actions'))->not->toContain('waive_fee');
+});
+
+it('uses the same number of queries for one waived and one waiting booking and for several', function () {
+    rf_policy();
+    rf_waive($this->manager, rf_book(0)['appointment'])->assertOk();
+    $count = function (): int {
+        app('auth')->forgetGuards();
+        $this->getJson('/api/v1/appointments', $this->headers)->assertOk();
+
+        return query_count(function () {
+            app('auth')->forgetGuards();
+            $this->getJson('/api/v1/appointments', $this->headers)->assertOk();
+        });
+    };
+    rf_book(1);
+    $one = $count();
+    rf_waive($this->manager, rf_book(2)['appointment'])->assertOk();
+    rf_book(3);
+
+    expect($count())->toBe($one);
 });

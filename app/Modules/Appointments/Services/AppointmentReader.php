@@ -24,6 +24,7 @@ use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Facades\DB;
 
 /** Reads are scoped in the query itself, so rows the caller has no standing for are never loaded (rbac-permissions.md §1). */
@@ -132,9 +133,17 @@ final class AppointmentReader
         if ($priced === []) {
             return [];
         }
-        $terms = DB::table('appointment_terms')->whereIn('appointment_id', array_keys($priced))
+        $terms = DB::table('appointment_terms')->whereIn('appointment_terms.appointment_id', array_keys($priced))
             ->whereIn('payment_choice', [PaymentChoice::Clinic->value, PaymentChoice::ReservationFee->value])
-            ->get(['appointment_id', 'payment_choice', 'total_due', 'online_due']);
+            ->leftJoin('reservation_fee_waivers', fn (JoinClause $join) => $join->on('reservation_fee_waivers.appointment_id', '=', 'appointment_terms.appointment_id')
+                ->where('source', 'STAFF'))
+            ->get(['appointment_terms.appointment_id', 'payment_choice', 'total_due', 'online_due', 'source']);
+        // A staff waiver makes it a booking to be paid at the clinic: nothing online, whatever was accepted (increment 12).
+        foreach ($terms as $row) {
+            if ($row->source !== null) {
+                [$row->payment_choice, $row->online_due] = [PaymentChoice::Clinic->value, 0];
+            }
+        }
         $feeOnly = array_values($terms->where('payment_choice', PaymentChoice::ReservationFee->value)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all());
         $held = $feeOnly === [] ? [] : $this->onlinePayments->held($feeOnly);
 
@@ -252,6 +261,9 @@ final class AppointmentReader
         // Asked only of a waiting booking, so other reads cost nothing more.
         if (AppointmentActions::waitingUntil($appointment)?->isFuture() === true && $this->cancellations->approverParty($user, $appointment) !== null) {
             array_push($actions, 'approve', 'decline');
+        }
+        if ($this->cancellations->mayWaive($user, $appointment)) {
+            $actions[] = 'waive_fee';
         }
         $desk = $this->access->providerParty($user, $appointment, 'appointments.cancel');
         // As the desk actions themselves: never on one's own visit, or that of someone one acts for.
