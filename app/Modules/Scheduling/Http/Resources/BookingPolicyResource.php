@@ -15,7 +15,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  */
 final class BookingPolicyResource extends JsonResource
 {
-    /** @return array{scope_type: string, scope_id: string, clinic_location_id: string, version: int, effective_from: string|null, settings: BookingSettingsResource} */
+    /** @return array<string, mixed> */
     public function toArray(Request $request): array
     {
         return [
@@ -28,6 +28,16 @@ final class BookingPolicyResource extends JsonResource
             /** Null when never set. */
             'effective_from' => $this->resource['effective_from'] === null ? null : (string) $this->resource['effective_from'],
             'settings' => new BookingSettingsResource($this->resource['settings']),
+            /**
+             * Sent only when a change is set to start later: its start and the settings it will bring. `settings` above are the ones in force
+             * now (none set, and `effective_from` null, when there are none yet).
+             *
+             * @var array{from: string, settings: BookingSettingsResource}
+             */
+            'planned' => $this->when(isset($this->resource['planned']), fn () => [
+                'from' => (string) $this->resource['planned']['from'],
+                'settings' => new BookingSettingsResource($this->resource['planned']['settings']),
+            ]),
         ];
     }
 }

@@ -22,7 +22,7 @@ use stdClass;
  *
  * @phpstan-import-type Settings from SchedulingPolicies
  *
- * @phpstan-type Current array{scope_type: string, scope_id: string, clinic_location_id: string, version: int, effective_from: string|null, settings: Settings}
+ * @phpstan-type Current array{scope_type: string, scope_id: string, clinic_location_id: string, version: int, effective_from: string|null, settings: Settings, planned?: array{from: string, settings: Settings}}
  */
 final class BookingPolicies
 {
@@ -45,7 +45,8 @@ final class BookingPolicies
     }
 
     /**
-     * The settings in force: every location, set or not, then each service mode in use that has a row.
+     * The settings in force now: every location, set or not, then each service mode in use that has a row. A change that starts later is
+     * named beside them in `planned` (the newest one, if several). One query for both.
      *
      * @param  list<string>  $locationIds
      * @return list<Current>
@@ -53,24 +54,30 @@ final class BookingPolicies
     public function current(array $locationIds): array
     {
         $modes = $this->modes($locationIds, activeOnly: true);
+        $now = CarbonImmutable::now();
         /** @var list<stdClass> $rows */
         $rows = $this->scoped($locationIds, array_keys($modes))
-            ->selectRaw('DISTINCT ON (scope_type, scope_id) *, count(*) OVER (PARTITION BY scope_type, scope_id) AS version')
-            ->orderBy('scope_type')->orderBy('scope_id')
+            ->selectRaw('DISTINCT ON (scope_type, scope_id, later) *, count(*) OVER (PARTITION BY scope_type, scope_id) AS version')
+            ->selectRaw('effective_from > ? AS later', [$this->plannedAfter($now)])
+            ->orderBy('scope_type')->orderBy('scope_id')->orderBy('later')
             // A row that has ended does not hide an older one still in force (review book5 A-1); every row still counts for the version.
-            ->orderByRaw('(effective_until IS NOT NULL AND effective_until <= ?)', [CarbonImmutable::now()])
+            ->orderByRaw('(effective_until IS NOT NULL AND effective_until <= ?)', [$now])
             ->orderByDesc('effective_from')->get()->all();
-        $latest = [];
+        $inForce = $planned = [];
         foreach ($rows as $row) {
-            $latest[$row->scope_type][$row->scope_id] = $row;
+            if ($row->later) {
+                $planned[$row->scope_type][$row->scope_id] = $row;
+            } else {
+                $inForce[$row->scope_type][$row->scope_id] = $row;
+            }
         }
 
         $current = [];
         foreach ($locationIds as $id) {
-            $current[] = $this->view('CLINIC_LOCATION', $id, $id, $latest['CLINIC_LOCATION'][$id] ?? null);
+            $current[] = $this->view('CLINIC_LOCATION', $id, $id, $inForce['CLINIC_LOCATION'][$id] ?? null, $planned['CLINIC_LOCATION'][$id] ?? null);
         }
-        foreach ($latest['SERVICE_MODE'] ?? [] as $id => $row) {
-            $current[] = $this->view('SERVICE_MODE', (string) $id, $modes[$id], $row);
+        foreach (array_keys(($inForce['SERVICE_MODE'] ?? []) + ($planned['SERVICE_MODE'] ?? [])) as $id) {
+            $current[] = $this->view('SERVICE_MODE', (string) $id, $modes[$id], $inForce['SERVICE_MODE'][$id] ?? null, $planned['SERVICE_MODE'][$id] ?? null);
         }
 
         return $current;
@@ -197,13 +204,22 @@ final class BookingPolicies
     private function refuseRowsSetByHand(?stdClass $latest, ?stdClass $inForce): void
     {
         $why = match (true) {
-            $latest !== null && CarbonImmutable::parse($latest->effective_from)->gt(CarbonImmutable::now()->addMinute()) => 'a change planned for later',
+            $latest !== null && CarbonImmutable::parse($latest->effective_from)->gt($this->plannedAfter(CarbonImmutable::now())) => 'a change planned for later',
             $inForce !== null && $inForce->effective_until !== null => 'a temporary change with an end date',
             default => null,
         };
         if ($why !== null) {
             throw ValidationException::withMessages(['scope_id' => ["This cannot be saved yet because {$why} was set up outside this screen."]]);
         }
+    }
+
+    /**
+     * A row that starts after this was planned for later. Saves that follow each other within a second are dated a few seconds ahead, and
+     * those count as in force.
+     */
+    private function plannedAfter(CarbonImmutable $now): CarbonImmutable
+    {
+        return $now->addMinute();
     }
 
     /**
@@ -233,16 +249,21 @@ final class BookingPolicies
     }
 
     /** @return Current */
-    private function view(string $scopeType, string $scopeId, string $locationId, ?stdClass $row): array
+    private function view(string $scopeType, string $scopeId, string $locationId, ?stdClass $row, ?stdClass $later = null): array
     {
         $inForce = $this->inForce($row);
-
-        return [
+        $view = [
             'scope_type' => $scopeType, 'scope_id' => $scopeId, 'clinic_location_id' => $locationId,
-            'version' => (int) ($row->version ?? 0),
+            // Every row of the scope counts, whichever of them is shown.
+            'version' => (int) ($row->version ?? $later->version ?? 0),
             'effective_from' => $inForce === null ? null : $this->iso($inForce->effective_from),
             'settings' => SchedulingPolicies::settings($inForce === null ? [] : [$inForce]),
         ];
+        if ($later !== null) {
+            $view['planned'] = ['from' => $this->iso($later->effective_from), 'settings' => SchedulingPolicies::settings([$later])];
+        }
+
+        return $view;
     }
 
     private function iso(mixed $timestamp): string

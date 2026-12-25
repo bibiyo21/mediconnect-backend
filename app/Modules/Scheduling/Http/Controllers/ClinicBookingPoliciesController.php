@@ -27,7 +27,8 @@ final class ClinicBookingPoliciesController
     /**
      * The booking settings in force.
      *
-     * Every location the caller manages (version 0 when never set), then every service mode that has settings of its own.
+     * Every location the caller manages (version 0 when never set), then every service mode that has settings of its own. A change set to
+     * start later is in `planned`, beside the settings in force now.
      */
     public function index(Request $request, string $clinicId): JsonResponse
     {

@@ -15122,7 +15122,7 @@
         "/clinics/{clinicId}/booking-policies": {
             "get": {
                 "operationId": "clinicBookingPolicies.index",
-                "description": "Every location the caller manages (version 0 when never set), then every service mode that has settings of its own.",
+                "description": "Every location the caller manages (version 0 when never set), then every service mode that has settings of its own. A change set to\nstart later is in `planned`, beside the settings in force now.",
                 "summary": "The booking settings in force",
                 "tags": [
                     "ClinicBookingPolicies"
@@ -38909,6 +38909,22 @@
                     },
                     "settings": {
                         "$ref": "#/components/schemas/BookingSettingsResource"
+                    },
+                    "planned": {
+                        "type": "object",
+                        "description": "Sent only when a change is set to start later: its start and the settings it will bring. `settings` above are the ones in force\nnow (none set, and `effective_from` null, when there are none yet).",
+                        "properties": {
+                            "from": {
+                                "type": "string"
+                            },
+                            "settings": {
+                                "$ref": "#/components/schemas/BookingSettingsResource"
+                            }
+                        },
+                        "required": [
+                            "from",
+                            "settings"
+                        ]
                     }
                 },
                 "required": [

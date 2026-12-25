@@ -315,6 +315,55 @@ it('refuses to save while a row is planned for later (review book4 B-2)', functi
     expect(DB::table('scheduling_policies')->where('scope_id', $this->locationId)->count())->toBe(1);
 });
 
+/** A location row made by hand with its own settings, to start at $from. */
+function set_policy_row(string $from, array $values, ?string $until = null): void
+{
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC_LOCATION', 'scope_id' => test()->locationId,
+        'effective_from' => $from, 'effective_until' => $until, ...$values]);
+}
+
+it('answers with the settings in force now and names a change planned for later beside them', function () {
+    set_policy_row('2026-01-01 00:00:00+00', ['approval_mode' => 'MANUAL', 'pay_at_clinic' => true]);
+    $from = now()->addMinutes(10)->startOfSecond()->utc(); // near enough for the session to outlive it
+    set_policy_row($from->toIso8601String(), ['approval_mode' => 'AUTO']);
+
+    get_policies($this->manager)->assertOk()->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.version', 2)
+        ->assertJsonPath('data.0.effective_from', '2026-01-01T00:00:00+00:00')
+        ->assertJsonPath('data.0.settings', array_replace(UNSET_SETTINGS, ['approval_mode' => 'MANUAL', 'pay_at_clinic' => true]))
+        ->assertJsonPath('data.0.planned', ['from' => $from->toIso8601String(), 'settings' => array_replace(UNSET_SETTINGS, ['approval_mode' => 'AUTO'])]);
+
+    // Its time comes: it is the one in force, and nothing is planned.
+    $this->travelTo($from->addSecond());
+    get_policies($this->manager)->assertOk()->assertJsonPath('data.0.settings.approval_mode', 'AUTO')->assertJsonMissingPath('data.0.planned');
+});
+
+it('shows nothing in force for a scope whose first change is still to come, and keeps its version', function () {
+    $from = now()->addDays(30)->startOfSecond()->utc();
+    set_policy_row($from->toIso8601String(), ['approval_mode' => 'MANUAL']);
+
+    get_policies($this->manager)->assertOk()
+        ->assertJsonPath('data.0.version', 1)->assertJsonPath('data.0.effective_from', null)->assertJsonPath('data.0.settings', UNSET_SETTINGS)
+        ->assertJsonPath('data.0.planned.from', $from->toIso8601String())->assertJsonPath('data.0.planned.settings.approval_mode', 'MANUAL');
+});
+
+it('counts a save dated a few seconds ahead as in force, as a save itself does', function () {
+    foreach (['MANUAL', 'AUTO', 'MANUAL'] as $version => $mode) {
+        put_policy($this->manager, ['expected_version' => $version, 'approval_mode' => $mode])->assertOk();
+    }
+
+    get_policies($this->manager)->assertOk()->assertJsonPath('data.0.version', 3)->assertJsonPath('data.0.settings.approval_mode', 'MANUAL')->assertJsonMissingPath('data.0.planned');
+});
+
+it('reads a planned change with as many queries as none', function () {
+    put_policy($this->manager, ['approval_mode' => 'MANUAL'])->assertOk();
+    get_policies($this->manager)->assertOk();
+    $without = query_count(fn () => get_policies($this->manager)->assertOk());
+    set_policy_row(now()->addDays(30)->toIso8601String(), ['approval_mode' => 'AUTO']);
+
+    expect(query_count(fn () => get_policies($this->manager)->assertOk()->assertJsonPath('data.0.planned.settings.approval_mode', 'AUTO')))->toBe($without);
+});
+
 it('still takes saves that follow each other within a second', function () {
     foreach (['MANUAL', 'AUTO', 'MANUAL', 'AUTO'] as $version => $mode) {
         put_policy($this->manager, ['expected_version' => $version, 'approval_mode' => $mode])->assertOk()->assertJsonPath('data.version', $version + 1);
