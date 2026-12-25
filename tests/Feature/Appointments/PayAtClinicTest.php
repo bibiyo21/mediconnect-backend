@@ -3,6 +3,7 @@
 use App\Modules\Administration\Contracts\Settings;
 use App\Modules\Appointments\Jobs\ExpireUnansweredBookings;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Support\Facades\DB;
@@ -328,4 +329,17 @@ it('limits the upcoming unpaid bookings of one account to 5 across its patients'
 
     desk_refused(5, patientId: $child)->assertStatus(422)->assertJsonPath('errors.payment_choice.0', 'Your account already has 5 upcoming appointments to pay at the clinic. Cancel one, or pay for this one online.');
     expect(DB::table('appointments')->count())->toBe(5);
+});
+
+it('is checked in and completed like any confirmed visit, and earns the doctor nothing online', function () {
+    desk_switch();
+    $id = desk_book_clinic()->assertCreated()->json('data.id');
+    $this->travelTo(CarbonImmutable::parse((string) DB::table('appointments')->where('id', $id)->value('starts_at'))->addMinutes(5));
+    [, $staff] = clinic_member($this->clinicId, Role::ClinicManager);
+
+    desk_act($staff, $id, 'check-in')->assertOk()->assertJsonPath('data.status', 'CHECKED_IN');
+    desk_act(session_for(User::findOrFail($this->doctor->user_id)), $id, 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+
+    expect(DB::table('financial_ledger')->count())->toBe(0);
+    desk_expect_no_money();
 });
