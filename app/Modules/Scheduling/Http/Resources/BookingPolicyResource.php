@@ -18,6 +18,8 @@ final class BookingPolicyResource extends JsonResource
     /** @return array<string, mixed> */
     public function toArray(Request $request): array
     {
+        $planned = $this->resource['planned'] ?? null;
+
         return [
             /** CLINIC_LOCATION or SERVICE_MODE. */
             'scope_type' => (string) $this->resource['scope_type'],
@@ -34,9 +36,9 @@ final class BookingPolicyResource extends JsonResource
              *
              * @var array{from: string, settings: BookingSettingsResource}
              */
-            'planned' => $this->when(isset($this->resource['planned']), fn () => [
-                'from' => (string) $this->resource['planned']['from'],
-                'settings' => new BookingSettingsResource($this->resource['planned']['settings']),
+            'planned' => $this->when($planned !== null, fn () => [
+                'from' => (string) ($planned['from'] ?? ''),
+                'settings' => new BookingSettingsResource($planned['settings'] ?? []),
             ]),
         ];
     }
