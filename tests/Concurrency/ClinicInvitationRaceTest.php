@@ -68,14 +68,53 @@ it('adds one membership when the same invitation is accepted twice at once', fun
         ->and(DB::table('clinic_members')->where('user_id', $person->id)->count())->toBe(1);
 });
 
-/** The child pauses inside its transaction, right after the first query that starts so: the other racer runs into that window. */
-function pause_after(string $sql): void
+/**
+ * Runs $first and $second on two sessions, in that order for certain, with their transactions overlapping. $first stops right after its
+ * write that starts with $write, still inside its transaction, and only then lets $second start; it goes on when $second is waiting for one
+ * of its locks, or has finished without needing one. Real signals throughout, so a slow machine cannot swap the two.
+ *
+ * @return list<array<string, mixed>>
+ */
+function run_overlapped(string $write, Closure $first, Closure $second): array
 {
-    DB::listen(function ($query) use ($sql) {
-        if (str_starts_with($query->sql, $sql)) {
-            usleep(1_500_000);
-        }
-    });
+    [$start, $started] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    [$finish, $finished] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+
+    return wi_race([
+        function () use ($write, $first, $start, $finished) {
+            $reached = false;
+            DB::listen(function ($query) use (&$reached, $write, $start, $finished) {
+                if ($reached || ! str_starts_with($query->sql, $write)) {
+                    return;
+                }
+                $reached = true;
+                fwrite($start, 'g');
+                stream_set_blocking($finished, false);
+                for ($until = microtime(true) + 30; microtime(true) < $until; usleep(20_000)) {
+                    // A session that waits for this one's locks, asked on this very connection.
+                    $blocked = DB::selectOne('SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))');
+                    if ((int) $blocked->n > 0 || fread($finished, 1) === 'd') {
+                        return;
+                    }
+                }
+                throw new RuntimeException('The second session neither waited for the first nor finished.');
+            });
+            $result = $first();
+
+            return $reached ? $result : throw new RuntimeException('The first session never made its write.');
+        },
+        function () use ($second, $started, $finish) {
+            stream_set_timeout($started, 30);
+            if (fread($started, 1) !== 'g') {
+                throw new RuntimeException('The first session never reached its write.');
+            }
+            try {
+                return $second();
+            } finally {
+                fwrite($finish, 'd');
+            }
+        },
+    ]);
 }
 
 /** The manager removes a member through the real route. */
@@ -84,36 +123,55 @@ function remove_member(User $manager, string $clinic, string $memberId): int
     return test()->deleteJson("/api/v1/clinics/{$clinic}/members/{$memberId}", [], session_for($manager))->status();
 }
 
-it('M-1: does not let an accept that arrives during the removal bring the member back', function () {
+/** A member of the clinic with a second invitation to it, waiting at their mobile number. @return array{0: User, 1: User, 2: string, 3: string, 4: string} */
+function member_invited_again(): array
+{
     [$manager, $person, $clinic, $first] = invitation_race_world();
     $person->forceFill(['mobile_e164' => '+639171234567', 'mobile_verified_at' => now()])->save();
     app(MemberInvitations::class)->invite($clinic, null, Role::ClinicManager, 'MOBILE', '+639171234567', $manager);
     $second = ClinicMemberInvitation::where('contact_type', 'MOBILE')->sole();
     app(MemberInvitations::class)->accept($first->id, $person);
-    $member = DB::table('clinic_members')->where('user_id', $person->id)->value('id');
 
-    $results = wi_race([
-        function () use ($manager, $clinic, $member) {
-            pause_after('update "clinic_members"');
+    return [$manager, $person, $clinic, (string) DB::table('clinic_members')->where('user_id', $person->id)->value('id'), $second->id];
+}
 
-            return remove_member($manager, $clinic, $member);
-        },
-        function () use ($second, $person) {
-            usleep(500_000);
-
-            return app(MemberInvitations::class)->accept($second->id, $person)->status;
-        },
-    ]);
-
-    expect(wi_outcomes($results))->toBe(['ok', InvalidInvitationState::class])->and($results[0]['ok'])->toBe(200)
-        ->and(DB::table('clinic_members')->where('user_id', $person->id)->where('status', 'ACTIVE')->count())->toBe(0)
+/** Removed, and nothing left of the membership: no active row, no clinic role. */
+function expect_removed(User $person): void
+{
+    expect(DB::table('clinic_members')->where('user_id', $person->id)->where('status', 'ACTIVE')->count())->toBe(0)
         ->and(User::findOrFail($person->id)->getRoleNames()->all())->toBe(['PATIENT']);
+}
+
+it('M-1: does not let an accept that arrives during the removal bring the member back', function () {
+    [$manager, $person, $clinic, $member, $second] = member_invited_again();
+
+    $results = run_overlapped('update "clinic_members"',
+        fn () => remove_member($manager, $clinic, $member),
+        fn () => app(MemberInvitations::class)->accept($second, $person)->status,
+    );
+
+    expect(wi_outcomes($results))->toBe(['ok', InvalidInvitationState::class])->and($results[0]['ok'])->toBe(200);
+    expect_removed($person);
 });
 
-it('m-1: keeps the role when a removal at one clinic and an accept at another overlap', function () {
+it('M-1: removes the member when the removal arrives during the accept', function () {
+    [$manager, $person, $clinic, $member, $second] = member_invited_again();
+
+    $results = run_overlapped('update "clinic_member_invitations"',
+        fn () => app(MemberInvitations::class)->accept($second, $person)->status,
+        fn () => remove_member($manager, $clinic, $member),
+    );
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])->and($results[1]['ok'])->toBe(200);
+    expect_removed($person);
+});
+
+/** A member of one clinic with an invitation to another. @return array{0: User, 1: User, 2: string, 3: string, 4: string, 5: string} */
+function member_invited_elsewhere(): array
+{
     [$manager, $person, $clinic, $first] = invitation_race_world();
     app(MemberInvitations::class)->accept($first->id, $person);
-    $member = DB::table('clinic_members')->where('user_id', $person->id)->value('id');
+    $member = (string) DB::table('clinic_members')->where('user_id', $person->id)->value('id');
     $now = now();
     $other = (string) Str::uuid7();
     DB::table('clinics')->insert(['id' => $other, 'organization_id' => DB::table('organizations')->value('id'), 'name' => 'Second Clinic', 'slug' => 'second-clinic', 'created_at' => $now, 'updated_at' => $now]);
@@ -121,22 +179,38 @@ it('m-1: keeps the role when a removal at one clinic and an accept at another ov
     DB::table('clinic_members')->insert(['id' => (string) Str::uuid7(), 'clinic_id' => $other, 'user_id' => $otherManager->id, 'member_role' => 'CLINIC_MANAGER', 'status' => 'ACTIVE', 'joined_at' => $now]);
     $second = app(MemberInvitations::class)->invite($other, null, Role::ClinicStaff, 'EMAIL', $person->email, $otherManager);
 
-    $results = wi_race([
-        function () use ($second, $person) {
-            pause_after('insert into "clinic_members"');
+    return [$manager, $person, $clinic, $member, $other, $second->id];
+}
 
-            return app(MemberInvitations::class)->accept($second->id, $person)->status;
-        },
-        function () use ($manager, $clinic, $member) {
-            usleep(500_000);
-
-            return remove_member($manager, $clinic, $member);
-        },
-    ]);
-
-    expect(wi_outcomes($results))->toBe(['ok', 'ok'])->and($results[1]['ok'])->toBe(200)
-        ->and(DB::table('clinic_members')->where('user_id', $person->id)->where('status', 'ACTIVE')->value('clinic_id'))->toBe($other)
+/** The member of the other clinic only, still with the role that membership needs. */
+function expect_member_of(User $person, string $clinic): void
+{
+    expect(DB::table('clinic_members')->where('user_id', $person->id)->where('status', 'ACTIVE')->pluck('clinic_id')->all())->toBe([$clinic])
         ->and(User::findOrFail($person->id)->hasRole('CLINIC_STAFF'))->toBeTrue();
+}
+
+it('m-1: keeps the role when a removal at one clinic arrives during an accept at another', function () {
+    [$manager, $person, $clinic, $member, $other, $second] = member_invited_elsewhere();
+
+    $results = run_overlapped('insert into "clinic_members"',
+        fn () => app(MemberInvitations::class)->accept($second, $person)->status,
+        fn () => remove_member($manager, $clinic, $member),
+    );
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])->and($results[1]['ok'])->toBe(200);
+    expect_member_of($person, $other);
+});
+
+it('m-1: keeps the role when an accept at another clinic arrives during the removal', function () {
+    [$manager, $person, $clinic, $member, $other, $second] = member_invited_elsewhere();
+
+    $results = run_overlapped('update "clinic_members"',
+        fn () => remove_member($manager, $clinic, $member),
+        fn () => app(MemberInvitations::class)->accept($second, $person)->status,
+    );
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])->and($results[0]['ok'])->toBe(200);
+    expect_member_of($person, $other);
 });
 
 it('n-6: stores one waiting invitation when the same address is invited twice at once', function () {
