@@ -310,3 +310,33 @@ it('keeps a waiver unchangeable and refuses impossible ones, by direct SQL', fun
         ->and($refused(fn () => DB::table('appointment_terms')->insert([...(array) DB::table('appointment_terms')->where('appointment_id', $id)->sole(),
             'appointment_id' => $visit, 'followup_proof_appointment_id' => $visit])))->not->toBe('accepted');
 });
+
+it('gives a waived follow-up patient no fewer choices than anyone once the clinic can no longer answer (review book8 A-1)', function () {
+    fu_visit();
+    fu_policy([...WAIVED_BY_DOCTOR, 'approval_mode' => 'MANUAL']);
+    $this->travelTo($this->newStart->subMinutes(63));
+    $this->headers = session_for($this->patient);
+    $hold = fu_hold($this->slots[0]);
+    expect(fu_terms($hold)['payment_options'])->sequence(fn ($option) => $option->choice->toBe('CLINIC'), fn ($option) => $option->choice->toBe('FULL_ONLINE'));
+
+    $this->travelTo($this->newStart->subMinutes(57));
+    $terms = fu_terms($hold);
+
+    expect(array_column($terms['payment_options'], 'choice'))->toBe(['RESERVATION_FEE', 'FULL_ONLINE'])
+        ->and($terms['reservation_fee']['amount'])->toBe(20000)->and($terms['follow_up_reduction']['amount'])->toBe(0);
+    fu_book($hold, ['payment_choice' => 'RESERVATION_FEE', 'accepted_terms' => $terms['terms_hash']])->assertCreated();
+    expect(DB::table('reservation_fee_waivers')->count())->toBe(0);
+});
+
+it('keeps a reduced fee when the clinic can no longer answer: the same choices, cheaper (review book8 A-1)', function () {
+    fu_visit();
+    fu_policy([...WAIVED_BY_DOCTOR, 'followup_rule' => 'REDUCED', 'followup_basis_points' => 5000, 'approval_mode' => 'MANUAL']);
+    $this->travelTo($this->newStart->subMinutes(63));
+    $this->headers = session_for($this->patient);
+    $hold = fu_hold($this->slots[0]);
+    $this->travelTo($this->newStart->subMinutes(57));
+
+    $terms = fu_terms($hold);
+
+    expect(array_column($terms['payment_options'], 'choice'))->toBe(['RESERVATION_FEE', 'FULL_ONLINE'])->and($terms['reservation_fee']['amount'])->toBe(10000);
+});
