@@ -96,7 +96,8 @@ final class AppointmentsController
      * one is CONFIRMED, or PENDING_CONFIRMATION until `confirm_by` when the accepted terms say `approval_mode` MANUAL. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it
      * before or at the visit, and no answer cancels the visit. With `payment_choice` `CLINIC` (and terms that offer it) a priced self-pay
      * appointment is booked like a free one, unpaid; 422 on `payment_choice` when the terms do not offer it, or the patient or account has
-     * too many upcoming appointments to pay at the clinic. 422 when the account or patient has too many upcoming HMO appointments, or
+     * too many upcoming appointments to pay at the clinic. With `RESERVATION_FEE` (same conditions) only the deductible reservation fee is
+     * paid online: PENDING_PAYMENT until exactly that is captured, and the rest is `due_at_clinic`. 422 when the account or patient has too many upcoming HMO appointments, or
      * when the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,
      * `membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:
      * the regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`

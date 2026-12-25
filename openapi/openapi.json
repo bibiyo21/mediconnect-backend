@@ -11758,7 +11758,7 @@
             },
             "post": {
                 "operationId": "appointments.store",
-                "description": "Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are\nno longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED, or PENDING_CONFIRMATION until `confirm_by` when the accepted terms say `approval_mode` MANUAL. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. With `payment_choice` `CLINIC` (and terms that offer it) a priced self-pay\nappointment is booked like a free one, unpaid; 422 on `payment_choice` when the terms do not offer it, or the patient or account has\ntoo many upcoming appointments to pay at the clinic. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,\n`membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:\nthe regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
+                "description": "Needs an `Idempotency-Key`. With `accepted_terms`, `409 INVALID_STATE_TRANSITION` with reason_code `terms_changed` when the terms are\nno longer those, and nothing is booked: read them again and retry with a new key. A priced self-pay appointment is PENDING_PAYMENT and the time stays held until `hold_expires_at`; a free\none is CONFIRMED, or PENDING_CONFIRMATION until `confirm_by` when the accepted terms say `approval_mode` MANUAL. An HMO appointment is CONFIRMED at once with coverage PENDING (`coverage` on the single read): the clinic checks it\nbefore or at the visit, and no answer cancels the visit. With `payment_choice` `CLINIC` (and terms that offer it) a priced self-pay\nappointment is booked like a free one, unpaid; 422 on `payment_choice` when the terms do not offer it, or the patient or account has\ntoo many upcoming appointments to pay at the clinic. With `RESERVATION_FEE` (same conditions) only the deductible reservation fee is\npaid online: PENDING_PAYMENT until exactly that is captured, and the rest is `due_at_clinic`. 422 when the account or patient has too many upcoming HMO appointments, or\nwhen the card, the doctor or the clinic cannot be used for this visit (reason_code `membership_not_found`, `membership_retired`,\n`membership_pending_organization`, `membership_not_valid_on_date`, `hmo_not_accepted`, `clinic_not_accredited`, or `hmo_not_on_register`:\nthe regulator's register does not list the HMO). `409 SLOT_UNAVAILABLE` when the hold ended or was used, or the time was taken or changed; `409 CONCURRENT_MODIFICATION`\nwhen the time was busy: retry with the same key.",
                 "summary": "Book an appointment from your hold",
                 "tags": [
                     "Appointments"
@@ -37646,7 +37646,45 @@
                     },
                     "due_at_clinic": {
                         "type": "object",
-                        "description": "Sent only for a booking to be paid at the clinic (from the terms accepted when booking): what is to be collected there, in\nminor units. Nothing was paid online and no payment is expected: do not show it as paid or as waiting for a payment. 0 once\nthe visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet,\nso a completed visit keeps the amount.",
+                        "description": "Sent only for a booking whose accepted terms leave money for the clinic: paid at the clinic, or the reservation fee paid online\nand the rest there. What is to be collected there, in minor units. For one paid at the clinic nothing was paid online and no\npayment is expected: do not show it as paid or as waiting for a payment. 0 once the visit will not take place (CANCELLED,\nEXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "paid_online": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Sent only for a booking that pays its reservation fee online: the money received for the visit and not returned, in minor\nunits. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without\n`payments.view` on this appointment.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "due_online": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Sent with `paid_online`: what is still to be paid online. Not 0 only while the booking is PENDING_PAYMENT. Null for a caller\nwithout `payments.view` on this appointment.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -38127,7 +38165,45 @@
                     },
                     "due_at_clinic": {
                         "type": "object",
-                        "description": "Sent only for a booking to be paid at the clinic (from the terms accepted when booking): what is to be collected there, in\nminor units. Nothing was paid online and no payment is expected: do not show it as paid or as waiting for a payment. 0 once\nthe visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet,\nso a completed visit keeps the amount.",
+                        "description": "Sent only for a booking whose accepted terms leave money for the clinic: paid at the clinic, or the reservation fee paid online\nand the rest there. What is to be collected there, in minor units. For one paid at the clinic nothing was paid online and no\npayment is expected: do not show it as paid or as waiting for a payment. 0 once the visit will not take place (CANCELLED,\nEXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "paid_online": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Sent only for a booking that pays its reservation fee online: the money received for the visit and not returned, in minor\nunits. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without\n`payments.view` on this appointment.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "due_online": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "Sent with `paid_online`: what is still to be paid online. Not 0 only while the booking is PENDING_PAYMENT. Null for a caller\nwithout `payments.view` on this appointment.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -38463,6 +38539,7 @@
                         "description": "How a priced SELF_PAY visit is paid: `CLINIC` only when the terms offer it. Omitted: online in full.",
                         "enum": [
                             "CLINIC",
+                            "RESERVATION_FEE",
                             "FULL_ONLINE"
                         ]
                     }
@@ -44768,6 +44845,22 @@
                     },
                     "amount": {
                         "type": "object",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "due_at_clinic": {
+                        "type": "object",
+                        "description": "Sent only when the booking pays its reservation fee online and the rest at the clinic: what is still to be collected there, in\nminor units; `amount` is the online part alone. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW).",
                         "properties": {
                             "amount": {
                                 "type": "integer"

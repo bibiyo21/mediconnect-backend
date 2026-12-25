@@ -16,7 +16,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
  * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, has_open_reschedule_proposal: bool} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, has_open_reschedule_proposal: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
@@ -27,6 +27,8 @@ class AppointmentResource extends JsonResource
 
         $waitingUntil = AppointmentActions::waitingUntil($a);
         $dueAtClinic = $this->resource['due_at_clinic'];
+        $paidOnline = $this->resource['paid_online'];
+        $dueOnline = $this->resource['due_online'];
 
         return [
             'id' => $a->id,
@@ -51,14 +53,29 @@ class AppointmentResource extends JsonResource
                 'currency' => $a->currency,
             ],
             /**
-             * Sent only for a booking to be paid at the clinic (from the terms accepted when booking): what is to be collected there, in
-             * minor units. Nothing was paid online and no payment is expected: do not show it as paid or as waiting for a payment. 0 once
-             * the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet,
-             * so a completed visit keeps the amount.
+             * Sent only for a booking whose accepted terms leave money for the clinic: paid at the clinic, or the reservation fee paid online
+             * and the rest there. What is to be collected there, in minor units. For one paid at the clinic nothing was paid online and no
+             * payment is expected: do not show it as paid or as waiting for a payment. 0 once the visit will not take place (CANCELLED,
+             * EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.
              *
              * @var array{amount: int, currency: string}
              */
             'due_at_clinic' => $this->when($dueAtClinic !== null, fn () => ['amount' => (int) $dueAtClinic, 'currency' => $a->currency]),
+            /**
+             * Sent only for a booking that pays its reservation fee online: the money received for the visit and not returned, in minor
+             * units. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without
+             * `payments.view` on this appointment.
+             *
+             * @var array{amount: int, currency: string}|null
+             */
+            'paid_online' => $this->when($paidOnline !== null, fn () => $seesPayment ? ['amount' => (int) $paidOnline, 'currency' => $a->currency] : null),
+            /**
+             * Sent with `paid_online`: what is still to be paid online. Not 0 only while the booking is PENDING_PAYMENT. Null for a caller
+             * without `payments.view` on this appointment.
+             *
+             * @var array{amount: int, currency: string}|null
+             */
+            'due_online' => $this->when($dueOnline !== null, fn () => $seesPayment ? ['amount' => (int) $dueOnline, 'currency' => $a->currency] : null),
             /** For PENDING_PAYMENT: when the time is released if payment is not completed. */
             'hold_expires_at' => $hold === null || ! $seesPayment ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
             /**

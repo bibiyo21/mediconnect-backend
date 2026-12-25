@@ -18,5 +18,7 @@ final readonly class PayableAppointment
         /** The clinic of an in-person booking (null online) and the doctor's service: the scopes a commission rule can name. */
         public ?string $clinicId = null,
         public ?string $doctorServiceId = null,
+        /** What is to be paid online: the whole fee, or the reservation fee alone. */
+        public int $onlineDue = 0,
     ) {}
 }

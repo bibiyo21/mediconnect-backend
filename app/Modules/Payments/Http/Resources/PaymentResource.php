@@ -10,7 +10,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A payment as its payer sees it. No provider ids and nothing about cards.
  *
- * @property array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} $resource
+ * @property array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null} $resource
  */
 final class PaymentResource extends JsonResource
 {
@@ -20,6 +20,7 @@ final class PaymentResource extends JsonResource
         $payment = $this->resource['payment'];
         $next = $this->resource['next_action'];
         $refund = $this->resource['refund'];
+        $dueAtClinic = $this->resource['due_at_clinic'];
 
         return [
             'id' => $payment->id,
@@ -29,6 +30,13 @@ final class PaymentResource extends JsonResource
             /** @var 'GCASH'|'MAYA'|'CARD_VISA'|'CARD_MASTERCARD' */
             'method' => $payment->method,
             'amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
+            /**
+             * Sent only when the booking pays its reservation fee online and the rest at the clinic: what is still to be collected there, in
+             * minor units; `amount` is the online part alone. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW).
+             *
+             * @var array{amount: int, currency: string}
+             */
+            'due_at_clinic' => $this->when($dueAtClinic !== null, fn () => ['amount' => (int) $dueAtClinic, 'currency' => (string) $payment->currency]),
             /** @var 'INITIATED'|'PENDING'|'AUTHORIZED'|'PAID'|'FAILED'|'EXPIRED'|'CANCELLED'|'PARTIALLY_REFUNDED'|'REFUNDED' */
             'status' => $payment->status->value,
             /** @var 'PENDING_PAYMENT'|'PENDING_CONFIRMATION'|'CONFIRMED'|'CHECKED_IN'|'IN_PROGRESS'|'COMPLETED'|'CANCELLED'|'EXPIRED'|'NO_SHOW'|'INTERRUPTED' */

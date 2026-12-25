@@ -274,7 +274,7 @@ final class AppointmentActions
 
     /**
      * D-22 against the rules snapshotted at booking. Free and unpaid appointments have nothing to refund (null). A provider cancellation uses the
-     * doctor-cancel percentage; a patient's (also when staff record it for them) is free up to the notice period and nothing after, except
+     * doctor-cancel percentage (all of it for a reservation fee); a patient's (also when staff record it for them) is free up to the notice period and nothing after, except
      * that before the start of an appointment flagged `needs_rescheduling` it is free (D-22a). A cutoff kept by a late acceptance stays
      * passed (D-22b).
      */
@@ -289,7 +289,8 @@ final class AppointmentActions
         $rule = fn (string $field) => (int) ($appointment->policy_snapshot[$field] ?? config("appointments.policy_defaults.{$field}"));
 
         if ($party !== CancellationParty::Patient && $reason !== CancellationReason::PatientRequest) {
-            return RefundEligibility::fromPercent($rule('doctor_cancel_refund_percent'));
+            // What the provider caused returns all of a reservation fee (booking-fees-design.md section 6), not the platform's percentage.
+            return $appointment->paysReservationFeeOnly() ? RefundEligibility::Full : RefundEligibility::fromPercent($rule('doctor_cancel_refund_percent'));
         }
 
         $free = CarbonImmutable::now()->lte($appointment->freeCancelUntil()) || $this->freeAsFlagged($appointment);

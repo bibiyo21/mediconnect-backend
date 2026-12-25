@@ -27,8 +27,8 @@ use Illuminate\Support\Str;
 use Throwable;
 
 /**
- * Starts the payment of a PENDING_PAYMENT appointment. The amount is the fee the server stored at booking. The payment row is committed
- * before the gateway is called, with its id as the gateway reference, so a timeout or crash can be retried without a second charge.
+ * Starts the payment of a PENDING_PAYMENT appointment. The amount is what the server stored at booking: the fee, or the reservation fee
+ * alone when the accepted terms say so. The payment row is committed before the gateway is called, with its id as the gateway reference, so a timeout or crash can be retried without a second charge.
  */
 final class PaymentCheckout implements AppointmentPaymentOffer
 {
@@ -216,7 +216,7 @@ final class PaymentCheckout implements AppointmentPaymentOffer
         $payment = new Payment;
         $payment->forceFill([
             'payable_type' => 'APPOINTMENT', 'payable_id' => $appointmentId, 'payer_user_id' => $actor->id, 'provider' => $this->gateway->key(),
-            'method' => $method->value, 'amount' => $appointment->feeAmount, 'currency' => $appointment->currency, 'refunded_amount' => 0,
+            'method' => $method->value, 'amount' => $appointment->onlineDue, 'currency' => $appointment->currency, 'refunded_amount' => 0,
             'status' => PaymentStatus::Initiated, 'expires_at' => $expires, 'idempotency_key' => $idempotencyKey, 'version' => 1,
         ])->save();
         $this->audit->record('payments.initiated', 'payment', $payment->id, ['appointment_id' => $appointmentId, 'method' => $method->value, 'amount' => $payment->amount, 'currency' => $payment->currency]);

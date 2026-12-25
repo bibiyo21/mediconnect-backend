@@ -63,7 +63,7 @@ final class PaymentReader
      * An open payment the payer asked to cancel hands out no link (review 6P-4 m-1): paying it would only send the money back. Asking for
      * the payment again (`POST /payments`) clears the mark and gives the link again.
      *
-     * @return array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool} */
+     * @return array{payment: Payment, appointment_status: string, cancel_requested: bool, next_action: \stdClass|null, refund: Refund|null, can_start_payment: bool, due_at_clinic: int|null} */
     public function present(User $user, Payment $payment): array
     {
         $open = in_array($payment->status->value, PaymentStatus::open(), true);
@@ -76,6 +76,7 @@ final class PaymentReader
             'payment' => $payment,
             'appointment_status' => (string) $this->appointments->status($payment->payable_id)?->value,
             'cancel_requested' => $cancelRequested,
+            'due_at_clinic' => $this->appointments->dueAtClinic($payment->payable_id),
             'next_action' => $attempt,
             'refund' => Refund::query()->where('payment_id', $payment->id)->latest('id')->first(),
             'can_start_payment' => $this->checkout->offered($user, $payment->payable_id)

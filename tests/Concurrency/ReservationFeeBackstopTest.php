@@ -1,0 +1,239 @@
+<?php
+
+use App\Modules\Administration\Contracts\Settings;
+use App\Modules\Appointments\Enums\CancellationReason;
+use App\Modules\Appointments\Enums\PaymentChoice;
+use App\Modules\Appointments\Services\AppointmentActions;
+use App\Modules\Appointments\Services\AppointmentBooking;
+use App\Modules\Appointments\Services\HoldTerms;
+use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Payments\Enums\ConfirmedVia;
+use App\Modules\Payments\Enums\PaymentMethod;
+use App\Modules\Payments\Enums\PaymentStatus;
+use App\Modules\Payments\Services\PaymentCheckout;
+use App\Modules\Payments\Services\PaymentSettlement;
+use App\Modules\Scheduling\Exceptions\SlotBusy;
+use App\Modules\Scheduling\Exceptions\SlotUnavailable;
+use App\Modules\Scheduling\Services\AvailabilityProjector;
+use App\Modules\Scheduling\Services\SlotHolds;
+use App\Modules\Users\Models\User;
+use Carbon\CarbonImmutable;
+use Database\Seeders\RbacSeeder;
+use Database\Seeders\SchedulingPolicySeeder;
+use Database\Seeders\SpecialtySeeder;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+
+/*
+ * Booking fees increment 8, on committed data: the database refuses to confirm a booking whose terms ask for money online before that
+ * money is captured (also by direct SQL), and the payment races of PaymentRaceTest hold for a reservation fee of 200.00 of a 650.00 fee.
+ */
+
+const RF_MIGRATION = 'database/migrations/2027_01_19_060000_require_the_online_money_before_confirming.php';
+
+beforeEach(function () {
+    config(['database.connections.pgsql_second' => config('database.connections.pgsql'), 'appointments.lock_timeout_ms' => 3000]);
+    fresh_test_database();
+    Queue::fake();
+    $this->seed(RbacSeeder::class);
+    $this->seed(SchedulingPolicySeeder::class);
+    $this->seed(SpecialtySeeder::class);
+
+    $location = directory_clinic();
+    $doctor = directory_doctor('ACTIVE', 'Dr. Ana Santos', $location);
+    $service = DB::table('doctor_services')->where('doctor_profile_id', $doctor->id)->where('consultation_type', 'IN_PERSON')->value('id');
+    DB::table('doctor_services')->where('id', $service)->update(['fee_amount' => 65000]);
+    $mode = (string) Str::uuid7();
+    DB::table('doctor_service_modes')->insert(['id' => $mode, 'doctor_profile_id' => $doctor->id, 'clinic_location_id' => $location->id, 'doctor_service_id' => $service, 'consultation_type' => 'IN_PERSON', 'service_mode' => 'APPOINTMENT', 'effective_from' => '2026-01-01']);
+    $schedule = (string) Str::uuid7();
+    DB::table('doctor_schedules')->insert(['id' => $schedule, 'doctor_profile_id' => $doctor->id, 'name' => 'Mondays', 'effective_from' => '2026-01-01', 'status' => 'ACTIVE', 'created_by' => $doctor->user_id]);
+    DB::table('doctor_schedule_shifts')->insert(['id' => (string) Str::uuid7(), 'doctor_schedule_id' => $schedule, 'day_of_week' => 1, 'clinic_location_id' => $location->id, 'doctor_service_mode_id' => $mode, 'starts_at_local' => '09:00', 'ends_at_local' => '12:00', 'timezone' => 'Asia/Manila', 'slot_duration_minutes' => 20, 'buffer_minutes' => 5]);
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC_LOCATION', 'scope_id' => $location->id, 'effective_from' => '2026-01-01 00:00:00+00',
+        'reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => true]);
+    app(Settings::class)->set('booking.clinic_settings_enabled', true);
+    $monday = CarbonImmutable::now('Asia/Manila')->addDays(2)->next(CarbonImmutable::MONDAY)->toDateString();
+    app(AvailabilityProjector::class)->refresh($doctor->id);
+
+    $this->slots = DB::table('doctor_availability_slots')->where('local_date', $monday)->orderBy('starts_at')->pluck('id')->all();
+    $this->user = patient_account();
+    [$this->appointment, $this->hold] = rfr_book($this->slots[0], $this->user, PaymentChoice::ReservationFee);
+    $this->payment = app(PaymentCheckout::class)->start($this->appointment, PaymentMethod::Gcash, $this->user, null);
+    expect($this->payment->amount)->toBe(20000);
+    fake_gateway()->settle((string) $this->payment->provider_payment_id, PaymentStatus::Paid);
+});
+
+afterEach(fn () => fresh_test_database());
+
+/** @return array{0: string, 1: string} appointment id, hold id */
+function rfr_book(string $slotId, User $user, ?PaymentChoice $choice): array
+{
+    $patient = (string) PatientProfile::query()->where('user_id', $user->id)->value('id');
+    $hold = app(SlotHolds::class)->hold($slotId, $patient, $user)['id'];
+    $hash = $choice === null ? null : app(HoldTerms::class)->for($hold, $user, 'SELF_PAY')['terms']->hash;
+
+    return [app(AppointmentBooking::class)->book($hold, $user, null, $hash, $choice ?? PaymentChoice::FullOnline)->id, $hold];
+}
+
+function rfr_sync(string $paymentId): Closure
+{
+    return function () use ($paymentId) {
+        app(PaymentSettlement::class)->sync($paymentId, ConfirmedVia::Webhook);
+
+        return true;
+    };
+}
+
+/** True when the database refuses the write at commit, by the backstop. */
+function rfr_refused(Closure $write): bool
+{
+    try {
+        DB::transaction($write);
+    } catch (PDOException $e) { // a refused commit throws the plain one
+        expect($e->getCode())->toBe('23514')->and($e->getMessage())->toContain('online money of appointment');
+
+        return true;
+    }
+
+    return false;
+}
+
+function rfr_status(string $appointmentId, string $status): void
+{
+    DB::table('appointments')->where('id', $appointmentId)->update(['status' => $status]);
+}
+
+function rfr_captured_once(): void
+{
+    expect(DB::table('payment_transactions')->where('transaction_type', 'PAYMENT_CAPTURE')->pluck('amount')->all())->toBe([20000])
+        ->and(DB::table('financial_ledger')->where('account_type', 'DOCTOR_PAYABLE')->where('direction', 'C')->sum('amount'))->toEqual(20000)
+        ->and(DB::table('payments')->value('status'))->toBe('PAID')
+        ->and(DB::table('appointments')->value('status'))->toBe('CONFIRMED');
+}
+
+it('refuses to confirm a booking before its online money is captured, by direct SQL', function (string $status) {
+    expect(rfr_refused(fn () => rfr_status($this->appointment, $status)))->toBeTrue()
+        ->and(DB::table('appointments')->value('status'))->toBe('PENDING_PAYMENT');
+})->with(['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED', 'INTERRUPTED', 'NO_SHOW']);
+
+it('refuses it too for a payment marked paid with no capture, and for a capture of less', function () {
+    $paid = fn () => DB::table('payments')->where('id', $this->payment->id)->update(['status' => 'PAID', 'paid_at' => now()]);
+
+    expect(rfr_refused(function () use ($paid) {
+        $paid();
+        rfr_status($this->appointment, 'CONFIRMED');
+    }))->toBeTrue()
+        ->and(rfr_refused(function () use ($paid) {
+            $paid();
+            DB::table('payment_transactions')->insert(['id' => $tx = (string) Str::uuid7(), 'transaction_type' => 'PAYMENT_CAPTURE', 'payment_id' => $this->payment->id, 'amount' => 19999, 'currency' => 'PHP', 'occurred_at' => now()]);
+            foreach (['D' => 'GATEWAY_CLEARING', 'C' => 'DOCTOR_PAYABLE'] as $direction => $account) {
+                DB::table('financial_ledger')->insert(['payment_transaction_id' => $tx, 'account_type' => $account, 'direction' => $direction, 'amount' => 19999, 'currency' => 'PHP', 'entry_at' => now()]);
+            }
+            rfr_status($this->appointment, 'CONFIRMED');
+        }))->toBeTrue();
+});
+
+it('lets the capture confirm, and the visit go on afterwards', function () {
+    rfr_sync($this->payment->id)();
+
+    rfr_captured_once();
+    expect(rfr_refused(fn () => rfr_status($this->appointment, 'CHECKED_IN')))->toBeFalse()
+        ->and(rfr_refused(fn () => rfr_status($this->appointment, 'COMPLETED')))->toBeFalse();
+});
+
+it('does not count money booked for return, as for a booking cancelled before it arrived', function () {
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+    rfr_sync($this->payment->id)();
+
+    expect(DB::table('financial_ledger')->where('direction', 'C')->value('account_type'))->toBe('REFUND_PAYABLE')
+        ->and(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeTrue();
+});
+
+it('refuses terms that ask money online for a booking already confirmed without it, and a reservation fee that is not the online part', function () {
+    [$other] = rfr_book($this->slots[1], patient_account(), null); // no terms accepted
+    rfr_status($other, 'CONFIRMED');
+    $terms = (array) DB::table('appointment_terms')->where('appointment_id', $this->appointment)->sole();
+    $insert = fn (array $changes) => fn () => DB::table('appointment_terms')->insert([...$terms, 'appointment_id' => $other, ...$changes]);
+
+    expect(rfr_refused($insert([])))->toBeTrue();
+    foreach ([['online_due' => 65000], ['online_due' => 0], ['deductible' => false, 'total_due' => 85000]] as $changes) {
+        expect(fn () => DB::transaction($insert($changes)))->toThrow(QueryException::class, 'appointment_terms_reservation_fee_check');
+    }
+});
+
+it('leaves bookings that ask nothing online as they were: no terms, pay at the clinic', function () {
+    [$noTerms] = rfr_book($this->slots[1], patient_account(), null);
+    DB::table('scheduling_policies')->where('scope_type', 'CLINIC_LOCATION')->update(['reservation_fee_type' => 'NONE', 'reservation_fee_amount' => null, 'reservation_fee_deductible' => null]);
+    [$atClinic] = rfr_book($this->slots[2], patient_account(), PaymentChoice::Clinic);
+
+    expect(rfr_refused(fn () => rfr_status($noTerms, 'CONFIRMED')))->toBeFalse()
+        ->and(rfr_refused(fn () => rfr_status($atClinic, 'CHECKED_IN')))->toBeFalse();
+});
+
+it('goes down and up, keeping the rows and refusing again', function () {
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_MIGRATION, '--force' => true]);
+    $rows = fn () => [DB::table('appointments')->get()->all(), DB::table('appointment_terms')->get()->all()];
+    $before = $rows();
+
+    $run('migrate:rollback');
+    expect(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeFalse()
+        ->and(Schema::hasTable('appointment_terms'))->toBeTrue();
+    rfr_status($this->appointment, 'PENDING_PAYMENT');
+    $run('migrate');
+
+    expect(rfr_refused(fn () => rfr_status($this->appointment, 'CONFIRMED')))->toBeTrue()
+        ->and($rows()[1])->toEqual($before[1]);
+});
+
+/* The payment races, for a reservation fee. */
+
+it('captures once when the same webhook is processed twice at once', function () {
+    expect(wi_outcomes(wi_race([rfr_sync($this->payment->id), rfr_sync($this->payment->id)])))->toBe(['ok', 'ok']);
+
+    rfr_captured_once();
+});
+
+it('confirms the paid booking whichever of payment and hold expiry runs first', function () {
+    DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['expires_at' => now()->subSecond()]);
+
+    $results = wi_race([rfr_sync($this->payment->id), fn () => app(SlotHolds::class)->expireDue()]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok']);
+    rfr_captured_once();
+    expect(DB::table('refunds')->count())->toBe(0);
+});
+
+it('gives the time to exactly one of a late payment and another patient', function () {
+    DB::table('appointment_slot_reservations')->where('id', $this->hold)->update(['expires_at' => now()->subSecond()]);
+    app(SlotHolds::class)->expireDue();
+    $other = patient_account();
+    $patient = (string) PatientProfile::query()->where('user_id', $other->id)->value('id');
+    $slot = $this->slots[0];
+
+    $results = wi_race([rfr_sync($this->payment->id), fn () => app(SlotHolds::class)->hold($slot, $patient, User::findOrFail($other->id))['id']]);
+
+    expect($results[0])->toHaveKey('ok');
+    $confirmed = DB::table('appointments')->value('status') === 'CONFIRMED';
+    $held = DB::table('appointment_slot_reservations')->where('patient_profile_id', $patient)->where('status', 'ACTIVE')->exists();
+    expect($confirmed xor $held)->toBeTrue()
+        ->and(DB::table('refunds')->pluck('amount')->all())->toBe($confirmed ? [] : [20000]);
+    if ($confirmed) {
+        expect($results[1]['error'] ?? 'ok')->toBeIn([SlotUnavailable::class, SlotBusy::class]);
+    }
+});
+
+it('refunds the whole fee exactly once when a cancel races the capture', function () {
+    $appointment = $this->appointment;
+    $userId = $this->user->id;
+
+    $results = wi_race([rfr_sync($this->payment->id), fn () => app(AppointmentActions::class)->cancel($appointment, User::findOrFail($userId), CancellationReason::Other)->status]);
+
+    expect(wi_outcomes($results))->toBe(['ok', 'ok'])
+        ->and(DB::table('appointments')->value('status'))->toBe('CANCELLED');
+    $confirmedFirst = DB::table('appointment_status_history')->where('to_status', 'CONFIRMED')->exists();
+    expect(DB::table('refunds')->get(['reason_code', 'amount'])->map(fn (object $r) => (array) $r)->all())
+        ->toBe([['reason_code' => $confirmedFirst ? 'PATIENT_CANCELLATION' : 'CAPTURE_ON_CANCELLED_BOOKING', 'amount' => 20000]]);
+});

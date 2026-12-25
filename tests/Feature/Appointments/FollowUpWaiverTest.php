@@ -103,7 +103,7 @@ function fu_offer(?int $slot = null, bool $followUpService = false): array
     return ['fee' => $data['reservation_fee']['amount'], 'reduction' => $data['follow_up_reduction']['amount'], 'choices' => array_column($data['payment_options'], 'choice')];
 }
 
-const STANDARD_OFFER = ['fee' => 20000, 'reduction' => 0, 'choices' => ['FULL_ONLINE']];
+const STANDARD_OFFER = ['fee' => 20000, 'reduction' => 0, 'choices' => ['RESERVATION_FEE', 'FULL_ONLINE']];
 
 const WAIVED_OFFER = ['fee' => 0, 'reduction' => 20000, 'choices' => ['CLINIC', 'FULL_ONLINE']];
 
@@ -137,7 +137,7 @@ it('takes a reduced fee, which is still paid online', function () {
     $hold = fu_hold($this->slots[0]);
     $terms = fu_terms($hold);
     expect($terms['reservation_fee']['amount'])->toBe(5000)->and($terms['follow_up_reduction']['amount'])->toBe(15000)
-        ->and(array_column($terms['payment_options'], 'choice'))->toBe(['FULL_ONLINE']);
+        ->and(array_column($terms['payment_options'], 'choice'))->toBe(['RESERVATION_FEE', 'FULL_ONLINE']);
 
     fu_book($hold, ['accepted_terms' => $terms['terms_hash']])->assertCreated()->assertJsonPath('data.status', 'PENDING_PAYMENT');
 

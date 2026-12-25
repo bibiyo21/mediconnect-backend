@@ -28,6 +28,12 @@ enum AppointmentStatus: string
         return [self::PendingPayment, self::PendingConfirmation, self::Confirmed, self::CheckedIn, self::InProgress, self::Interrupted];
     }
 
+    /** The visit will not take place. */
+    public function isOff(): bool
+    {
+        return in_array($this, [self::Cancelled, self::Expired, self::NoShow], true);
+    }
+
     public function isLive(): bool
     {
         return in_array($this, self::live(), true);

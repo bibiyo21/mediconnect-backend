@@ -37,6 +37,9 @@ interface PayableAppointments
     /** Applies a payment the gateway confirmed: confirm the booking, or say why the money cannot be used. */
     public function confirmPaid(string $appointmentId): PaidOutcome;
 
+    /** Still to be collected at the clinic after the online part, for a booking that paid only its reservation fee; null for any other. */
+    public function dueAtClinic(string $appointmentId): ?int;
+
     /** The current status, without locking. */
     public function status(string $appointmentId): ?AppointmentStatus;
 

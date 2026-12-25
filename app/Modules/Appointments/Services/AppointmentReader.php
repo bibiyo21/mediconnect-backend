@@ -4,6 +4,7 @@ namespace App\Modules\Appointments\Services;
 
 use App\Modules\Appointments\Contracts\AppointmentPaymentOffer;
 use App\Modules\Appointments\Contracts\ClinicPayments;
+use App\Modules\Appointments\Contracts\OnlinePayments;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Enums\PaymentChoice;
@@ -39,6 +40,7 @@ final class AppointmentReader
         private readonly CoverageChecks $coverage,
         private readonly ClinicPayments $clinicPayments,
         private readonly AppointmentConsultations $consultations,
+        private readonly OnlinePayments $onlinePayments,
     ) {}
 
     /**
@@ -93,12 +95,14 @@ final class AppointmentReader
         $proposed = RescheduleProposal::query()->open()->whereIn('appointment_id', array_map(fn (Appointment $a) => $a->id, $appointments))->pluck('appointment_id')->flip();
 
         $seesPayment = $this->paymentViewer($user);
-        $dueAtClinic = $this->dueAtClinic($appointments);
+        $money = $this->clinicMoney($appointments);
 
         return array_map(fn (Appointment $a) => [
             'appointment' => $a,
             'sees_payment' => $seesPayment($a),
-            'due_at_clinic' => $dueAtClinic[$a->id] ?? null,
+            'due_at_clinic' => $money[$a->id]['due_at_clinic'] ?? null,
+            'paid_online' => $money[$a->id]['paid_online'] ?? null,
+            'due_online' => $money[$a->id]['due_online'] ?? null,
             'patient' => $patients->get($a->patient_profile_id),
             'doctor' => $doctors->get($a->doctor_profile_id),
             'location' => $a->clinic_location_id === null ? null : $locations->get($a->clinic_location_id),
@@ -109,14 +113,15 @@ final class AppointmentReader
     }
 
     /**
-     * What is to be collected at the clinic, for the bookings whose stored terms say they are paid there: centavos, by appointment id.
-     * Nothing once the visit will not take place. A completed visit keeps its amount: the platform records no desk payment of it yet.
-     * Only a priced self-pay visit can have such terms, so a page without one reads nothing.
+     * The money lines of the bookings whose accepted terms leave something for the clinic, by appointment id, in centavos. `due_at_clinic`
+     * is nothing once the visit will not take place; a completed visit keeps it, as the platform records no desk payment of it yet. Only a
+     * booking that paid its reservation fee has `paid_online` and `due_online`. Only a priced self-pay visit can have such terms, so a page
+     * without one reads nothing, and Payments is asked once, for the reservation-fee bookings of the page.
      *
      * @param  list<Appointment>  $appointments
-     * @return array<string, int>
+     * @return array<string, array{due_at_clinic: int, paid_online: int|null, due_online: int|null}>
      */
-    private function dueAtClinic(array $appointments): array
+    private function clinicMoney(array $appointments): array
     {
         $priced = [];
         foreach ($appointments as $a) {
@@ -127,15 +132,25 @@ final class AppointmentReader
         if ($priced === []) {
             return [];
         }
-        $due = [];
-        $terms = DB::table('appointment_terms')->whereIn('appointment_id', array_keys($priced))->where('payment_choice', PaymentChoice::Clinic->value)
-            ->get(['appointment_id', 'total_due', 'online_due']);
+        $terms = DB::table('appointment_terms')->whereIn('appointment_id', array_keys($priced))
+            ->whereIn('payment_choice', [PaymentChoice::Clinic->value, PaymentChoice::ReservationFee->value])
+            ->get(['appointment_id', 'payment_choice', 'total_due', 'online_due']);
+        $feeOnly = array_values($terms->where('payment_choice', PaymentChoice::ReservationFee->value)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all());
+        $held = $feeOnly === [] ? [] : $this->onlinePayments->held($feeOnly);
+
+        $money = [];
         foreach ($terms as $row) {
-            $off = in_array(AppointmentStatus::from($priced[$row->appointment_id]->status), [AppointmentStatus::Cancelled, AppointmentStatus::Expired, AppointmentStatus::NoShow], true);
-            $due[(string) $row->appointment_id] = $off ? 0 : (int) $row->total_due - (int) $row->online_due;
+            $id = (string) $row->appointment_id;
+            $status = AppointmentStatus::from($priced[$id]->status);
+            $online = $row->payment_choice === PaymentChoice::ReservationFee->value;
+            $money[$id] = [
+                'due_at_clinic' => $status->isOff() ? 0 : (int) $row->total_due - (int) $row->online_due,
+                'paid_online' => $online ? ($held[$id] ?? 0) : null,
+                'due_online' => $online ? ($status === AppointmentStatus::PendingPayment ? (int) $row->online_due : 0) : null,
+            ];
         }
 
-        return $due;
+        return $money;
     }
 
     /**

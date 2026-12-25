@@ -2,6 +2,7 @@
 
 namespace App\Modules\Appointments\Models;
 
+use App\Modules\Appointments\Enums\AppointmentStatus;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
@@ -50,12 +51,32 @@ class Appointment extends Model
         return $this->free_cancel_until === null ? $until : $until->min($this->free_cancel_until);
     }
 
-    private ?bool $paysAtClinic = null;
+    private ?string $paymentChoice = null;
 
-    /** To be paid at the clinic (booking fees increment 7): no money was taken, so nothing can be refunded. Read once; the choice never changes. */
+    /** To be paid at the clinic (booking fees increment 7): no money was taken, so nothing can be refunded. */
     public function paysAtClinic(): bool
     {
-        return $this->paysAtClinic ??= DB::table('appointment_terms')->where('appointment_id', $this->id)->where('payment_choice', 'CLINIC')->exists();
+        return $this->paymentChoice() === 'CLINIC';
+    }
+
+    /** Only the reservation fee was paid online (booking fees increment 8): the rest is due at the clinic. */
+    public function paysReservationFeeOnly(): bool
+    {
+        return $this->paymentChoice() === 'RESERVATION_FEE';
+    }
+
+    /** What the accepted terms leave for the clinic, in minor units: nothing once the visit will not take place. */
+    public function dueAtClinic(): int
+    {
+        $terms = DB::table('appointment_terms')->where('appointment_id', $this->id)->first(['total_due', 'online_due']);
+
+        return $terms === null || AppointmentStatus::from($this->status)->isOff() ? 0 : (int) $terms->total_due - (int) $terms->online_due;
+    }
+
+    /** As accepted when booking, '' when none was. Read once: the choice never changes. */
+    private function paymentChoice(): string
+    {
+        return $this->paymentChoice ??= (string) DB::table('appointment_terms')->where('appointment_id', $this->id)->value('payment_choice');
     }
 
     /** What `free_cancel_until` becomes if a proposed time is accepted now (D-22b): a passed cutoff of an unflagged paid booking stays. */

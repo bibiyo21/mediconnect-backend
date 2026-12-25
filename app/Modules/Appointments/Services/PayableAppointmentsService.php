@@ -11,6 +11,7 @@ use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
 use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Enums\PaidOutcome;
+use App\Modules\Appointments\Enums\PaymentChoice;
 use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
@@ -228,6 +229,7 @@ final class PayableAppointmentsService implements PayableAppointments
         $cancelledAt = AppointmentStatusHistory::query()->whereIn('appointment_id', $appointmentIds)
             ->where('to_status', AppointmentStatus::Cancelled->value)->pluck('occurred_at', 'appointment_id');
         $facts = [];
+        $feeOnly = DB::table('appointment_terms')->whereIn('appointment_id', $appointmentIds)->where('payment_choice', PaymentChoice::ReservationFee->value)->pluck('appointment_id')->flip();
         foreach (Appointment::query()->whereIn('id', $appointmentIds)->where('status', AppointmentStatus::Cancelled->value)->get() as $appointment) {
             $at = $cancelledAt->get($appointment->id);
             $facts[$appointment->id] = new CancellationFacts(
@@ -239,7 +241,7 @@ final class PayableAppointmentsService implements PayableAppointments
                 (string) $appointment->getAttribute('timezone'),
                 RefundEligibility::tryFrom((string) $appointment->getAttribute('refund_eligibility')),
                 // The same rule RefundEligibility used at cancel time: snapshot first, config default second.
-                (int) (($appointment->policy_snapshot ?? [])['doctor_cancel_refund_percent'] ?? config('appointments.policy_defaults.doctor_cancel_refund_percent')),
+                $feeOnly->has($appointment->id) ? 100 : (int) (($appointment->policy_snapshot ?? [])['doctor_cancel_refund_percent'] ?? config('appointments.policy_defaults.doctor_cancel_refund_percent')),
             );
         }
 
@@ -251,7 +253,20 @@ final class PayableAppointmentsService implements PayableAppointments
         return new PayableAppointment($appointment->id, $appointment->doctor_profile_id, AppointmentStatus::from($appointment->status),
             $appointment->fee_amount, $appointment->currency, $hold?->getAttribute('expires_at'),
             $appointment->clinic_location_id === null ? null : ClinicLocation::query()->whereKey($appointment->clinic_location_id)->value('clinic_id'),
-            $appointment->getAttribute('doctor_service_id'));
+            $appointment->getAttribute('doctor_service_id'), $this->onlineDue($appointment));
+    }
+
+    /** What the gateway is asked for: the online part of the accepted terms; the whole fee for a booking made without them. */
+    private function onlineDue(Appointment $appointment): int
+    {
+        return (int) (DB::table('appointment_terms')->where('appointment_id', $appointment->id)->where('online_due', '>', 0)->value('online_due') ?? $appointment->fee_amount);
+    }
+
+    public function dueAtClinic(string $appointmentId): ?int
+    {
+        $appointment = Appointment::query()->find($appointmentId);
+
+        return $appointment === null || ! $appointment->paysReservationFeeOnly() ? null : $appointment->dueAtClinic();
     }
 
     private function lockHold(string $appointmentId): ?AppointmentSlotReservation

@@ -170,21 +170,21 @@ it('still books online in full, when chosen and when nothing is chosen', functio
     expect((array) DB::table('appointment_terms')->sole())->toMatchArray(['payment_choice' => 'FULL_ONLINE', 'online_due' => 65000]);
 })->with([[[]], [['payment_choice' => 'FULL_ONLINE']]]);
 
-it('does not offer paying at the clinic, nor book it, when a reservation fee is required or the clinic takes online only', function (array $policy) {
+it('does not offer paying at the clinic, nor book it, when a reservation fee is required or the clinic takes online only', function (array $policy, array $online) {
     desk_switch();
     desk_policy($policy);
     $hold = desk_hold($this->headers, $this->slots[0]);
     $terms = desk_terms($this->headers, $hold);
-    expect(desk_choices($terms))->toBe(['FULL_ONLINE']);
+    expect(desk_choices($terms))->toBe($online);
 
     desk_book($this->headers, $hold, ['payment_choice' => 'CLINIC', 'accepted_terms' => $terms['terms_hash']])->assertStatus(422)->assertJsonValidationErrors('payment_choice');
     expect(DB::table('appointments')->count())->toBe(0);
 })->with([
-    'a fixed fee' => [['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => true]],
-    'a percentage fee' => [['reservation_fee_type' => 'PERCENT', 'reservation_fee_basis_points' => 1000, 'reservation_fee_deductible' => true]],
+    'a fixed fee' => [['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => true], ['RESERVATION_FEE', 'FULL_ONLINE']],
+    'a percentage fee' => [['reservation_fee_type' => 'PERCENT', 'reservation_fee_basis_points' => 1000, 'reservation_fee_deductible' => true], ['RESERVATION_FEE', 'FULL_ONLINE']],
     // Not charged yet (D-47 Q1), but the clinic asks for a fee: it must not be bypassed at the desk.
-    'a fee on top of the consultation fee' => [['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => false]],
-    'online only' => [['pay_at_clinic' => false]],
+    'a fee on top of the consultation fee' => [['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => false], ['FULL_ONLINE']],
+    'online only' => [['pay_at_clinic' => false], ['FULL_ONLINE']],
 ]);
 
 it('offers paying at the clinic when the clinic set no fee', function () {
@@ -198,8 +198,8 @@ it('refuses a payment choice that the visit does not have', function () {
     desk_switch();
     $free = desk_hold($this->headers, $this->freeSlots[0]);
     desk_book($this->headers, $free, ['payment_choice' => 'CLINIC', 'accepted_terms' => desk_terms($this->headers, $free)['terms_hash']])->assertStatus(422)->assertJsonValidationErrors('payment_choice');
-    // Paying the reservation fee alone is not available yet (increment 8).
-    desk_book($this->headers, $free, ['payment_choice' => 'RESERVATION_FEE'])->assertStatus(422)->assertJsonValidationErrors('payment_choice');
+    // A free visit has no reservation fee to pay.
+    desk_book($this->headers, $free, ['payment_choice' => 'RESERVATION_FEE', 'accepted_terms' => desk_terms($this->headers, $free)['terms_hash']])->assertStatus(422)->assertJsonValidationErrors('payment_choice');
     desk_book($this->headers, $free, ['payer_type' => 'HMO', 'hmo_membership_id' => (string) Str::uuid7(), 'payment_choice' => 'CLINIC', 'accepted_terms' => str_repeat('a', 64)])
         ->assertStatus(422)->assertJsonValidationErrors('payment_choice');
 

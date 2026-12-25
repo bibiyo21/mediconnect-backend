@@ -33,7 +33,8 @@ use Illuminate\Validation\ValidationException;
  *
  * A priced self-pay booking is PENDING_PAYMENT and keeps its hold ACTIVE until it is paid (Payments) or the hold expires; a free one is
  * CONFIRMED at once, or PENDING_CONFIRMATION when the accepted terms say the clinic approves by hand (booking fees increment 6). One the
- * patient chose to pay at the clinic (increment 7) goes the same way as a free one, with nothing paid and a limit on how many. An HMO
+ * patient chose to pay at the clinic (increment 7) goes the same way as a free one, with nothing paid and a limit on how many. One that
+ * pays only the reservation fee (increment 8) is PENDING_PAYMENT like one paid in full; the amount asked is the stored online due. An HMO
  * booking is CONFIRMED at once, with a PENDING coverage check the clinic answers before or at the visit (owner decision 2026-12-22). No
  * payment can be started for it.
  */
@@ -55,7 +56,7 @@ final class AppointmentBooking
     /**
      * @param  string|null  $membershipId  set for an HMO booking
      * @param  string|null  $acceptedTerms  the hash of the terms the patient was shown; null books as a client that shows none
-     * @param  PaymentChoice  $choice  how a priced self-pay visit is paid; pay at clinic needs accepted terms that offer it
+     * @param  PaymentChoice  $choice  how a priced self-pay visit is paid; anything but in full online needs accepted terms that offer it
      */
     public function book(string $reservationId, User $actor, ?string $membershipId = null, ?string $acceptedTerms = null, PaymentChoice $choice = PaymentChoice::FullOnline): Appointment
     {
@@ -115,10 +116,10 @@ final class AppointmentBooking
             }
         }
         $option = $accepted?->option($choice);
+        if ($choice !== PaymentChoice::FullOnline && $option === null) {
+            throw ValidationException::withMessages(['payment_choice' => [$choice === PaymentChoice::Clinic ? 'This visit cannot be paid at the clinic.' : 'This visit cannot be paid that way.']]);
+        }
         if ($choice === PaymentChoice::Clinic) {
-            if ($option === null) {
-                throw ValidationException::withMessages(['payment_choice' => ['This visit cannot be paid at the clinic.']]);
-            }
             $this->assertBelowLimits(Appointment::query()->whereExists(fn ($terms) => $terms->from('appointment_terms')
                 ->whereColumn('appointment_terms.appointment_id', 'appointments.id')->where('payment_choice', PaymentChoice::Clinic->value)),
                 $actor, $hold->patient_profile_id, 'appointments.unpaid_limits', 'payment_choice', 'appointments to pay at the clinic', 'Cancel one, or pay for this one online.');

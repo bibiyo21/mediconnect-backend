@@ -131,8 +131,11 @@ it('shows what a booking of the held time costs and until when it can be cancell
         'reservation_fee' => ['amount' => 20000, 'currency' => 'PHP'],
         'reservation_fee_deductible' => true,
         'total_due' => ['amount' => 65000, 'currency' => 'PHP'],
-        // Only what a booking can do today: the other ways to pay arrive with their increments.
-        'payment_options' => [['choice' => 'FULL_ONLINE', 'online_due' => ['amount' => 65000, 'currency' => 'PHP'], 'at_clinic_due' => ['amount' => 0, 'currency' => 'PHP']]],
+        // Only what a booking can do today; a required fee leaves no paying all at the clinic.
+        'payment_options' => [
+            ['choice' => 'RESERVATION_FEE', 'online_due' => ['amount' => 20000, 'currency' => 'PHP'], 'at_clinic_due' => ['amount' => 45000, 'currency' => 'PHP']],
+            ['choice' => 'FULL_ONLINE', 'online_due' => ['amount' => 65000, 'currency' => 'PHP'], 'at_clinic_due' => ['amount' => 0, 'currency' => 'PHP']],
+        ],
         'approval_mode' => 'AUTO',
         'cancellation' => ['rule' => 'DEADLINE', 'free_cancellation_hours' => 72, 'free_cancel_until' => $startsAt->subHours(72)->utc()->toIso8601ZuluString()],
     ])->and($data['terms_hash'])->toMatch('/^[0-9a-f]{64}$/')->and($data['hold_expires_at'])->not->toBeNull()

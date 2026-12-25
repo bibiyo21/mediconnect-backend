@@ -13,11 +13,11 @@ use Carbon\CarbonImmutable;
 /**
  * The only judge of a booking's terms (booking fees increment 5). The terms endpoint and the booking both ask here, so they cannot differ.
  *
- * The terms state only what a booking does today: a priced self-pay visit is paid online in full, or at the clinic when the clinic asks for
- * no reservation fee and takes money there (paying the reservation fee alone is increment 8), a follow-up that `FollowUpProof` finds pays
- * less or no reservation fee (increment 11), and the only cancellation rule applied is a deadline in hours (the other rules change refunds, increment 10). A clinic's approval
- * applies to a visit with nothing due online, free or paid at the clinic: an HMO visit is confirmed at once (D-10), and one paid online
- * waits for the clinic from increment 9.
+ * The terms state only what a booking does today: a priced self-pay visit is paid online in full; or, when the clinic takes money there, at
+ * the clinic (no reservation fee asked) or its deductible reservation fee online and the rest at the clinic (increment 8). A follow-up that
+ * `FollowUpProof` finds pays less or no reservation fee (increment 11), and the only cancellation rule applied is a deadline in hours (the other rules change refunds, increment 10). A clinic's approval
+ * applies to a visit with nothing due online, free or paid at the clinic: an HMO visit is confirmed at once (D-10), and one that pays
+ * anything online waits for the clinic from increment 9.
  */
 final class SlotTermsResolver
 {
@@ -53,7 +53,8 @@ final class SlotTermsResolver
             $rules['reservation_fee_type'] = null;
         }
         $terms = $this->calculator->calculate($slot->feeAmount, $hmo, $rules, $proof !== null);
-        $options = array_values(array_filter($terms->options, fn ($option) => $option->choice === PaymentChoice::FullOnline));
+        // Paying at the clinic comes from the rules as asked (below); the rest from the rules as they can be charged.
+        $options = array_values(array_filter($terms->options, fn ($option) => $option->choice !== PaymentChoice::Clinic));
 
         $hours = $rules['cancellation_rule'] === 'DEADLINE' ? $rules['free_cancellation_hours'] : null;
         $hours ??= (int) ($slot->policy['free_cancellation_hours'] ?? config('appointments.policy_defaults.free_cancellation_hours'));
