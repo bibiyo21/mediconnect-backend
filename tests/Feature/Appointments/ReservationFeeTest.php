@@ -656,6 +656,26 @@ it('after the free cancellation time, moves a waived booking only where the clin
     $still ? $moved->assertOk() : $moved->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
 })->with([true, false]);
 
+it('moves a flagged waived booking under the same rules as a flagged paid one (review book12 B-3)', function (array $change, bool $moves) {
+    rf_policy();
+    $waived = rf_book(0)['appointment'];
+    rf_waive($this->manager, $waived)->assertOk();
+    $paid = rf_confirmed(1)['appointment'];
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update($change);
+    DB::table('appointments')->update(['needs_rescheduling' => true]);
+    $this->travelTo(CarbonImmutable::parse('2027-03-08 08:00', 'Asia/Manila')); // an hour before the visit
+
+    foreach ([[$waived, 7], [$paid, 8]] as [$id, $slot]) {
+        $patient = session_for($this->patient);
+        $moved = rf_act($patient, $id, 'reschedule', ['reservation_id' => rf_hold($this->slots[$slot], $patient)]);
+        $moves ? $moved->assertOk() : $moved->assertStatus(409)->assertJsonPath('reason_code', 'reschedule_terms_changed');
+    }
+})->with([
+    'nothing changed' => [['reservation_fee_amount' => 20000], true],
+    'the clinic now takes online payment only' => [['pay_at_clinic' => false], true],
+    'the clinic now approves by hand' => [['approval_mode' => 'MANUAL'], false],
+]);
+
 it('counts a waived booking against no limit, as a paid one is not counted', function () {
     config(['appointments.unpaid_limits.upcoming_per_patient' => 1]);
     rf_policy();

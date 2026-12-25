@@ -190,8 +190,9 @@ final class AppointmentRescheduling
         if ($terms === null) {
             return;
         }
-        // While a paid one could still be moved, only the clinic's approval holds a waived one back.
-        if ($waived && CarbonImmutable::now()->lte($appointment->freeCancelUntil())) {
+        // While a paid one could still be moved (before the free cancellation time, or flagged by the clinic's own change, D-22a), only
+        // the clinic's approval holds a waived one back.
+        if ($waived && (CarbonImmutable::now()->lte($appointment->freeCancelUntil()) || $appointment->getAttribute('needs_rescheduling'))) {
             if ($terms->approvalMode === 'MANUAL') {
                 throw $this->termsChanged();
             }
