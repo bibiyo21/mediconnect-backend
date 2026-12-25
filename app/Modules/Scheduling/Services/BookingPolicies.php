@@ -56,7 +56,10 @@ final class BookingPolicies
         /** @var list<stdClass> $rows */
         $rows = $this->scoped($locationIds, array_keys($modes))
             ->selectRaw('DISTINCT ON (scope_type, scope_id) *, count(*) OVER (PARTITION BY scope_type, scope_id) AS version')
-            ->orderBy('scope_type')->orderBy('scope_id')->orderByDesc('effective_from')->get()->all();
+            ->orderBy('scope_type')->orderBy('scope_id')
+            // A row that has ended does not hide an older one still in force (review book5 A-1); every row still counts for the version.
+            ->orderByRaw('(effective_until IS NOT NULL AND effective_until <= ?)', [CarbonImmutable::now()])
+            ->orderByDesc('effective_from')->get()->all();
         $latest = [];
         foreach ($rows as $row) {
             $latest[$row->scope_type][$row->scope_id] = $row;
@@ -126,8 +129,10 @@ final class BookingPolicies
             if ($version !== $expectedVersion) {
                 throw BookingPolicyConflict::staleVersion($version);
             }
-            $latest = $rows->orderByDesc('effective_from')->first();
-            $inForce = $this->inForce($latest);
+            $latest = (clone $rows)->orderByDesc('effective_from')->first();
+            // The newest row that has not ended, which is what bookings read; an ended one on top of it does not count (review book5 A-1).
+            $inForce = (clone $rows)->where(fn (Builder $q) => $q->whereNull('effective_until')->orWhere('effective_until', '>', CarbonImmutable::now()))
+                ->orderByDesc('effective_from')->first();
             $this->refuseRowsSetByHand($latest, $inForce);
             $before = SchedulingPolicies::settings($inForce === null ? [] : [$inForce]);
             // The hours go with a DEADLINE rule only. Left out, they stay the row's; the request lets them be sent only while the switch is on.
@@ -136,7 +141,7 @@ final class BookingPolicies
             $hours = $deadline ? ($clinicHours ?? $inForce?->free_cancellation_hours) : null;
             $new['free_cancellation_hours'] = $hours === null ? null : (int) $hours;
             if ($new === $before) {
-                return $this->view($scopeType, $scopeId, $location, $latest === null ? null : (object) [...(array) $latest, 'version' => $version]);
+                return $this->view($scopeType, $scopeId, $location, $inForce === null ? null : (object) [...(array) $inForce, 'version' => $version]);
             }
             // The database requires the hours on the same row.
             if ($deadline && $hours === null) {
