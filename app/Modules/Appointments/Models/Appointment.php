@@ -91,15 +91,6 @@ class Appointment extends Model
         return $this->paymentChoice() === 'RESERVATION_FEE';
     }
 
-    /** What is left for the clinic under the accepted terms, in minor units: nothing once the visit will not take place. */
-    public function dueAtClinic(): int
-    {
-        $terms = DB::table('appointment_terms')->where('appointment_id', $this->id)->first(['total_due', 'online_due']);
-
-        // A booking to be paid at the clinic, also by a staff waiver, pays nothing online.
-        return $terms === null || AppointmentStatus::from($this->status)->isOff() ? 0 : (int) $terms->total_due - ($this->paysAtClinic() ? 0 : (int) $terms->online_due);
-    }
-
     /**
      * As accepted when booking, '' when none was; CLINIC once a clinic manager waived the reservation fee (increment 12). Read once per
      * instance; the waiver calls forgetPaymentChoice() after it writes.
