@@ -57,7 +57,10 @@ final class UndoneChanges
         DB::table('rescheduling_tasks')->where('appointment_id', $appointment->id)->where('status', '<>', 'RESOLVED')
             ->update(['status' => 'RESOLVED', 'resolution' => 'CHANGE_UNDONE', 'resolved_at' => $now, 'updated_at' => $now]);
         $this->audit->record('appointments.rescheduling_flag_cleared', 'appointment', $appointment->id, ['reason' => 'CHANGE_UNDONE'], system: true);
-        $this->notices->originalTimeStands($appointment);
+        // Not to someone still waiting for the clinic: nothing has been agreed yet (review book6 A-3).
+        if ($appointment->status !== AppointmentStatus::PendingConfirmation->value) {
+            $this->notices->originalTimeStands($appointment);
+        }
 
         return true;
     }

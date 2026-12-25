@@ -52,7 +52,10 @@ final class AppointmentNotices
 
     public function approved(Appointment $appointment): void
     {
-        $this->confirmed($appointment, 'The clinic approved your appointment. It is confirmed.');
+        // Approved while the doctor cannot keep the time (leave, a changed schedule): "confirmed" alone would mislead (review book6 A-3).
+        $this->confirmed($appointment, $appointment->getAttribute('needs_rescheduling')
+            ? 'The clinic approved your appointment, but the time may have to change. Open the app for details.'
+            : 'The clinic approved your appointment. It is confirmed.');
     }
 
     public function declined(Appointment $appointment): void

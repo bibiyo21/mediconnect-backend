@@ -463,3 +463,40 @@ it('A-2: tells the clinic nothing about a booking that is confirmed at once', fu
 
     expect(approval_notices($staff->id, 'appointments.booking_created'))->toBe([]);
 });
+
+/** The doctor's leave over the whole day of the free times; returns the exception id. */
+function approval_leave(): string
+{
+    app('auth')->forgetGuards();
+    $id = test()->postJson('/api/v1/schedule-exceptions', ['exception_type' => 'SICK_LEAVE', 'starts_at' => '2027-03-08T00:00:00+08:00', 'ends_at' => '2027-03-08T23:59:00+08:00'],
+        session_for(User::query()->findOrFail(test()->doctor->user_id)))->assertCreated()->json('data.id');
+    app('auth')->forgetGuards();
+
+    return $id;
+}
+
+it('A-3: says that the time may have to change when a flagged booking is approved', function () {
+    approval_manual();
+    $id = approval_waiting();
+    approval_leave();
+    expect((bool) approval_row($id)->needs_rescheduling)->toBeTrue();
+
+    approval_answer($id, 'approve', $this->manager)->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+
+    [$notice] = approval_notices($this->patient->id, 'appointments.confirmed');
+    expect($notice)->toContain('time may have to change')->not->toContain('It is confirmed');
+});
+
+it('A-3: does not tell a patient who still waits that the appointment keeps its time', function () {
+    approval_manual();
+    $waiting = approval_waiting();
+    $confirmed = approval_waiting(1);
+    approval_answer($confirmed, 'approve', $this->manager)->assertOk();
+    $exception = approval_leave();
+
+    $this->deleteJson("/api/v1/schedule-exceptions/{$exception}", [], session_for(User::query()->findOrFail($this->doctor->user_id)))->assertSuccessful();
+
+    expect((bool) approval_row($waiting)->needs_rescheduling)->toBeFalse()->and((bool) approval_row($confirmed)->needs_rescheduling)->toBeFalse();
+    $notices = DB::table('notifications')->where('type', 'appointments.original_time_stands')->where('notifiable_id', $this->patient->id)->get();
+    expect($notices)->toHaveCount(1)->and((string) $notices->first()->data)->toContain($confirmed);
+});
