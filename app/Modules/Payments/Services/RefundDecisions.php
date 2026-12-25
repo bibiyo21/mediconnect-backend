@@ -107,8 +107,31 @@ final class RefundDecisions
      */
     public function conflicted(Refund $refund, Payment $payment, User $staff): bool
     {
-        return in_array($staff->id, [$refund->requested_by, $payment->payer_user_id, ...$this->appointments->patientUserIds($payment->payable_id)], true)
+        return $this->ownMoney($refund, $payment, $staff)
+            || in_array($staff->id, $this->appointments->patientUserIds($payment->payable_id), true)
             || $this->appointments->isProvider($staff, $payment->payable_id);
+    }
+
+    /**
+     * conflicted() for a page, in a few queries: which buttons the list shows. A decision still asks conflicted() under its locks.
+     *
+     * @param  list<array{Refund, Payment}>  $rows
+     * @return array<string, bool> by refund id
+     */
+    public function conflictedEach(array $rows, User $staff): array
+    {
+        $involved = array_flip($this->appointments->involving($staff, array_map(fn (array $row) => $row[1]->payable_id, $rows)));
+        $conflicted = [];
+        foreach ($rows as [$refund, $payment]) {
+            $conflicted[$refund->id] = $this->ownMoney($refund, $payment, $staff) || isset($involved[$payment->payable_id]);
+        }
+
+        return $conflicted;
+    }
+
+    private function ownMoney(Refund $refund, Payment $payment, User $staff): bool
+    {
+        return in_array($staff->id, [$refund->requested_by, $payment->payer_user_id], true);
     }
 
     /** @param callable(Refund, Payment): void $apply */

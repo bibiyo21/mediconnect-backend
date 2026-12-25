@@ -80,6 +80,18 @@ final class ClinicAccessService implements ClinicAccess
         return $clinicId !== null && $this->activeMemberships($user, $clinicId)->contains(fn (ClinicMember $m) => $this->covers($m, $locationId));
     }
 
+    public function memberLocationsAmong(User $user, array $locationIds): array
+    {
+        $locations = ClinicLocation::query()->whereIn('id', array_filter($locationIds, Str::isUuid(...)))->get(['id', 'clinic_id']);
+        if ($locations->isEmpty()) {
+            return [];
+        }
+        $members = ClinicMember::where('user_id', $user->id)->whereIn('clinic_id', $locations->pluck('clinic_id')->unique())->where('status', 'ACTIVE')->get();
+
+        return array_values($locations->filter(fn (ClinicLocation $l) => $members->contains(fn (ClinicMember $m) => $m->clinic_id === $l->clinic_id && $this->covers($m, $l->id)))
+            ->pluck('id')->all());
+    }
+
     private function clinicOfLocation(string $locationId): ?string
     {
         if (! Str::isUuid($locationId)) {

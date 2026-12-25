@@ -1130,6 +1130,63 @@ it('refuses the patient, a guardian, the doctor and the clinic as decider even w
     expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
 })->with(['patient', 'guardian', 'doctor', 'clinic', 'stale member']);
 
+it('lists refunds with as many queries for twenty as for one', function () {
+    paid_then_cancelled($this->headers, $this->slots[0]);
+    [, $staff] = admin_session(Role::FinanceOfficer);
+    $list = function (int $rows) use ($staff): int {
+        app('auth')->forgetGuards();
+
+        return query_count(fn () => $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonCount($rows, 'data'));
+    };
+    $list(1);
+    $one = $list(1);
+    // A cancel frees the time, so it is booked again: twenty rows of different appointments.
+    foreach (range(2, 20) as $i) {
+        // The booking limits are per minute and are not what is measured here.
+        Cache::flush();
+        paid_then_cancelled($this->headers, $this->slots[0]);
+    }
+
+    expect($list(20))->toBe($one);
+});
+
+it('marks each row of a mixed page as the decision would', function () {
+    $cases = [];
+    foreach (range(0, 6) as $slot) {
+        $cases[] = paid_then_cancelled($this->headers, $this->slots[$slot], $this->managerHeaders, 'DOCTOR_UNAVAILABLE');
+    }
+    [$finance, $staff] = admin_session(Role::FinanceOfficer);
+    DB::table('refunds')->update(['requested_by' => null]);
+    $appointment = fn (int $i) => DB::table('appointments')->where('id', $cases[$i]['appointment']);
+    PatientProfile::query()->where('user_id', $finance->id)->delete();
+    $own = PatientProfile::factory()->create(['user_id' => $finance->id]);
+    // 0: the decider is the payer; 1: requested it; 2: is the patient; 3: is the patient's guardian; 4: is the doctor;
+    // 5: was once a member of the location; 6: has no part in it.
+    DB::table('payments')->where('id', $cases[0]['payment'])->update(['payer_user_id' => $finance->id]);
+    DB::table('refunds')->where('id', $cases[1]['refund'])->update(['requested_by' => $finance->id]);
+    $appointment(2)->update(['patient_profile_id' => $own->id]);
+    app('auth')->forgetGuards();
+    $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Cruz', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+        'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], [...session_for($this->patient), 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated();
+    $dependent = Dependent::query()->sole();
+    $dependent->forceFill(['guardian_patient_profile_id' => $own->id])->save();
+    $appointment(3)->update(['patient_profile_id' => $dependent->dependent_patient_profile_id]);
+    [$other] = verified_doctor('0765432', 'ACTIVE');
+    DB::table('doctor_profiles')->where('id', $other->id)->update(['user_id' => $finance->id]);
+    $appointment(4)->update(['doctor_profile_id' => $other->id]);
+    [$clinicId, $locationId] = clinic_with_manager('Reyes Clinic');
+    DB::table('clinic_members')->where('clinic_id', $clinicId)->update(['user_id' => $finance->id]);
+    $appointment(5)->update(['clinic_location_id' => $locationId]);
+
+    app('auth')->forgetGuards();
+    $listed = collect($this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->json('data'))->pluck('can_decide', 'id');
+
+    foreach ($cases as $i => $case) {
+        expect($listed[$case['refund']])->toBe($i === 6, "row {$i}");
+        decide($staff, $case['refund'])->assertStatus($i === 6 ? 200 : 403);
+    }
+});
+
 it('lets a removed clinic member, or one of another location, decide', function (string $how) {
     $case = paid_then_cancelled($this->headers, $this->slots[0], $this->managerHeaders, 'DOCTOR_UNAVAILABLE');
     DB::table('refunds')->where('id', $case['refund'])->update(['requested_by' => null]);
@@ -4011,9 +4068,9 @@ it('lists refunds with named amounts and requests with no new query per row (rev
         ask(finance(), (string) DB::table('refunds')->where('payment_id', $next['payment'])->value('id'), 'HANDLED_OUTSIDE', outside_fields())->assertOk();
     }
 
-    // The 7 queries per row are the conflict-of-interest check (performance assessment F4, awaiting approval). This change adds none.
+    // Two more rows, no more queries: the conflict-of-interest check is asked once for the page (technical debt 5).
     $count(); // warm-up, as above: a first request also writes the token's last use
-    expect($count() - $one)->toBe(2 * 7);
+    expect($count() - $one)->toBe(0);
 });
 
 /* Review 6P-9. The states are in docs/decisions/refund-state-model.md; tests/Support/RefundStateModel.php is their expectation. */

@@ -9,6 +9,7 @@ require_once __DIR__.'/Support/hmo.php';
 require_once __DIR__.'/Support/payments.php';
 require_once __DIR__.'/Support/payouts.php';
 require_once __DIR__.'/Support/presence.php';
+require_once __DIR__.'/Support/queries.php';
 require_once __DIR__.'/Support/realtime.php';
 require_once __DIR__.'/Support/search.php';
 require_once __DIR__.'/Support/walkins.php';

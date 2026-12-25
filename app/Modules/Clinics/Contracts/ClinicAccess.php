@@ -63,6 +63,14 @@ interface ClinicAccess
     public function isMemberAtLocation(User $user, string $locationId): bool;
 
     /**
+     * Of these locations, those where `isMemberAtLocation()` would say yes, in two queries.
+     *
+     * @param  list<string>  $locationIds
+     * @return list<string>
+     */
+    public function memberLocationsAmong(User $user, array $locationIds): array;
+
+    /**
      * The locations of the clinic where the permission applies to the user (empty when none).
      * Used to narrow clinic-wide lists for location-restricted staff.
      *

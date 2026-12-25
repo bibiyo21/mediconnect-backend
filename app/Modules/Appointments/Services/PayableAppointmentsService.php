@@ -209,6 +209,20 @@ final class PayableAppointmentsService implements PayableAppointments
             || ($appointment->clinic_location_id !== null && $this->clinics->isMemberAtLocation($user, $appointment->clinic_location_id));
     }
 
+    public function involving(User $user, array $appointmentIds): array
+    {
+        $appointments = Appointment::query()->whereIn('id', $appointmentIds)->get(['id', 'patient_profile_id', 'doctor_profile_id', 'clinic_location_id']);
+        if ($appointments->isEmpty()) {
+            return [];
+        }
+        $patients = array_flip($this->access->patientProfileIds($user));
+        $doctors = DoctorProfile::query()->where('user_id', $user->id)->pluck('id')->flip();
+        $locations = array_flip($this->clinics->memberLocationsAmong($user, array_values(array_filter($appointments->pluck('clinic_location_id')->unique()->all()))));
+
+        return array_values($appointments->filter(fn (Appointment $a) => isset($patients[$a->patient_profile_id]) || $doctors->has($a->doctor_profile_id)
+            || ($a->clinic_location_id !== null && isset($locations[$a->clinic_location_id])))->map(fn (Appointment $a) => $a->id)->all());
+    }
+
     public function cancellationFacts(array $appointmentIds): array
     {
         $cancelledAt = AppointmentStatusHistory::query()->whereIn('appointment_id', $appointmentIds)

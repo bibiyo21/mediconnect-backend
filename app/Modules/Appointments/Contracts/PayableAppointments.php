@@ -53,6 +53,15 @@ interface PayableAppointments
     public function isProvider(User $user, string $appointmentId): bool;
 
     /**
+     * The appointments of these where the user has a part: the patient or their guardian (`patientUserIds()`), or the provider
+     * (`isProvider()`). The same answer as those two, in a few queries for a whole page: for lists only, a decision asks one at a time.
+     *
+     * @param  list<string>  $appointmentIds
+     * @return list<string>
+     */
+    public function involving(User $user, array $appointmentIds): array;
+
+    /**
      * @param  list<string>  $appointmentIds
      * @return array<string, CancellationFacts> by appointment id, cancelled appointments only
      */
