@@ -16,7 +16,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
  * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, has_open_reschedule_proposal: bool} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, has_open_reschedule_proposal: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
@@ -26,6 +26,7 @@ class AppointmentResource extends JsonResource
         ['appointment' => $a, 'patient' => $patient, 'doctor' => $doctor, 'location' => $location, 'service' => $service, 'hold' => $hold, 'sees_payment' => $seesPayment, 'has_open_reschedule_proposal' => $proposed] = $this->resource;
 
         $waitingUntil = AppointmentActions::waitingUntil($a);
+        $dueAtClinic = $this->resource['due_at_clinic'];
 
         return [
             'id' => $a->id,
@@ -49,6 +50,15 @@ class AppointmentResource extends JsonResource
                 'amount' => $a->fee_amount,
                 'currency' => $a->currency,
             ],
+            /**
+             * Sent only for a booking to be paid at the clinic (from the terms accepted when booking): what is to be collected there, in
+             * minor units. Nothing was paid online and no payment is expected: do not show it as paid or as waiting for a payment. 0 once
+             * the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet,
+             * so a completed visit keeps the amount.
+             *
+             * @var array{amount: int, currency: string}
+             */
+            'due_at_clinic' => $this->when($dueAtClinic !== null, fn () => ['amount' => (int) $dueAtClinic, 'currency' => $a->currency]),
             /** For PENDING_PAYMENT: when the time is released if payment is not completed. */
             'hold_expires_at' => $hold === null || ! $seesPayment ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
             /**

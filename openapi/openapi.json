@@ -37321,6 +37321,22 @@
                             "currency"
                         ]
                     },
+                    "due_at_clinic": {
+                        "type": "object",
+                        "description": "Sent only for a booking to be paid at the clinic (from the terms accepted when booking): what is to be collected there, in\nminor units. Nothing was paid online and no payment is expected: do not show it as paid or as waiting for a payment. 0 once\nthe visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet,\nso a completed visit keeps the amount.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
                     "hold_expires_at": {
                         "type": [
                             "string",
@@ -37773,6 +37789,22 @@
                     "fee": {
                         "type": "object",
                         "description": "Minor units, fixed by the server at booking.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "due_at_clinic": {
+                        "type": "object",
+                        "description": "Sent only for a booking to be paid at the clinic (from the terms accepted when booking): what is to be collected there, in\nminor units. Nothing was paid online and no payment is expected: do not show it as paid or as waiting for a payment. 0 once\nthe visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet,\nso a completed visit keeps the amount.",
                         "properties": {
                             "amount": {
                                 "type": "integer"

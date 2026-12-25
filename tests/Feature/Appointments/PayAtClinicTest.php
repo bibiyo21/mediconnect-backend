@@ -343,3 +343,66 @@ it('is checked in and completed like any confirmed visit, and earns the doctor n
     expect(DB::table('financial_ledger')->count())->toBe(0);
     desk_expect_no_money();
 });
+
+/*
+ * The reads of a booking say it is to be paid at the clinic and how much is due there, from its stored terms, so that no screen shows it
+ * as paid or as waiting for a payment.
+ */
+
+it('says on every read of a pay-at-clinic booking what is due at the clinic', function () {
+    desk_switch();
+    $id = desk_book_clinic()->assertCreated()->assertJsonPath('data.due_at_clinic', ['amount' => 65000, 'currency' => 'PHP'])->json('data.id');
+    // The price on the booking is what was accepted; a later price of the service changes nothing.
+    DB::table('doctor_services')->where('fee_amount', 65000)->update(['fee_amount' => 70000]);
+    $due = ['amount' => 65000, 'currency' => 'PHP'];
+
+    foreach (['patient' => [$this->headers, ''], 'doctor' => [$this->doctorHeaders, '?as=doctor'], 'clinic' => [$this->manager, "?as=clinic&clinic_id={$this->clinicId}"]] as [$headers, $query]) {
+        desk_show($headers, $id)->assertOk()->assertJsonPath('data.due_at_clinic', $due);
+        app('auth')->forgetGuards();
+        $this->getJson("/api/v1/appointments{$query}", $headers)->assertOk()->assertJsonPath('data.0.due_at_clinic', $due);
+    }
+});
+
+it('says nothing is due once the visit will not take place', function (string $status) {
+    desk_switch();
+    $id = desk_book_clinic()->assertCreated()->json('data.id');
+    DB::table('appointments')->where('id', $id)->update(['status' => $status]);
+
+    desk_show($this->headers, $id)->assertOk()->assertJsonPath('data.due_at_clinic', ['amount' => 0, 'currency' => 'PHP']);
+})->with(['CANCELLED', 'EXPIRED', 'NO_SHOW']);
+
+it('says nothing new for a booking without terms, or one paid online or with nothing to pay', function () {
+    // An unpaid online booking keeps its hold, and an account may keep two: the free visit, which keeps none, comes first.
+    desk_switch();
+    $hold = desk_hold($this->headers, $this->freeSlots[0]);
+    $free = desk_book($this->headers, $hold, ['accepted_terms' => desk_terms($this->headers, $hold)['terms_hash']])->assertCreated()->json('data');
+    $hold = desk_hold($this->headers, $this->slots[1]);
+    $online = desk_book($this->headers, $hold, ['accepted_terms' => desk_terms($this->headers, $hold)['terms_hash']])->assertCreated()->json('data');
+    desk_switch(false);
+    $none = desk_book($this->headers, desk_hold($this->headers, $this->slots[0]))->assertCreated()->json('data');
+
+    foreach ([$none, $online, $free] as $booking) {
+        expect($booking)->not->toHaveKey('due_at_clinic')
+            ->and(desk_show($this->headers, $booking['id'])->assertOk()->json('data'))->not->toHaveKey('due_at_clinic');
+    }
+});
+
+it('reads a list of pay-at-clinic bookings with as many queries as one', function () {
+    desk_switch();
+    desk_book_clinic()->assertCreated();
+    $queries = function (): int {
+        app('auth')->forgetGuards();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $this->getJson('/api/v1/appointments', $this->headers)->assertOk();
+        DB::disableQueryLog();
+
+        return count(DB::getQueryLog());
+    };
+    $queries(); // the first read of a session may also touch the device
+    $one = $queries();
+    desk_book_clinic(1)->assertCreated();
+    desk_book_clinic(2)->assertCreated();
+
+    expect($queries())->toBe($one);
+});

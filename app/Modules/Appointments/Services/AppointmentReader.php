@@ -6,6 +6,7 @@ use App\Modules\Appointments\Contracts\AppointmentPaymentOffer;
 use App\Modules\Appointments\Contracts\ClinicPayments;
 use App\Modules\Appointments\Enums\AppointmentStatus;
 use App\Modules\Appointments\Enums\CancellationParty;
+use App\Modules\Appointments\Enums\PaymentChoice;
 use App\Modules\Appointments\Models\Appointment;
 use App\Modules\Appointments\Models\AppointmentSlotReservation;
 use App\Modules\Appointments\Models\AppointmentStatusHistory;
@@ -92,10 +93,12 @@ final class AppointmentReader
         $proposed = RescheduleProposal::query()->open()->whereIn('appointment_id', array_map(fn (Appointment $a) => $a->id, $appointments))->pluck('appointment_id')->flip();
 
         $seesPayment = $this->paymentViewer($user);
+        $dueAtClinic = $this->dueAtClinic($appointments);
 
         return array_map(fn (Appointment $a) => [
             'appointment' => $a,
             'sees_payment' => $seesPayment($a),
+            'due_at_clinic' => $dueAtClinic[$a->id] ?? null,
             'patient' => $patients->get($a->patient_profile_id),
             'doctor' => $doctors->get($a->doctor_profile_id),
             'location' => $a->clinic_location_id === null ? null : $locations->get($a->clinic_location_id),
@@ -103,6 +106,36 @@ final class AppointmentReader
             'hold' => $holds->get($a->id),
             'has_open_reschedule_proposal' => $proposed->has($a->id),
         ], $appointments);
+    }
+
+    /**
+     * What is to be collected at the clinic, for the bookings whose stored terms say they are paid there: centavos, by appointment id.
+     * Nothing once the visit will not take place. A completed visit keeps its amount: the platform records no desk payment of it yet.
+     * Only a priced self-pay visit can have such terms, so a page without one reads nothing.
+     *
+     * @param  list<Appointment>  $appointments
+     * @return array<string, int>
+     */
+    private function dueAtClinic(array $appointments): array
+    {
+        $priced = [];
+        foreach ($appointments as $a) {
+            if ($a->payer_type === 'SELF_PAY' && $a->fee_amount > 0) {
+                $priced[$a->id] = $a;
+            }
+        }
+        if ($priced === []) {
+            return [];
+        }
+        $due = [];
+        $terms = DB::table('appointment_terms')->whereIn('appointment_id', array_keys($priced))->where('payment_choice', PaymentChoice::Clinic->value)
+            ->get(['appointment_id', 'total_due', 'online_due']);
+        foreach ($terms as $row) {
+            $off = in_array(AppointmentStatus::from($priced[$row->appointment_id]->status), [AppointmentStatus::Cancelled, AppointmentStatus::Expired, AppointmentStatus::NoShow], true);
+            $due[(string) $row->appointment_id] = $off ? 0 : (int) $row->total_due - (int) $row->online_due;
+        }
+
+        return $due;
     }
 
     /**
