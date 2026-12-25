@@ -317,7 +317,9 @@ final class AppointmentActions
     {
         // appointments.cancel is the appointment-handling permission the doctor and clinic roles hold (no check-in permission exists).
         $party = $this->access->providerParty($actor, $appointment, $permission);
-        if ($party === null || ($party === CancellationParty::Doctor && ! $this->access->doctorStillAssigned($appointment))) {
+        if ($party === null || ($party === CancellationParty::Doctor && ! $this->access->doctorStillAssigned($appointment))
+            // Nobody records their own visit, or that of someone they act for: a colleague or the doctor does it (review book11 F-3).
+            || $this->access->mayActForPatient($actor, $appointment->patient_profile_id)) {
             $this->refuse($actor, $appointment);
         }
 

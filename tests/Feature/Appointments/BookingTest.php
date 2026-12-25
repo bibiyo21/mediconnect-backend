@@ -6,8 +6,10 @@ use App\Modules\Appointments\Services\AppointmentStateMachine;
 use App\Modules\Appointments\Services\RescheduleProposals;
 use App\Modules\Appointments\Services\UndoneChanges;
 use App\Modules\Patients\Models\Dependent;
+use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Presence\Contracts\CheckOutAbsence;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Rbac\Services\RoleAssignment;
 use App\Modules\Scheduling\Services\AvailabilityProjector;
 use App\Modules\Scheduling\Services\SlotHolds;
 use App\Modules\Users\Models\User;
@@ -322,6 +324,37 @@ it('checks a patient in on the day, by clinic or doctor only', function () {
     act($staff, $id, 'check-in')->assertOk()->assertJsonPath('data.status', 'CHECKED_IN');
     act($staff, $id, 'check-in')->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION');
 });
+
+it('lets nobody record their own visit or that of someone they act for (review book11 F-3)', function (string $who) {
+    $member = $who === 'the doctor\'s dependant' ? User::findOrFail($this->doctor->user_id) : clinic_member($this->clinicId, Role::ClinicStaff)[0];
+    app(RoleAssignment::class)->assignApproved($member, Role::Patient);
+    $member->profile()->firstOrCreate([], ['first_name' => 'Ben', 'last_name' => 'Reyes', 'date_of_birth' => '1990-05-01']);
+    if (! PatientProfile::query()->where('user_id', $member->id)->exists()) {
+        PatientProfile::factory()->create(['user_id' => $member->id, 'first_name' => 'Ben', 'last_name' => 'Reyes', 'date_of_birth' => '1990-05-01']);
+    }
+    $member = $member->refresh();
+    $headers = session_for($member);
+    $for = [];
+    if ($who !== 'their own visit') {
+        app('auth')->forgetGuards();
+        $this->postJson('/api/v1/patients/me/dependents', ['first_name' => 'Ana', 'last_name' => 'Reyes', 'date_of_birth' => '2020-01-01', 'relationship' => 'CHILD',
+            'guardian_attestation' => true, 'guardian_attestation_version' => config('mediconnect.dependents.guardian_attestation_version')], keyed($headers))->assertCreated();
+        $for = ['patient_profile_id' => (string) DB::table('dependents')->value('dependent_patient_profile_id')];
+    }
+    $id = book($headers, take_hold($headers, $this->freeSlots[0], $for))->assertCreated()->json('data.id');
+    $this->travelTo(CarbonImmutable::parse($this->monday.' 13:20', 'Asia/Manila'));
+    $headers = session_for($member);
+
+    act($headers, $id, 'check-in')->assertForbidden();
+    act($headers, $id, 'no-show')->assertForbidden();
+    expect(read($headers, "/{$id}")->assertOk()->json('data.allowed_actions'))->not->toContain('check_in')->not->toContain('no_show');
+    $colleague = session_for(clinic_member($this->clinicId, Role::ClinicStaff)[0]);
+    act($colleague, $id, 'check-in')->assertOk();
+    act($headers, $id, 'complete')->assertForbidden();
+    expect(read($headers, "/{$id}")->assertOk()->json('data.allowed_actions'))->not->toContain('complete')
+        ->and(DB::table('appointments')->where('id', $id)->value('status'))->toBe('CHECKED_IN');
+    act($colleague, $id, 'complete')->assertOk()->assertJsonPath('data.status', 'COMPLETED');
+})->with(['their own visit', 'their dependant', 'the doctor\'s dependant']);
 
 it('records a no-show only after the late grace, and frees the time', function () {
     $id = book($this->headers, take_hold($this->headers, $this->freeSlots[0]))->assertCreated()->json('data.id');
