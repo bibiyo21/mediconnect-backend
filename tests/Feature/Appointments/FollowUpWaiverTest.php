@@ -254,6 +254,19 @@ it('records no waiver while the switch is off', function () {
     expect(DB::table('appointment_terms')->count())->toBe(1)->and(DB::table('reservation_fee_waivers')->count())->toBe(0);
 });
 
+it('counts the period in whole days of the clinic\'s time zone (review book11 F-1)', function (string $ended, array $offer) {
+    // The new visit is later in the day on Monday 8 March; the period is 7 days, so its first day is Monday 1 March in Manila.
+    $ends = CarbonImmutable::parse($ended, 'Asia/Manila')->utc();
+    fu_visit(changes: ['starts_at' => $ends->subMinutes(20), 'ends_at' => $ends]);
+    fu_policy([...WAIVED_BY_DOCTOR, 'followup_window_days' => 7]);
+
+    expect(fu_offer(5))->toBe($offer);
+})->with([
+    'earlier that day than the new time' => ['2027-03-01 09:20', WAIVED_OFFER],
+    'just after midnight of the first day' => ['2027-03-01 00:10', WAIVED_OFFER],
+    'the evening before the first day' => ['2027-02-28 23:50', STANDARD_OFFER],
+]);
+
 it('keeps a waiver unchangeable and refuses impossible ones, by direct SQL', function () {
     $visit = fu_visit();
     fu_policy(WAIVED_BY_DOCTOR);
