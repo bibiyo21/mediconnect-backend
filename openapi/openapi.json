@@ -11815,7 +11815,7 @@
                         "$ref": "#/components/responses/AuthorizationException"
                     },
                     "409": {
-                        "description": "SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "description": "SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. INVALID_STATE_TRANSITION (reason_code terms_changed: the accepted terms are no longer in force; nothing was booked). CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -12369,7 +12369,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, reschedule_not_confirmed, reschedule_started, reschedule_window_closed, reschedule_other_patient, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the new hold ended or was used, or the time was taken or changed), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "description": "INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, reschedule_not_confirmed, reschedule_started, reschedule_window_closed, reschedule_other_patient, reschedule_other_service, reschedule_price_differs, reschedule_needs_approval or reschedule_terms_changed), SLOT_UNAVAILABLE (the new hold ended or was used, or the time was taken or changed), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -13120,8 +13120,8 @@
                             }
                         }
                     },
-                    "404": {
-                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_waiting_approval or approval_deadline_passed, both with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -13140,8 +13140,8 @@
                             }
                         }
                     },
-                    "409": {
-                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -13264,8 +13264,8 @@
                             }
                         }
                     },
-                    "404": {
-                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                    "409": {
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_waiting_approval or approval_deadline_passed, both with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key). ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -13284,8 +13284,8 @@
                             }
                         }
                     },
-                    "409": {
-                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -42211,6 +42211,16 @@
                             "reschedule_other_patient",
                             "reschedule_other_service",
                             "reschedule_price_differs",
+                            "terms_changed",
+                            "not_waiting_approval",
+                            "approval_deadline_passed",
+                            "reschedule_needs_approval",
+                            "reschedule_terms_changed",
+                            "appointment_status_changed",
+                            "not_completable",
+                            "end_consultation",
+                            "too_early",
+                            "join_not_proven",
                             "proposal_open",
                             "proposal_closed",
                             "proposal_provider_only",

@@ -50,6 +50,10 @@ final class DocumentsErrorEnvelope
         'refund_changed',
         // Rescheduling an appointment (6.3).
         'reschedule_patient_only', 'reschedule_not_confirmed', 'reschedule_started', 'reschedule_window_closed', 'reschedule_other_patient', 'reschedule_other_service', 'reschedule_price_differs',
+        // Booking terms, clinic approval and a move against the clinic's rules (booking fees increments 5 to 7).
+        'terms_changed', 'not_waiting_approval', 'approval_deadline_passed', 'reschedule_needs_approval', 'reschedule_terms_changed',
+        // Completing a visit and recording a no-show.
+        'appointment_status_changed', 'not_completable', 'end_consultation', 'too_early', 'join_not_proven',
         // Proposed new times (D-22b).
         'proposal_open', 'proposal_closed', 'proposal_provider_only',
         // Starting a payment (6.2).
@@ -114,13 +118,15 @@ final class DocumentsErrorEnvelope
 
     /** Appointment refusals (Phase 6, 6.1), by operation. */
     private const APPOINTMENT_409 = [
-        'POST appointments' => 'SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released).',
+        'POST appointments' => 'SLOT_UNAVAILABLE: the hold ended or was already used, or the time was taken or changed. INVALID_STATE_TRANSITION (reason_code terms_changed: the accepted terms are no longer in force; nothing was booked). CONCURRENT_MODIFICATION: the time was busy (retry with the same key: it is released).',
         'POST appointments/{id}/cancel' => 'INVALID_STATE_TRANSITION: the appointment can no longer be cancelled (reason_code patient_cancel_closed: a patient after the start or after check-in), or the refund outcome differs from expected_refund_eligibility (reason_code refund_changed: nothing was cancelled; send a new Idempotency-Key), or CONCURRENT_MODIFICATION (retry).',
-        'POST appointments/{id}/reschedule' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, reschedule_not_confirmed, reschedule_started, reschedule_window_closed, reschedule_other_patient, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the new hold ended or was used, or the time was taken or changed), or CONCURRENT_MODIFICATION (retry with the same key).',
+        'POST appointments/{id}/reschedule' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, reschedule_not_confirmed, reschedule_started, reschedule_window_closed, reschedule_other_patient, reschedule_other_service, reschedule_price_differs, reschedule_needs_approval or reschedule_terms_changed), SLOT_UNAVAILABLE (the new hold ended or was used, or the time was taken or changed), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals' => 'INVALID_STATE_TRANSITION (reason_code proposal_open, proposal_provider_only, reschedule_not_confirmed, reschedule_started, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the time is taken, changed or too close to propose), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals/{proposalId}/accept' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only, proposal_closed, reschedule_not_confirmed, reschedule_started, reschedule_other_service or reschedule_price_differs), SLOT_UNAVAILABLE (the proposed time can no longer be given), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals/{proposalId}/decline' => 'INVALID_STATE_TRANSITION (reason_code reschedule_patient_only or proposal_closed), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/reschedule-proposals/{proposalId}/withdraw' => 'INVALID_STATE_TRANSITION (reason_code proposal_provider_only or proposal_closed), or CONCURRENT_MODIFICATION (retry with the same key).',
+        'POST appointments/{id}/approve' => 'INVALID_STATE_TRANSITION (reason_code not_waiting_approval or approval_deadline_passed, both with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).',
+        'POST appointments/{id}/decline' => 'INVALID_STATE_TRANSITION (reason_code not_waiting_approval or approval_deadline_passed, both with errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/check-in' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED; reason_code not_appointment_day on another day), or CONCURRENT_MODIFICATION (retry).',
         'POST appointments/{id}/complete' => 'INVALID_STATE_TRANSITION (reason_code not_completable: the appointment is not CHECKED_IN or IN_PROGRESS, including a repeat after it is COMPLETED; reason_code appointment_status_changed: expected_status differs; reason_code end_consultation: an online visit is completed by ending its consultation; all carry errors.current_status), or CONCURRENT_MODIFICATION (retry with the same key).',
         'POST appointments/{id}/no-show' => 'INVALID_STATE_TRANSITION (the appointment is not CONFIRMED or CHECKED_IN; reason_code within_grace before the late grace ends; reason_code join_not_proven for an online visit, until joining is recorded), or CONCURRENT_MODIFICATION (retry).',
