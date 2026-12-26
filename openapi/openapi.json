@@ -37943,6 +37943,18 @@
                             ]
                         }
                     },
+                    "pay_blocked_reason": {
+                        "type": "string",
+                        "description": "Why `pay` is not in `allowed_actions`, sent only while the appointment is PENDING_PAYMENT: the refusal `POST /payments`\nwould give this caller now. `not_the_payer`: only the patient or guardian pays. `online_payment_unavailable`: no online\npayment can be taken at the moment.",
+                        "enum": [
+                            "not_the_payer",
+                            "online_payment_unavailable",
+                            "not_awaiting_payment",
+                            "hold_expired",
+                            "approval_time_passed",
+                            "payment_under_review"
+                        ]
+                    },
                     "reschedule_proposal": {
                         "type": [
                             "object",

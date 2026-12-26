@@ -134,18 +134,26 @@ final class PaymentCheckout implements AppointmentPaymentOffer
     /** An open payment of another method does not count: paying again with its own method is still accepted. */
     public function offered(User $user, string $appointmentId): bool
     {
+        return $this->blockedReason($user, $appointmentId) === null;
+    }
+
+    public function blockedReason(User $user, string $appointmentId): ?string
+    {
         if ($this->standing($user, $appointmentId) !== 'PAYER') {
-            return false;
+            return 'not_the_payer';
         }
         try {
             $this->gateway->assertAvailable();
             $this->assertReturnAddresses();
         } catch (PaymentsUnavailable) {
-            return false;
+            return 'online_payment_unavailable';
         }
         $appointment = $this->appointments->find($appointmentId);
+        if ($appointment === null) {
+            return 'not_awaiting_payment';
+        }
 
-        return $appointment !== null && $this->refusal($appointment) === null && ! Payment::underReview($appointmentId);
+        return $this->refusal($appointment)?->reasonCode() ?? (Payment::underReview($appointmentId) ? 'payment_under_review' : null);
     }
 
     /** @return 'PAYER'|'OTHER'|null */

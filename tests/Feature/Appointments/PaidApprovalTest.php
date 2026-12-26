@@ -304,6 +304,7 @@ it('does not start a payment the clinic could no longer be given its open hour f
     pa_at('2027-03-08 08:17');
 
     pa_start($appointment)->assertStatus(409)->assertJsonPath('reason_code', 'approval_time_passed');
+    pa_get("/api/v1/appointments/{$appointment}", session_for($this->patient))->assertOk()->assertJsonPath('data.pay_blocked_reason', 'approval_time_passed');
 
     expect(DB::table('payments')->count())->toBe(0);
 });

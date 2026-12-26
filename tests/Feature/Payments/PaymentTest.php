@@ -4895,3 +4895,40 @@ it('keeps an approved resend although the queue refuses it', function () {
 
     Exceptions::assertReportedCount(1);
 });
+
+/* The apps say why an unpaid booking cannot be paid, from the read that decides whether `pay` is offered. */
+
+it('says why pay is not offered for a booking that waits for its payment', function (string $case, string $reason) {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    $headers = $this->headers;
+    // Nothing is read before this: within one test the route keeps its controller, and so the gateway it was built with.
+    match ($case) {
+        'no gateway' => app()->instance(PaymentGatewayInterface::class, new DisabledPaymentGateway),
+        'the hold ran out' => DB::table('appointment_slot_reservations')->update(['expires_at' => now()->subSecond()]),
+        'money under review' => (function () use ($id) {
+            $payment = pay($this->headers, $id)->assertCreated()->json('data.id');
+            $provider = (string) DB::table('payments')->where('id', $payment)->value('provider_payment_id');
+            fake_gateway()->settle($provider, PaymentStatus::Paid, 100);
+            post_webhook(...fake_gateway()->webhook($provider, 'payment.paid', 'evt_review'))->assertOk();
+        })->call($this),
+        'the doctor reads' => $headers = $this->doctorHeaders,
+    };
+
+    pay_read($headers, "appointments/{$id}")->assertOk()->assertJsonPath('data.status', 'PENDING_PAYMENT')->assertJsonPath('data.pay_blocked_reason', $reason);
+    expect(pay_actions($headers, $id))->not->toContain('pay');
+})->with([
+    ['no gateway', 'online_payment_unavailable'],
+    ['the hold ran out', 'hold_expired'],
+    ['money under review', 'payment_under_review'],
+    ['the doctor reads', 'not_the_payer'],
+]);
+
+it('gives no such reason once the booking no longer waits for a payment', function () {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    expect(pay_read($this->headers, "appointments/{$id}")->assertOk()->json('data'))->not->toHaveKey('pay_blocked_reason')
+        ->and(pay_actions($this->headers, $id))->toContain('pay');
+    app('auth')->forgetGuards();
+    $this->postJson("/api/v1/appointments/{$id}/cancel", ['reason' => 'NO_LONGER_NEEDED'], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertOk();
+
+    expect(pay_read($this->headers, "appointments/{$id}")->assertOk()->json('data'))->not->toHaveKey('pay_blocked_reason');
+});

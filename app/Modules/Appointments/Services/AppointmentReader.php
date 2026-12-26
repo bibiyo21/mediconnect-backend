@@ -212,7 +212,8 @@ final class AppointmentReader
     {
         $proposal = RescheduleProposal::openFor($appointment->id);
 
-        $actions = $this->allowedActions($user, $appointment, $proposal);
+        $blocked = $this->payments->blockedReason($user, $appointment->id);
+        $actions = $this->allowedActions($user, $appointment, $proposal, $blocked === null);
         $preview = $withCancellationPreview ? ['cancellation_preview' => in_array('cancel', $actions, true)
             && $this->access->party($user, $appointment, 'appointments.cancel') === CancellationParty::Patient
                 ? $this->cancellations->cancellationPreview($appointment) : null] : [];
@@ -225,6 +226,7 @@ final class AppointmentReader
             'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal),
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
             'allowed_actions' => $actions,
+            'pay_blocked_reason' => $appointment->status === AppointmentStatus::PendingPayment->value ? $blocked : null,
             'coverage' => $this->coverage->summary($appointment->id),
             ...$this->deskRecords($user, $appointment),
         ];
@@ -274,10 +276,10 @@ final class AppointmentReader
     }
 
     /** @return list<string> */
-    private function allowedActions(User $user, Appointment $appointment, ?RescheduleProposal $proposal): array
+    private function allowedActions(User $user, Appointment $appointment, ?RescheduleProposal $proposal, bool $mayPay): array
     {
         $from = AppointmentStatus::from($appointment->status);
-        $actions = $this->payments->offered($user, $appointment->id) ? ['pay'] : [];
+        $actions = $mayPay ? ['pay'] : [];
         // isOwnVisit reads the database: asked once, and only where an action depends on it (review book12 N-1).
         $own = null;
         $ownVisit = function () use (&$own, $user, $appointment): bool {

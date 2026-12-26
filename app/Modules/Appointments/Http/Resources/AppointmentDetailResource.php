@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: string|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, desk_payments: list<array{id: string, amount_collected: int, currency: string, method: string|null, reference?: string|null, recorded_at: string}>|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: true}|null} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: string|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, pay_blocked_reason: string|null, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, desk_payments: list<array{id: string, amount_collected: int, currency: string, method: string|null, reference?: string|null, recorded_at: string}>|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: true}|null} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -37,6 +37,14 @@ final class AppointmentDetailResource extends AppointmentResource
             ], $history),
             /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'|'complete'|'record_clinic_payment'|'approve'|'decline'|'waive_fee'> */
             'allowed_actions' => $actions,
+            /**
+             * Why `pay` is not in `allowed_actions`, sent only while the appointment is PENDING_PAYMENT: the refusal `POST /payments`
+             * would give this caller now. `not_the_payer`: only the patient or guardian pays. `online_payment_unavailable`: no online
+             * payment can be taken at the moment.
+             *
+             * @var 'not_the_payer'|'online_payment_unavailable'|'not_awaiting_payment'|'hold_expired'|'approval_time_passed'|'payment_under_review'
+             */
+            'pay_blocked_reason' => $this->when($this->resource['pay_blocked_reason'] !== null, fn () => $this->resource['pay_blocked_reason']),
             /**
              * A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.
              * `free_cancel_until_if_accepted` is null for a free appointment and one paid at the clinic; a past value means no free cancel at the new time (also when the
