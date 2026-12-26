@@ -656,12 +656,14 @@ it('looks for desk records only once it holds the table, so a rollback loses non
 it('goes down and up for desk payments, and will not go down over a recorded one', function () {
     $migration = 'database/migrations/2027_01_25_060000_add_self_pay_desk_payments.php';
     $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
+    // The newer table hangs on the same function, so it goes first, as a real rollback would have it.
+    Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--path' => RF_DISCOUNT_MIGRATION, '--force' => true]);
 
     $run('migrate:rollback');
     expect(Schema::hasColumn('clinic_payments', 'kind'))->toBeFalse();
     $run('migrate');
     $manager = rfr_completed_visit();
-    rfr_desk($manager, 20000)();
+    DB::transaction(fn () => DB::table('clinic_payments')->insert(rfr_desk_values($manager, ['amount_collected' => 20000])));
 
     expect(Schema::hasColumn('clinic_payments', 'kind'))->toBeTrue()
         ->and(fn () => $run('migrate:rollback'))->toThrow(RuntimeException::class);
@@ -861,4 +863,93 @@ it('goes down and up for the refund cap, and keeps the rows', function () {
 
     expect($rows())->toEqual($before)->and(rfr_kept($asker(null)))->toBeTrue()
         ->and(rfr_above(rfr_admin($this->payment->id, ['amount' => 1])))->toBeTrue();
+});
+
+const RF_DISCOUNT_MIGRATION = 'database/migrations/2027_01_30_060000_create_clinic_discounts.php';
+
+/* Booking fees increment 14: the lawful discount counts against what is due at the clinic, in the database as in the application. */
+
+function rfr_discount(User $manager, int $amount): Closure
+{
+    $appointment = test()->appointment;
+    $id = $manager->id;
+
+    return fn () => app(ClinicPaymentRecords::class)->discount(User::findOrFail($id), $appointment, 'PWD', $amount)->id;
+}
+
+/** @param array<string, mixed> $values */
+function rfr_discount_row(User $manager, array $values): Closure
+{
+    $visit = DB::table('appointments')->where('id', test()->appointment)->first();
+    $clinic = DB::table('clinic_locations')->where('id', $visit->clinic_location_id)->value('clinic_id');
+
+    return fn () => DB::table('clinic_discounts')->insert(['id' => (string) Str::uuid7(), 'appointment_id' => $visit->id, 'clinic_id' => $clinic,
+        'clinic_location_id' => $visit->clinic_location_id, 'kind' => 'SENIOR_CITIZEN', 'amount' => 100, 'currency' => 'PHP', 'recorded_by' => $manager->id,
+        'recorded_at' => now(), ...$values]);
+}
+
+/** What the two tables say the visit no longer owes. */
+function rfr_closed(): int
+{
+    return (int) DB::table('clinic_payments')->whereNull('voided_at')->sum('amount_collected') + (int) DB::table('clinic_discounts')->whereNull('voided_at')->sum('amount');
+}
+
+it('never takes more off and collects more than is due when a discount and a payment race', function (int $paid, int $discount, int $written) {
+    $manager = rfr_completed_visit();
+
+    $results = wi_race([rfr_desk($manager, $paid), rfr_discount(rfr_manager(), $discount)]);
+
+    expect(count(array_filter($results, fn (array $r) => isset($r['ok']))))->toBe($written)
+        ->and(DB::table('clinic_payments')->count() + DB::table('clinic_discounts')->count())->toBe($written)->and(rfr_closed())->toBeLessThanOrEqual(45000);
+})->with(['together above the rest' => [40000, 9000, 1], 'both within it' => [36000, 9000, 2]]);
+
+it('records one discount when two people record the visit\'s at once', function () {
+    $manager = rfr_completed_visit();
+
+    $results = wi_race([rfr_discount($manager, 100), rfr_discount(rfr_manager(), 100)]);
+
+    expect(count(array_filter($results, fn (array $r) => isset($r['ok']))))->toBe(1)->and(DB::table('clinic_discounts')->count())->toBe(1);
+});
+
+it('refuses by direct SQL a discount or a payment past what is due, and any change to a discount but one void', function () {
+    $manager = rfr_completed_visit();
+    rfr_desk($manager, 40000)();
+    $other = rfr_manager();
+
+    expect(fn () => DB::transaction(rfr_discount_row($manager, ['amount' => 5001])))->toThrow(PDOException::class, 'more than is due')
+        ->and(fn () => DB::transaction(rfr_discount_row($manager, ['amount' => 0])))->toThrow(PDOException::class, 'clinic_discounts_values_check')
+        ->and(fn () => DB::transaction(rfr_discount_row($manager, ['kind' => 'HMO_FALLBACK'])))->toThrow(PDOException::class, 'clinic_discounts_values_check')
+        ->and(fn () => DB::transaction(rfr_discount_row($manager, ['currency' => 'USD'])))->toThrow(PDOException::class, 'not in its currency');
+
+    DB::transaction(rfr_discount_row($manager, ['amount' => 5000]));
+    $row = DB::table('clinic_discounts');
+    expect(fn () => DB::transaction(rfr_desk_row($manager, 1)))->toThrow(PDOException::class, 'more than is due')
+        ->and(fn () => DB::transaction(rfr_discount_row($manager, ['amount' => 1])))->toThrow(PDOException::class)
+        ->and(fn () => $row->clone()->update(['amount' => 1]))->toThrow(PDOException::class, 'only be voided')
+        ->and(fn () => $row->clone()->update(['voided_at' => now(), 'voided_by' => $manager->id, 'void_reason' => 'OTHER']))->toThrow(PDOException::class, 'clinic_discounts_values_check')
+        ->and(fn () => $row->clone()->delete())->toThrow(PDOException::class);
+
+    $row->clone()->update(['voided_at' => now(), 'voided_by' => $other->id, 'void_reason' => 'OTHER']);
+    expect(fn () => $row->clone()->update(['void_reason' => 'WRONG_VISIT']))->toThrow(PDOException::class, 'only be voided');
+    DB::transaction(rfr_desk_row($manager, 5000));
+    expect(rfr_closed())->toBe(45000);
+});
+
+it('goes down and up for the lawful discounts, and will not go down over a recorded one', function () {
+    $manager = rfr_completed_visit();
+    $migrate = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_DISCOUNT_MIGRATION, '--force' => true]);
+    DB::transaction(rfr_discount_row($manager, ['amount' => 100]));
+    expect(fn () => $migrate('migrate:rollback'))->toThrow(RuntimeException::class, 'lawful discounts are recorded')->and(DB::table('clinic_discounts')->count())->toBe(1);
+
+    DB::connection('pgsql_owner')->statement('TRUNCATE clinic_discounts');
+    try {
+        $migrate('migrate:rollback');
+        expect(Schema::hasTable('clinic_discounts'))->toBeFalse();
+        // The function of before counts the payments alone again.
+        DB::transaction(fn () => DB::table('clinic_payments')->insert(rfr_desk_values($manager, ['amount_collected' => 45000])));
+        expect(fn () => DB::transaction(rfr_desk_row($manager, 1)))->toThrow(PDOException::class, 'more than is due');
+    } finally {
+        $migrate('migrate');
+    }
+    expect(fn () => DB::transaction(rfr_discount_row($manager, ['amount' => 1])))->toThrow(PDOException::class, 'more than is due');
 });

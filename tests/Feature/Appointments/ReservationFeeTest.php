@@ -1460,3 +1460,186 @@ it('refuses a rest that is no amount', function (mixed $expected) {
 
     sd_record($staff, $id, ['amount_collected' => 100, 'method' => 'CASH', 'expected_balance' => $expected])->assertStatus(422)->assertJsonValidationErrorFor('expected_balance');
 })->with([-1, 'all', 1.5]);
+
+/*
+ * Booking fees increment 14 (2): the discount the law gives a senior citizen or a person with disability, so that what a completed visit
+ * still owes at the clinic can be closed. Not a payment. The server calculates no percentage, and asks no ID number, name or health detail.
+ */
+
+/** @param array<string, mixed> $body */
+function ld_record(array $headers, string $id, array $body = [], ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/appointments/{$id}/lawful-discount", ['kind' => 'SENIOR_CITIZEN', 'amount' => 9000, 'id_checked' => true, ...$body],
+        [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+function ld_void(string $discountId, ?array $headers = null, string $reason = 'WRONG_AMOUNT'): TestResponse
+{
+    $headers ??= admin_session(Role::FinanceOfficer)[1];
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/admin/clinic-discounts/{$discountId}/void", ['reason' => $reason], [...$headers, 'Idempotency-Key' => (string) Str::uuid7()]);
+}
+
+it('takes a lawful discount off what a completed visit still owes, as no payment', function (string $kind) {
+    rf_rate(1000);
+    [$id, $staff] = sd_completed();
+    $ledger = rf_ledger();
+    expect(rf_show($id, $staff)->json('data.allowed_actions'))->toContain('record_lawful_discount');
+
+    ld_record($staff, $id, ['kind' => $kind])->assertCreated()
+        ->assertJsonPath('data.appointment_id', $id)->assertJsonPath('data.kind', $kind)->assertJsonPath('data.amount', 9000)
+        ->assertJsonPath('data.currency', 'PHP')->assertJsonPath('data.voided_at', null);
+
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    $doctor = session_for(DoctorProfile::query()->findOrFail($this->doctor->id)->user);
+    foreach (['patient' => $this->headers, 'staff' => $staff, 'manager' => $manager, 'doctor' => $doctor] as $who => $headers) {
+        $data = rf_show($id, $headers)->json('data');
+        expect($data['due_at_clinic'])->toBe(rf_money_of(36000), $who)->and($data['discounted_at_clinic'])->toBe(rf_money_of(9000))
+            ->and($data)->not->toHaveKey('paid_at_clinic')->and($data['clinic_payment'])->toBeNull()
+            // The kind says something about the patient's health or age: the doctor sees the money only.
+            ->and(array_key_exists('lawful_discount', $data))->toBe($who !== 'doctor', $who);
+    }
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/appointments', $this->headers)->assertOk()->assertJsonPath('data.0.due_at_clinic.amount', 36000)->assertJsonPath('data.0.discounted_at_clinic.amount', 9000);
+    $payment = DB::table('payments')->value('id');
+    app('auth')->forgetGuards();
+    $this->getJson("/api/v1/payments/{$payment}", $this->headers)->assertOk()->assertJsonPath('data.due_at_clinic.amount', 36000);
+
+    // The rest falls; what was collected, the postings and the commission stay as they were.
+    expect(rf_ledger())->toBe($ledger)->and(DB::table('clinic_payments')->count())->toBe(0);
+    sd_record($staff, $id, ['amount_collected' => 36001, 'method' => 'CASH'])->assertStatus(422);
+    sd_record($staff, $id, ['amount_collected' => 36000, 'method' => 'CASH', 'expected_balance' => 36000])->assertCreated();
+    expect(rf_show($id, $staff)->json('data.due_at_clinic'))->toBe(rf_money_of(0))->and(rf_show($id, $staff)->json('data.paid_at_clinic'))->toBe(rf_money_of(36000));
+
+    $audit = DB::table('audit_logs')->where('action', 'clinic_discounts.recorded')->sole();
+    expect(json_decode($audit->changes, true))->toEqualCanonicalizing(['appointment_id' => $id, 'kind' => $kind, 'amount' => 9000, 'id_checked' => true]);
+})->with(['SENIOR_CITIZEN', 'PWD']);
+
+it('closes the whole rest with a lawful discount, so the visit leaves the list of money to collect', function () {
+    [$id, $staff] = sd_completed();
+    sd_record($staff, $id, ['amount_collected' => 36000, 'method' => 'CASH'])->assertCreated();
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    $list = function () use ($finance) {
+        app('auth')->forgetGuards();
+
+        return test()->getJson('/api/v1/admin/clinic-payments?view=balance_due', $finance)->assertOk()->json('data');
+    };
+    ld_record($staff, $id, ['amount' => 8999])->assertCreated();
+    expect($list()[0]['desk'])->toBe(['amount_due' => 45000, 'amount_collected' => 36000, 'discounted' => 8999, 'balance' => 1]);
+
+    sd_record($staff, $id, ['amount_collected' => 1, 'method' => 'CASH'])->assertCreated();
+
+    expect($list())->toBe([])->and(rf_show($id, $staff)->json('data.allowed_actions'))->not->toContain('record_clinic_payment')->not->toContain('record_lawful_discount');
+    sd_record($staff, $id, ['amount_collected' => 1, 'method' => 'CASH'])->assertStatus(409)->assertJsonPath('reason_code', 'already_recorded');
+});
+
+it('refuses a lawful discount that is more than the rest, or says too little', function (array $body, string $field) {
+    [$id, $staff] = sd_completed();
+    sd_record($staff, $id, ['amount_collected' => 40000, 'method' => 'CASH'])->assertCreated();
+
+    ld_record($staff, $id, ['amount' => 1000, ...$body])->assertStatus(422)->assertJsonValidationErrorFor($field);
+
+    expect(DB::table('clinic_discounts')->count())->toBe(0);
+})->with([
+    'more than the rest' => [['amount' => 5001], 'amount'],
+    'nothing' => [['amount' => 0], 'amount'],
+    'another discount' => [['kind' => 'CLINIC_DISCOUNT'], 'kind'],
+    'the ID not checked' => [['id_checked' => false], 'id_checked'],
+]);
+
+it('records one lawful discount a visit until Finance voids it', function () {
+    [$id, $staff] = sd_completed();
+    $key = (string) Str::uuid7();
+    $first = ld_record($staff, $id, key: $key)->assertCreated()->json('data.id');
+    ld_record($staff, $id, key: $key)->assertCreated()->assertHeader('Idempotency-Replayed', 'true')->assertJsonPath('data.id', $first);
+
+    ld_record($staff, $id, ['kind' => 'PWD', 'amount' => 100])->assertStatus(409)->assertJsonPath('reason_code', 'already_recorded');
+    expect(rf_show($id, $staff)->json('data.allowed_actions'))->not->toContain('record_lawful_discount');
+
+    ld_void($first)->assertOk()->assertJsonPath('data.void_reason', 'WRONG_AMOUNT');
+
+    expect(rf_show($id, $staff)->json('data.due_at_clinic'))->toBe(rf_money_of(45000))->and(rf_show($id, $staff)->json('data'))->not->toHaveKey('discounted_at_clinic')
+        ->and(DB::table('audit_logs')->where('action', 'clinic_discounts.voided')->count())->toBe(1);
+    ld_void($first)->assertStatus(409)->assertJsonPath('reason_code', 'already_voided');
+    ld_record($staff, $id, ['amount' => 100])->assertCreated();
+    expect(DB::table('clinic_discounts')->count())->toBe(2);
+});
+
+it('lets only a member of the visit\'s location record a lawful discount, and nobody who booked it', function () {
+    [$id, $staff] = sd_completed();
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    $elsewhere = add_location($this->clinicId, tap($manager, fn () => app('auth')->forgetGuards()));
+
+    ld_record($this->headers, $id)->assertForbidden();
+    ld_record(session_for(DoctorProfile::query()->findOrFail($this->doctor->id)->user), $id)->assertForbidden();
+    ld_record(clinic_member($this->clinicId, Role::ClinicStaff, $elsewhere)[1], $id)->assertNotFound();
+    ld_record(session_for(patient_account()), $id)->assertNotFound();
+    ld_record(admin_session(Role::FinanceOfficer)[1], $id)->assertNotFound();
+    [$booker, $bookerHeaders] = clinic_member($this->clinicId, Role::ClinicManager);
+    DB::table('appointments')->where('id', $id)->update(['booked_by_user_id' => $booker->id]);
+    ld_record($bookerHeaders, $id)->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+    expect(rf_show($id, $bookerHeaders)->json('data.allowed_actions'))->not->toContain('record_lawful_discount')->and(DB::table('clinic_discounts')->count())->toBe(0);
+
+    ld_record($staff, $id)->assertCreated();
+});
+
+it('lets Finance alone void a lawful discount, never one they are part of', function () {
+    [$id, $staff] = sd_completed();
+    $discount = ld_record($staff, $id)->assertCreated()->json('data.id');
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+
+    ld_void($discount, $staff)->assertForbidden();
+    ld_void($discount, $manager)->assertForbidden();
+    ld_void($discount, admin_session(Role::FinanceOfficer, stepUp: false)[1])->assertUnauthorized();
+    [$finance, $headers] = admin_session(Role::FinanceOfficer);
+    DB::table('appointments')->where('id', $id)->update(['booked_by_user_id' => $finance->id]);
+    ld_void($discount, $headers)->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+    ld_void((string) Str::uuid7())->assertNotFound();
+    ld_void($discount, reason: 'CLINIC_REFUNDED')->assertStatus(422);
+
+    expect(DB::table('clinic_discounts')->value('voided_at'))->toBeNull();
+});
+
+it('takes no lawful discount before the visit is completed, where nothing is due at the clinic, or with the switch off', function () {
+    rf_policy();
+    $open = rf_confirmed()['appointment'];
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    ld_record($staff, $open)->assertStatus(409)->assertJsonPath('reason_code', 'visit_not_completed');
+
+    [$online, $staff] = sd_completed('FULL_ONLINE', 1);
+    ld_record($staff, $online)->assertStatus(409)->assertJsonPath('reason_code', 'nothing_to_pay');
+
+    $this->travelTo(CarbonImmutable::parse('2027-03-03 12:00', 'Asia/Manila')); // the next slot is still ahead
+    $this->headers = session_for($this->patient);
+    [$id, $staff] = sd_completed('RESERVATION_FEE', 2);
+    app(Settings::class)->set('booking.clinic_settings_enabled', false);
+    ld_record($staff, $id)->assertNotFound();
+    expect(rf_show($id, $staff)->json('data.allowed_actions'))->not->toContain('record_lawful_discount')->and(DB::table('clinic_discounts')->count())->toBe(0);
+});
+
+it('lists lawful discounts for Finance and the clinic\'s manager, newest first', function () {
+    [$id, $staff] = sd_completed();
+    $first = ld_record($staff, $id)->assertCreated()->json('data.id');
+    ld_void($first)->assertOk();
+    $this->travel(1)->minutes();
+    $second = ld_record($staff, $id, ['kind' => 'PWD', 'amount' => 100])->assertCreated()->json('data.id');
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    $other = clinic_with_manager('Reyes Clinic')[2];
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    $list = function (array $headers) {
+        app('auth')->forgetGuards();
+
+        return test()->getJson('/api/v1/admin/clinic-discounts', $headers);
+    };
+
+    foreach ([$finance, $manager] as $headers) {
+        $list($headers)->assertOk()->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.discount.id', $second)->assertJsonPath('data.1.discount.id', $first)
+            ->assertJsonPath('data.1.discount.void_reason', 'WRONG_AMOUNT');
+    }
+    $list($other)->assertOk()->assertJsonPath('meta.total', 0);
+    $list($this->headers)->assertForbidden();
+    $list($staff)->assertForbidden();
+});

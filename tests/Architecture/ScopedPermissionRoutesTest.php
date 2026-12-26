@@ -53,6 +53,7 @@ function narrowed_routes(): array
         'GET api/v1/admin/users/{userId}' => AdministrationServiceProvider::class,
         'GET api/v1/admin/clinic-payments' => ClinicPaymentLists::class,
         'GET api/v1/admin/clinic-payments/balances' => ClinicPaymentLists::class,
+        'GET api/v1/admin/clinic-discounts' => ClinicPaymentLists::class,
         'GET api/v1/doctors/me/earnings' => MyEarningsController::class,
         'GET api/v1/doctors/me/payouts' => MyEarningsController::class,
         'GET api/v1/admin/payouts' => PayoutReader::class,
@@ -231,6 +232,7 @@ function narrowed_in_code(): array
         'GET api/v1/payments/{id}' => PaymentReader::class,
         'GET api/v1/appointments/{id}/payment' => PaymentReader::class,
         'POST api/v1/appointments/{id}/clinic-payment' => ClinicPaymentRecords::class,
+        'POST api/v1/appointments/{id}/lawful-discount' => ClinicPaymentRecords::class,
         'POST api/v1/hmos/coverage-checks/{id}/self-pay-consent' => CoverageDecisions::class,
         'POST api/v1/broadcasting/auth' => ChannelAuthorizer::class,
         // Named gates: SUPER_ADMIN only, defined in the provider.

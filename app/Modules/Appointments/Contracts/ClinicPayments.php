@@ -16,14 +16,25 @@ interface ClinicPayments
     public function recorded(string $appointmentId): ?array;
 
     /**
-     * What has been recorded as paid at the clinic for these self-pay visits, in minor units, by appointment id; one query. A visit with
-     * nothing recorded is left out.
+     * What counts against the desk balance of these self-pay visits, in minor units, by appointment id; one query. `collected` is what was
+     * recorded as paid, `discounted` the lawful discount; each null where there is none, and a visit with neither is left out.
      *
      * @param  list<string>  $appointmentIds
-     * @return array<string, int>
+     * @return array<string, array{collected: int|null, discounted: int|null}>
      */
-    public function collected(array $appointmentIds): array;
+    public function desk(array $appointmentIds): array;
 
-    /** True when POST /appointments/{id}/clinic-payment would be accepted from this user now. */
-    public function mayRecord(User $user, string $appointmentId): bool;
+    /**
+     * The live lawful discount of a visit, null when there is none.
+     *
+     * @return array{id: string, kind: string, amount: int, currency: string, recorded_at: string}|null
+     */
+    public function lawfulDiscount(string $appointmentId): ?array;
+
+    /**
+     * The desk records this user may add to the visit now: what POST /appointments/{id}/clinic-payment and /lawful-discount would accept.
+     *
+     * @return list<'record_clinic_payment'|'record_lawful_discount'>
+     */
+    public function deskActions(User $user, string $appointmentId): array;
 }

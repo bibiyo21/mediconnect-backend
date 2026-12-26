@@ -137,27 +137,27 @@ final class PayableAppointmentsService implements PayableAppointments
             ->leftJoin('reservation_fee_waivers as w', fn (JoinClause $join) => $join->on('w.appointment_id', '=', 'appointments.id')->where('w.source', 'STAFF'))
             ->leftJoinSub($collected, 'c', 'c.appointment_id', '=', 'appointments.id')
             ->where('appointments.status', AppointmentStatus::Completed->value)->where('appointments.payer_type', 'SELF_PAY')->whereNotNull('appointments.clinic_location_id')
-            ->whereRaw("{$due} > COALESCE(c.collected, 0)")
+            ->whereRaw("{$due} > COALESCE(c.collected, 0) + COALESCE(c.discounted, 0)")
             ->when(! $this->slots->bookingSettingsEnabled(), fn (Builder $q) => $q->whereRaw('false'))
             ->when($locationIds !== null, fn (Builder $q) => $q->whereIn('appointments.clinic_location_id', $locationIds ?? []))
             ->when($clinicId !== null, fn (Builder $q) => $q->whereIn('appointments.clinic_location_id', ClinicLocation::query()->withoutGlobalScopes()->where('clinic_id', $clinicId)->select('id')->toBase()))
             ->when($start !== null, fn (Builder $q) => $q->where('appointments.starts_at', '>=', $start))
             ->when($end !== null, fn (Builder $q) => $q->where('appointments.starts_at', '<', $end))
-            ->select('appointments.id')->selectRaw("{$due} AS desk_due, COALESCE(c.collected, 0) AS desk_collected")
+            ->select('appointments.id')->selectRaw("{$due} AS desk_due, COALESCE(c.collected, 0) AS desk_collected, COALESCE(c.discounted, 0) AS desk_discounted")
             ->orderBy('appointments.starts_at')->orderBy('appointments.id')->paginate($perPage, ['*'], 'page', $page);
         $appointments = Appointment::query()->whereIn('id', array_column($rows->items(), 'id'))->get()->keyBy('id');
 
         return new LengthAwarePaginator(array_map(
-            fn (\stdClass $r) => $this->visitRow($appointments->get($r->id) ?? abort(404), deskDue: (int) $r->desk_due, deskCollected: (int) $r->desk_collected), $rows->items()),
+            fn (\stdClass $r) => $this->visitRow($appointments->get($r->id) ?? abort(404), deskDue: (int) $r->desk_due, deskCollected: (int) $r->desk_collected, deskDiscounted: (int) $r->desk_discounted), $rows->items()),
             $rows->total(), $perPage, $page);
     }
 
-    private function visitRow(Appointment $appointment, ?string $missingGroup = null, ?int $deskDue = null, ?int $deskCollected = null): ClinicVisitRow
+    private function visitRow(Appointment $appointment, ?string $missingGroup = null, ?int $deskDue = null, ?int $deskCollected = null, ?int $deskDiscounted = null): ClinicVisitRow
     {
         return new ClinicVisitRow(
             $appointment->id, (string) $appointment->getAttribute('reference_code'), $appointment->clinic_location_id, $appointment->doctor_profile_id,
             $appointment->starts_at, (string) $appointment->getAttribute('timezone'), (int) $appointment->getAttribute('fee_amount'),
-            (string) $appointment->getAttribute('currency'), $missingGroup, $deskDue, $deskCollected,
+            (string) $appointment->getAttribute('currency'), $missingGroup, $deskDue, $deskCollected, $deskDiscounted,
         );
     }
 

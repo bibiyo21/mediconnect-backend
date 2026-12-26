@@ -3,6 +3,7 @@
 use App\Modules\Payments\Http\Controllers\AdminClinicPaymentsController;
 use App\Modules\Payments\Http\Controllers\AdminCommissionRulesController;
 use App\Modules\Payments\Http\Controllers\AdminRefundsController;
+use App\Modules\Payments\Http\Controllers\ClinicDiscountsController;
 use App\Modules\Payments\Http\Controllers\ClinicPaymentsController;
 use App\Modules\Payments\Http\Controllers\PaymentsController;
 use App\Modules\Payments\Http\Controllers\PaymentWebhooksController;
@@ -22,6 +23,8 @@ Route::middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied'])->group(func
     Route::get('payments/{id}', [PaymentsController::class, 'show'])->whereUuid('id')->middleware('throttle:payment-read');
     // 7C: the clinic's record of money taken at its desk. Membership and permission at the location are judged in the service.
     Route::post('appointments/{id}/clinic-payment', [ClinicPaymentsController::class, 'store'])->whereUuid('id')->middleware(['throttle:payment-write', 'idempotent']);
+    // Booking fees increment 14: the discount the law gives, off what the visit owes at the clinic. Judged in the service.
+    Route::post('appointments/{id}/lawful-discount', [ClinicDiscountsController::class, 'store'])->whereUuid('id')->middleware(['throttle:payment-write', 'idempotent']);
     Route::get('appointments/{id}/payment', [PaymentsController::class, 'forAppointment'])->whereUuid('id')->middleware('throttle:payment-read');
 });
 
@@ -45,6 +48,11 @@ Route::prefix('admin/clinic-payments')->middleware(['auth:sanctum', 'signin.vali
 });
 
 Route::post('admin/clinic-payments/{id}/void', [ClinicPaymentsController::class, 'void'])->whereUuid('id')
+    ->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:payments.reconcile', 'step-up', 'throttle:payment-write', 'idempotent']);
+
+Route::get('admin/clinic-discounts', [ClinicDiscountsController::class, 'index'])
+    ->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:payments.view', 'throttle:payment-read']);
+Route::post('admin/clinic-discounts/{id}/void', [ClinicDiscountsController::class, 'void'])->whereUuid('id')
     ->middleware(['auth:sanctum', 'signin.valid', 'mfa.satisfied', 'can:payments.reconcile', 'step-up', 'throttle:payment-write', 'idempotent']);
 
 // Platform commission rate (D-21). Permission and step-up run before `idempotent`, so a replay is judged again. No maker-checker (owner decision).

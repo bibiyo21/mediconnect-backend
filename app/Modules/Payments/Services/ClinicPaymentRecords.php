@@ -11,6 +11,7 @@ use App\Modules\Audit\Contracts\RecordsAudit;
 use App\Modules\Clinics\Contracts\ClinicAccess;
 use App\Modules\Payments\Exceptions\ClinicPaymentRefused;
 use App\Modules\Payments\Exceptions\PaymentBusy;
+use App\Modules\Scheduling\Contracts\BookableSlots;
 use App\Modules\Users\Models\User;
 use App\Shared\Database\LockTimeoutTransaction;
 use App\Shared\Enums\ErrorCode;
@@ -41,6 +42,7 @@ final class ClinicPaymentRecords implements ClinicPayments
         private readonly ClinicCommissionLedger $ledger,
         private readonly PaymentNotices $notices,
         private readonly RecordsAudit $audit,
+        private readonly BookableSlots $slots,
     ) {}
 
     public function recorded(string $appointmentId): ?array
@@ -60,33 +62,56 @@ final class ClinicPaymentRecords implements ClinicPayments
         ];
     }
 
-    public function collected(array $appointmentIds): array
+    public function desk(array $appointmentIds): array
     {
         if ($appointmentIds === []) {
             return [];
         }
+        $discounts = DB::table('clinic_discounts')->whereIn('appointment_id', $appointmentIds)->whereNull('voided_at')
+            ->selectRaw('appointment_id, NULL::bigint AS collected, amount AS discounted');
+        $rows = DB::table('clinic_payments')->whereIn('appointment_id', $appointmentIds)->where('kind', 'SELF_PAY')->whereNull('voided_at')
+            ->groupBy('appointment_id')->selectRaw('appointment_id, sum(amount_collected)::bigint AS collected, NULL::bigint AS discounted')
+            ->unionAll($discounts)->get();
+        $desk = [];
+        foreach ($rows as $row) {
+            $desk[(string) $row->appointment_id] ??= ['collected' => null, 'discounted' => null];
+            foreach (['collected', 'discounted'] as $what) {
+                if ($row->{$what} !== null) {
+                    $desk[(string) $row->appointment_id][$what] = (int) $row->{$what};
+                }
+            }
+        }
 
-        return DB::table('clinic_payments')->whereIn('appointment_id', $appointmentIds)->where('kind', 'SELF_PAY')->whereNull('voided_at')
-            ->groupBy('appointment_id')->selectRaw('appointment_id, sum(amount_collected)::bigint AS collected')->pluck('collected', 'appointment_id')
-            ->map(fn (mixed $amount) => (int) $amount)->all();
+        return $desk;
     }
 
-    public function mayRecord(User $user, string $appointmentId): bool
+    public function lawfulDiscount(string $appointmentId): ?array
+    {
+        $row = DB::table('clinic_discounts')->where('appointment_id', $appointmentId)->whereNull('voided_at')->first(['id', 'kind', 'amount', 'currency', 'recorded_at']);
+
+        return $row === null ? null : ['id' => (string) $row->id, 'kind' => (string) $row->kind, 'amount' => (int) $row->amount, 'currency' => (string) $row->currency,
+            'recorded_at' => CarbonImmutable::parse((string) $row->recorded_at)->utc()->toIso8601ZuluString()];
+    }
+
+    public function deskActions(User $user, string $appointmentId): array
     {
         // Runs on every appointment detail read: stop before loading visit, coverage and location facts when the answer is already no.
         if (! $user->can(self::PERMISSION)) {
-            return false;
+            return [];
         }
         $appointment = $this->appointments->find($appointmentId);
         if ($appointment?->status !== AppointmentStatus::Completed) {
-            return false;
+            return [];
         }
         $visit = $this->appointments->clinicVisit($appointmentId);
         if ($visit === null || $visit->locationId === null || ! $this->clinics->memberAllowsAtLocation($user, self::PERMISSION, $visit->locationId)) {
-            return false;
+            return [];
         }
 
-        return $this->refusal($user, $appointment, $visit) === null;
+        return [
+            ...($this->refusal($user, $appointment, $visit) === null ? ['record_clinic_payment'] : []),
+            ...($visit->deskDue !== null && $this->discountRefusal($user, $appointment, $visit) === null ? ['record_lawful_discount'] : []),
+        ];
     }
 
     /** @return \stdClass the record, with `shows_commission` for this caller */
@@ -105,7 +130,7 @@ final class ClinicPaymentRecords implements ClinicPayments
                 $desk = $visit->deskDue;
                 $desk === null ? $this->assertAmount($collected, $appointment->feeAmount, $shortfall)
                     // The appointment is locked, so this balance holds until the record is written.
-                    : $this->assertDeskPayment($collected, $desk - ($this->collected([$appointmentId])[$appointmentId] ?? 0), $shortfall, $method);
+                    : $this->assertDeskPayment($collected, $this->balance($appointmentId, $desk), $shortfall, $method);
                 $kind = $desk === null ? 'HMO_FALLBACK' : 'SELF_PAY';
                 $due = $desk ?? $appointment->feeAmount;
                 // Every check above held, so these are set.
@@ -147,11 +172,7 @@ final class ClinicPaymentRecords implements ClinicPayments
         $this->locked(function () use ($staff, $id, $reason, $seen) {
             $this->appointments->lock($seen->appointment_id);
             $row = DB::table('clinic_payments')->where('id', $id)->lockForUpdate()->first() ?? abort(404, 'Clinic payment not found.');
-            if ($row->recorded_by === $staff->id || in_array($row->clinic_id, $this->clinics->memberClinicIds($staff), true)
-                || $this->appointments->isProvider($staff, $row->appointment_id) || in_array($staff->id, $this->appointments->patientUserIds($row->appointment_id), true)
-                || $this->appointments->bookedBy($row->appointment_id) === $staff->id) {
-                throw new ClinicPaymentRefused('conflict_of_interest', 'Someone else must void this record: you are part of the visit, the clinic or the money.', ErrorCode::Forbidden);
-            }
+            $this->assertNotInvolved($staff, $row);
             if ($row->voided_at !== null) {
                 throw new ClinicPaymentRefused('already_voided', 'This record was already voided.');
             }
@@ -165,6 +186,104 @@ final class ClinicPaymentRecords implements ClinicPayments
         });
 
         return $this->view($staff, $id);
+    }
+
+    /**
+     * The discount the law gives a senior citizen or a person with disability, off what a completed self-pay visit still owes (booking
+     * fees increment 14). The amount is what staff entered: the server calculates no legal percentage. It is not a payment.
+     */
+    public function discount(User $user, string $appointmentId, string $kind, int $amount): \stdClass
+    {
+        abort_unless($this->slots->bookingSettingsEnabled(), 404);
+        $this->authorize($user, $appointmentId);
+
+        try {
+            $id = $this->locked(function () use ($user, $appointmentId, $kind, $amount) {
+                $appointment = $this->appointments->lock($appointmentId) ?? abort(404, 'Appointment not found.');
+                $visit = $this->authorize($user, $appointmentId);
+                if (($refusal = $this->discountRefusal($user, $appointment, $visit)) !== null) {
+                    throw $refusal;
+                }
+                if ($amount > $this->balance($appointmentId, (int) $visit->deskDue)) {
+                    throw ValidationException::withMessages(['amount' => ['Record no more than is still due.']]);
+                }
+                $id = (string) Str::uuid7();
+                DB::table('clinic_discounts')->insert(['id' => $id, 'appointment_id' => $appointmentId, 'clinic_id' => (string) $visit->clinicId,
+                    'clinic_location_id' => $visit->locationId, 'kind' => $kind, 'amount' => $amount, 'currency' => $appointment->currency,
+                    'recorded_by' => $user->id, 'recorded_at' => now()]);
+                $this->audit->record('clinic_discounts.recorded', 'clinic_discount', $id,
+                    ['appointment_id' => $appointmentId, 'kind' => $kind, 'amount' => $amount, 'id_checked' => true], clinicId: (string) $visit->clinicId);
+                $this->notices->visitUpdated($appointmentId);
+
+                return $id;
+            });
+        } catch (UniqueConstraintViolationException $e) {
+            throw str_contains($e->getMessage(), 'uq_clinic_discounts_one_live') ? $this->alreadyDiscounted() : $e;
+        }
+
+        return DB::table('clinic_discounts')->where('id', $id)->first() ?? abort(404);
+    }
+
+    /** Finance takes a wrong discount back: the rest rises again and the clinic may record it anew. */
+    public function voidDiscount(User $staff, string $id, string $reason): \stdClass
+    {
+        $seen = DB::table('clinic_discounts')->where('id', $id)->first(['appointment_id']) ?? abort(404, 'Lawful discount not found.');
+
+        $this->locked(function () use ($staff, $id, $reason, $seen) {
+            $this->appointments->lock($seen->appointment_id);
+            $row = DB::table('clinic_discounts')->where('id', $id)->lockForUpdate()->first() ?? abort(404, 'Lawful discount not found.');
+            $this->assertNotInvolved($staff, $row);
+            if ($row->voided_at !== null) {
+                throw new ClinicPaymentRefused('already_voided', 'This record was already voided.');
+            }
+            DB::table('clinic_discounts')->where('id', $id)->update(['voided_at' => now(), 'voided_by' => $staff->id, 'void_reason' => $reason]);
+            $this->audit->record('clinic_discounts.voided', 'clinic_discount', $id,
+                ['appointment_id' => $row->appointment_id, 'amount' => (int) $row->amount, 'void_reason' => $reason], clinicId: $row->clinic_id);
+            $this->notices->visitUpdated($row->appointment_id);
+        });
+
+        return DB::table('clinic_discounts')->where('id', $id)->first() ?? abort(404);
+    }
+
+    /** Whoever voids a desk record is no part of the visit, the clinic or the money. */
+    private function assertNotInvolved(User $staff, \stdClass $row): void
+    {
+        if ($row->recorded_by === $staff->id || in_array($row->clinic_id, $this->clinics->memberClinicIds($staff), true)
+            || $this->appointments->isProvider($staff, $row->appointment_id) || in_array($staff->id, $this->appointments->patientUserIds($row->appointment_id), true)
+            || $this->appointments->bookedBy($row->appointment_id) === $staff->id) {
+            throw new ClinicPaymentRefused('conflict_of_interest', 'Someone else must void this record: you are part of the visit, the clinic or the money.', ErrorCode::Forbidden);
+        }
+    }
+
+    /** What the visit still owes at the clinic, under the appointment lock where it decides a write. */
+    private function balance(string $appointmentId, int $due): int
+    {
+        $desk = $this->desk([$appointmentId])[$appointmentId] ?? ['collected' => 0, 'discounted' => 0];
+
+        return $due - (int) $desk['collected'] - (int) $desk['discounted'];
+    }
+
+    private function discountRefusal(User $user, PayableAppointment $appointment, ClinicVisit $visit): ?ClinicPaymentRefused
+    {
+        return match (true) {
+            $this->ownMoney($user, $appointment, $visit) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record a discount on your own visit.', ErrorCode::Forbidden),
+            $visit->deskDue === null => new ClinicPaymentRefused('no_desk_balance', 'Only a self-pay visit booked under the clinic\'s terms can take a lawful discount.'),
+            $visit->completedAt === null => new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording a discount.'),
+            $visit->deskDue <= 0 => new ClinicPaymentRefused('nothing_to_pay', 'Nothing is due at the clinic for this visit.'),
+            $this->lawfulDiscount($appointment->id) !== null => $this->alreadyDiscounted(),
+            $this->balance($appointment->id, $visit->deskDue) <= 0 => new ClinicPaymentRefused('nothing_to_pay', 'Nothing is left to pay at the clinic for this visit.'),
+            default => null,
+        };
+    }
+
+    private function alreadyDiscounted(): ClinicPaymentRefused
+    {
+        return new ClinicPaymentRefused('already_recorded', 'A lawful discount is already recorded for this visit.');
+    }
+
+    private function ownMoney(User $user, PayableAppointment $appointment, ClinicVisit $visit): bool
+    {
+        return $visit->bookedByUserId === $user->id || in_array($user->id, $this->appointments->patientUserIds($appointment->id), true);
     }
 
     /** 404 without any standing at the appointment, 403 with standing but without the permission at its location. No global role passes. */
@@ -181,7 +300,7 @@ final class ClinicPaymentRecords implements ClinicPayments
     private function refusal(User $user, PayableAppointment $appointment, ClinicVisit $visit, ?int $expectedBalance = null): ?ClinicPaymentRefused
     {
         return match (true) {
-            $visit->bookedByUserId === $user->id || in_array($user->id, $this->appointments->patientUserIds($appointment->id), true) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record your own payment.', ErrorCode::Forbidden),
+            $this->ownMoney($user, $appointment, $visit) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record your own payment.', ErrorCode::Forbidden),
             $visit->deskDue !== null => $this->deskRefusal($appointment->id, $visit, $visit->deskDue, $expectedBalance),
             ! $visit->selfPayAtClinic => new ClinicPaymentRefused('not_self_pay_at_clinic', 'This visit is not an HMO visit the patient pays for at the clinic.'),
             ! $visit->selfPayConsented => new ClinicPaymentRefused('consent_missing', 'The patient has not agreed in the app to pay for this visit.'),
@@ -200,7 +319,7 @@ final class ClinicPaymentRecords implements ClinicPayments
         if ($due <= 0) {
             return new ClinicPaymentRefused('nothing_to_pay', 'Nothing is due at the clinic for this visit.');
         }
-        $balance = $due - ($this->collected([$appointmentId])[$appointmentId] ?? 0);
+        $balance = $this->balance($appointmentId, $due);
 
         return match (true) {
             $expectedBalance !== null && $expectedBalance !== max(0, $balance) => new ClinicPaymentRefused('balance_changed', 'What is still due at the clinic has changed. Nothing was recorded; check the visit and try again.'),

@@ -103,6 +103,7 @@ final class AppointmentReader
             'sees_payment' => $seesPayment($a),
             'due_at_clinic' => $money[$a->id]['due_at_clinic'] ?? null,
             'paid_at_clinic' => $money[$a->id]['paid_at_clinic'] ?? null,
+            'discounted_at_clinic' => $money[$a->id]['discounted_at_clinic'] ?? null,
             'paid_online' => $money[$a->id]['paid_online'] ?? null,
             'due_online' => $money[$a->id]['due_online'] ?? null,
             'fee_waived_by_clinic' => $money[$a->id]['fee_waived_by_clinic'] ?? false,
@@ -125,7 +126,7 @@ final class AppointmentReader
      * bookings of the page that pay online and for the completed ones with money due at the clinic.
      *
      * @param  list<Appointment>  $appointments
-     * @return array<string, array{approval_mode: string, due_at_clinic?: int, paid_at_clinic?: int|null, paid_online?: int|null, due_online?: int|null, fee_waived_by_clinic?: bool, paid_too_late?: bool}>
+     * @return array<string, array{approval_mode: string, due_at_clinic?: int, paid_at_clinic?: int|null, discounted_at_clinic?: int|null, paid_online?: int|null, due_online?: int|null, fee_waived_by_clinic?: bool, paid_too_late?: bool}>
      */
     private function clinicMoney(array $appointments): array
     {
@@ -156,7 +157,7 @@ final class AppointmentReader
         $payOnline = array_values($terms->where('payment_choice', '!=', PaymentChoice::Clinic->value)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all());
         $held = $payOnline === [] ? [] : $this->onlinePayments->held($payOnline);
         // A desk payment is recorded only after completion, so only those are asked about.
-        $atDesk = $this->clinicPayments->collected(array_values($terms->filter(fn (\stdClass $row) => $priced[$row->appointment_id]->status === AppointmentStatus::Completed->value
+        $atDesk = $this->clinicPayments->desk(array_values($terms->filter(fn (\stdClass $row) => $priced[$row->appointment_id]->status === AppointmentStatus::Completed->value
             && $row->total_due > $row->online_due)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all()));
 
         $money = [];
@@ -168,8 +169,9 @@ final class AppointmentReader
             $status = AppointmentStatus::from($priced[$id]->status);
             $online = $row->payment_choice !== PaymentChoice::Clinic->value;
             $money[$id] += [
-                'due_at_clinic' => $status->isOff() ? 0 : max(0, (int) $row->total_due - (int) $row->online_due - ($atDesk[$id] ?? 0)),
-                'paid_at_clinic' => $atDesk[$id] ?? null,
+                'due_at_clinic' => $status->isOff() ? 0 : max(0, (int) $row->total_due - (int) $row->online_due - array_sum($atDesk[$id] ?? [])),
+                'paid_at_clinic' => $atDesk[$id]['collected'] ?? null,
+                'discounted_at_clinic' => $atDesk[$id]['discounted'] ?? null,
                 'paid_online' => $online ? ($held[$id] ?? 0) : null,
                 'due_online' => $online ? ($status === AppointmentStatus::PendingPayment ? (int) $row->online_due : 0) : null,
                 'fee_waived_by_clinic' => $row->source !== null,
@@ -231,7 +233,22 @@ final class AppointmentReader
             'pay_blocked_reason' => $appointment->status === AppointmentStatus::PendingPayment->value ? $blocked : null,
             'coverage' => $this->coverage->summary($appointment->id),
             ...$this->deskRecords($user, $appointment),
+            ...$this->discountRecord($user, $appointment, $row['discounted_at_clinic'] !== null),
         ];
+    }
+
+    /**
+     * The lawful discount with its kind, for the patient's side and the clinic only: which discount it is says something about the patient.
+     *
+     * @return array{lawful_discount?: array{id: string, kind: string, amount: int, currency: string, recorded_at: string}}
+     */
+    private function discountRecord(User $user, Appointment $appointment, bool $discounted): array
+    {
+        $record = $discounted && ($this->access->mayActForPatient($user, $appointment->patient_profile_id)
+            || $this->access->providerParty($user, $appointment, 'appointments.view') === CancellationParty::Clinic)
+            ? $this->clinicPayments->lawfulDiscount($appointment->id) : null;
+
+        return $record === null ? [] : ['lawful_discount' => $record];
     }
 
     /**
@@ -334,11 +351,7 @@ final class AppointmentReader
             }
         }
 
-        if ($this->clinicPayments->mayRecord($user, $appointment->id)) {
-            $actions[] = 'record_clinic_payment';
-        }
-
-        return $actions;
+        return [...$actions, ...$this->clinicPayments->deskActions($user, $appointment->id)];
     }
 
     /**

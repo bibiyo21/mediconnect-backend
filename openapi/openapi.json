@@ -15733,6 +15733,445 @@
                 ]
             }
         },
+        "/appointments/{id}/lawful-discount": {
+            "post": {
+                "operationId": "clinicDiscounts.store",
+                "description": "Clinic managers and clinic staff of the visit's location only, never for a visit they booked or their own or a dependant's. Behind\nthe clinic booking settings (404 while off). The amount is what staff worked out, never above what is still due: the server\ncalculates no legal percentage. `id_checked` confirms that staff saw the ID; no ID number, name or health detail is asked or kept.\nIt is not a payment. One live discount a visit: a second is 409 `already_recorded` until Finance voids the first. Needs an\n`Idempotency-Key`.",
+                "summary": "Record the lawful discount of a completed self-pay visit",
+                "tags": [
+                    "ClinicDiscounts"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/RecordLawfulDiscountRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/LawfulDiscountResource"
+                                        },
+                                        "meta": {
+                                            "type": "object"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no such appointment, or the caller has no standing at it (its existence is not revealed).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "FORBIDDEN: the caller lacks the permission, or may see the appointment but not do this.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/clinic-discounts": {
+            "get": {
+                "operationId": "clinicDiscounts.index",
+                "description": "`payments.view` at global scope, or a clinic manager for their own locations.",
+                "summary": "List lawful discounts, live and voided, newest first",
+                "tags": [
+                    "ClinicDiscounts"
+                ],
+                "parameters": [
+                    {
+                        "name": "clinic_id",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/LawfulDiscountRowResource"
+                                            }
+                                        },
+                                        "meta": {
+                                            "type": "object",
+                                            "properties": {
+                                                "page": {
+                                                    "type": "integer"
+                                                },
+                                                "per_page": {
+                                                    "type": "integer"
+                                                },
+                                                "total": {
+                                                    "type": "integer"
+                                                },
+                                                "last_page": {
+                                                    "type": "integer"
+                                                }
+                                            },
+                                            "required": [
+                                                "page",
+                                                "per_page",
+                                                "total",
+                                                "last_page"
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
+        "/admin/clinic-discounts/{id}/void": {
+            "post": {
+                "operationId": "clinicDiscounts.void",
+                "description": "Finance, with a fresh step-up, a `reason` and an `Idempotency-Key`. Not for your clinic or your own visit. What is due at the clinic\nrises again.",
+                "summary": "Void a wrong lawful discount",
+                "tags": [
+                    "ClinicDiscounts"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "X-Account-Id",
+                        "in": "header",
+                        "description": "Optional safety check, never a credential: the id of the account the client believes is signed in. A different one is refused with 409 ACCOUNT_CHANGED and nothing is read or written.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true,
+                        "description": "A new UUID or ULID for each distinct request; the same one when retrying it.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VoidLawfulDiscountRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/LawfulDiscountResource"
+                                        },
+                                        "meta": {
+                                            "type": "object"
+                                        },
+                                        "message": {
+                                            "type": "null"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data",
+                                        "meta",
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    },
+                    "400": {
+                        "description": "BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing. Reuse a key only to retry the same request; any 4xx answer is replayed for 48 hours.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/clinics/{clinicId}/doctor-assignments": {
             "get": {
                 "operationId": "clinicDoctorAssignments.index",
@@ -37771,6 +38210,22 @@
                             "currency"
                         ]
                     },
+                    "discounted_at_clinic": {
+                        "type": "object",
+                        "description": "Sent only where a lawful discount (senior citizen, person with disability) was recorded for the completed visit: the amount\ntaken off what is due at the clinic, in minor units. It is not money paid.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
                     "paid_online": {
                         "type": [
                             "object",
@@ -37937,6 +38392,7 @@
                                 "no_show",
                                 "complete",
                                 "record_clinic_payment",
+                                "record_lawful_discount",
                                 "approve",
                                 "decline",
                                 "waive_fee"
@@ -38199,6 +38655,38 @@
                             ]
                         }
                     },
+                    "lawful_discount": {
+                        "type": "object",
+                        "description": "The lawful discount of the completed visit, absent when there is none and for the doctor. Its amount is\n`discounted_at_clinic`, which everyone on the visit sees.",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "SENIOR_CITIZEN",
+                                    "PWD"
+                                ]
+                            },
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            },
+                            "recorded_at": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "kind",
+                            "amount",
+                            "currency",
+                            "recorded_at"
+                        ]
+                    },
                     "doctor_service_mode_id": {
                         "type": "string",
                         "description": "The service mode this booking is for; a move must offer a time of the same mode."
@@ -38392,6 +38880,22 @@
                     "paid_at_clinic": {
                         "type": "object",
                         "description": "Sent only once the clinic has recorded a payment of a self-pay visit with accepted terms: all it has recorded, in minor\nunits, as the clinic states it.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "discounted_at_clinic": {
+                        "type": "object",
+                        "description": "Sent only where a lawful discount (senior citizen, person with disability) was recorded for the completed visit: the amount\ntaken off what is due at the clinic, in minor units. It is not money paid.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -40542,12 +41046,15 @@
                     },
                     "desk": {
                         "type": "object",
-                        "description": "Only on `view=balance_due`, in minor units: what the accepted terms leave for the clinic, what it has recorded, and the rest.",
+                        "description": "Only on `view=balance_due`, in minor units: what the accepted terms leave for the clinic, what it has recorded as paid, the\nlawful discount where there is one, and the rest.",
                         "properties": {
                             "amount_due": {
                                 "type": "integer"
                             },
                             "amount_collected": {
+                                "type": "integer"
+                            },
+                            "discounted": {
                                 "type": "integer"
                             },
                             "balance": {
@@ -43959,6 +44466,122 @@
                 ],
                 "title": "JoinPreviewResource"
             },
+            "LawfulDiscountResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "appointment_id": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "SENIOR_CITIZEN",
+                            "PWD"
+                        ]
+                    },
+                    "amount": {
+                        "type": "integer"
+                    },
+                    "currency": {
+                        "type": "string"
+                    },
+                    "recorded_at": {
+                        "type": "string"
+                    },
+                    "voided_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "void_reason": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "WRONG_AMOUNT",
+                            "WRONG_VISIT",
+                            "OTHER",
+                            null
+                        ]
+                    }
+                },
+                "required": [
+                    "id",
+                    "appointment_id",
+                    "kind",
+                    "amount",
+                    "currency",
+                    "recorded_at",
+                    "voided_at",
+                    "void_reason"
+                ],
+                "title": "LawfulDiscountResource"
+            },
+            "LawfulDiscountRowResource": {
+                "type": "object",
+                "properties": {
+                    "appointment_id": {
+                        "type": "string"
+                    },
+                    "reference_code": {
+                        "type": "string"
+                    },
+                    "clinic": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "location": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "starts_at": {
+                        "type": "string"
+                    },
+                    "timezone": {
+                        "type": "string"
+                    },
+                    "discount": {
+                        "$ref": "#/components/schemas/LawfulDiscountResource"
+                    }
+                },
+                "required": [
+                    "appointment_id",
+                    "reference_code",
+                    "clinic",
+                    "location",
+                    "starts_at",
+                    "timezone",
+                    "discount"
+                ],
+                "title": "LawfulDiscountRowResource"
+            },
             "LoginRequest": {
                 "type": "object",
                 "properties": {
@@ -46945,6 +47568,41 @@
                     "amount_collected"
                 ],
                 "title": "RecordClinicPaymentRequest"
+            },
+            "RecordLawfulDiscountRequest": {
+                "type": "object",
+                "description": "Which lawful discount and how much, in minor units. Nothing that identifies the ID or says anything about the patient's health.",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "SENIOR_CITIZEN",
+                            "PWD"
+                        ]
+                    },
+                    "amount": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000000000000
+                    },
+                    "id_checked": {
+                        "description": "Staff confirm that they saw the ID.",
+                        "enum": [
+                            "yes",
+                            "on",
+                            "1",
+                            1,
+                            "true",
+                            true
+                        ]
+                    }
+                },
+                "required": [
+                    "kind",
+                    "amount",
+                    "id_checked"
+                ],
+                "title": "RecordLawfulDiscountRequest"
             },
             "RefreshRequest": {
                 "type": "object",
@@ -50380,6 +51038,24 @@
                     "reason"
                 ],
                 "title": "VoidClinicPaymentRequest"
+            },
+            "VoidLawfulDiscountRequest": {
+                "type": "object",
+                "description": "A reason code only: no free text reaches the record.",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "enum": [
+                            "WRONG_AMOUNT",
+                            "WRONG_VISIT",
+                            "OTHER"
+                        ]
+                    }
+                },
+                "required": [
+                    "reason"
+                ],
+                "title": "VoidLawfulDiscountRequest"
             },
             "WaiveFeeRequest": {
                 "type": "object",

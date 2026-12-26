@@ -93,7 +93,7 @@ final class PaymentReader
     /** Less what the clinic has recorded at its desk, which it can only do once the visit is completed. */
     private function stillDue(string $appointmentId, string $status, ?int $due): ?int
     {
-        return $due === null || $due === 0 || $status !== 'COMPLETED' ? $due : max(0, $due - ($this->clinicPayments->collected([$appointmentId])[$appointmentId] ?? 0));
+        return $due === null || $due === 0 || $status !== 'COMPLETED' ? $due : max(0, $due - array_sum($this->clinicPayments->desk([$appointmentId])[$appointmentId] ?? []));
     }
 
     private function refreshed(Payment $payment): Payment

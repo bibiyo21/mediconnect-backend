@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: string|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null, kept_if_accepted?: array{amount: int, currency: string}}|null, allowed_actions: list<string>, pay_blocked_reason: string|null, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, desk_payments: list<array{id: string, amount_collected: int, currency: string, method: string|null, reference?: string|null, recorded_at: string}>|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: true}|null} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_at_clinic: int|null, discounted_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: string|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null, kept_if_accepted?: array{amount: int, currency: string}}|null, allowed_actions: list<string>, pay_blocked_reason: string|null, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, desk_payments: list<array{id: string, amount_collected: int, currency: string, method: string|null, reference?: string|null, recorded_at: string}>|null, lawful_discount?: array{id: string, kind: string, amount: int, currency: string, recorded_at: string}, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: true}|null} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -35,7 +35,7 @@ final class AppointmentDetailResource extends AppointmentResource
                 'reason' => $h->getAttribute('reason'),
                 'occurred_at' => $h->getAttribute('occurred_at')->utc()->toIso8601ZuluString(),
             ], $history),
-            /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'|'complete'|'record_clinic_payment'|'approve'|'decline'|'waive_fee'> */
+            /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'|'complete'|'record_clinic_payment'|'record_lawful_discount'|'approve'|'decline'|'waive_fee'> */
             'allowed_actions' => $actions,
             /**
              * Why `pay` is not in `allowed_actions`, sent only while the appointment is PENDING_PAYMENT: the refusal `POST /payments`
@@ -95,6 +95,13 @@ final class AppointmentDetailResource extends AppointmentResource
              * @var list<array{id: string, amount_collected: int, currency: string, method: 'CASH'|'CARD'|'BANK_TRANSFER'|'OTHER'|null, reference?: string|null, recorded_at: string}>
              */
             'desk_payments' => $this->when($this->resource['desk_payments'] !== null, fn () => $this->resource['desk_payments']),
+            /**
+             * The lawful discount of the completed visit, absent when there is none and for the doctor. Its amount is
+             * `discounted_at_clinic`, which everyone on the visit sees.
+             *
+             * @var array{id: string, kind: 'SENIOR_CITIZEN'|'PWD', amount: int, currency: string, recorded_at: string}
+             */
+            'lawful_discount' => $this->when(isset($this->resource['lawful_discount']), fn () => $this->resource['lawful_discount'] ?? null),
             /** The service mode this booking is for; a move must offer a time of the same mode. */
             'doctor_service_mode_id' => (string) $this->resource['appointment']->getAttribute('doctor_service_mode_id'),
         ];

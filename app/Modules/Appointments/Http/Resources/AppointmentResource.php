@@ -16,7 +16,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
  * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null, has_open_reschedule_proposal: bool} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_at_clinic: int|null, discounted_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null, has_open_reschedule_proposal: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
@@ -68,6 +68,13 @@ class AppointmentResource extends JsonResource
              * @var array{amount: int, currency: string}
              */
             'paid_at_clinic' => $this->when($this->resource['paid_at_clinic'] !== null, fn () => ['amount' => (int) $this->resource['paid_at_clinic'], 'currency' => $a->currency]),
+            /**
+             * Sent only where a lawful discount (senior citizen, person with disability) was recorded for the completed visit: the amount
+             * taken off what is due at the clinic, in minor units. It is not money paid.
+             *
+             * @var array{amount: int, currency: string}
+             */
+            'discounted_at_clinic' => $this->when($this->resource['discounted_at_clinic'] !== null, fn () => ['amount' => (int) $this->resource['discounted_at_clinic'], 'currency' => $a->currency]),
             /**
              * Sent only for a booking with accepted terms that pays online, its reservation fee or everything: the money received for the visit and not returned, in minor
              * units. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without

@@ -18,8 +18,9 @@ final readonly class ClinicVisitRow
         public string $currency,
         /** NOT_RECORDED, NO_CONSENT or NOT_COMPLETED on the follow-up list; null elsewhere. */
         public ?string $missingGroup = null,
-        /** On the balance-due list only: what is due at the desk in all, and what has been recorded, in minor units. */
+        /** On the balance-due list only: what is due at the desk in all, what has been recorded as paid and what a lawful discount took off, in minor units. */
         public ?int $deskDue = null,
         public ?int $deskCollected = null,
+        public ?int $deskDiscounted = null,
     ) {}
 }

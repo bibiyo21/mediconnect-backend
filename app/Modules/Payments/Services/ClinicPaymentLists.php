@@ -45,6 +45,25 @@ final class ClinicPaymentLists
         return $result;
     }
 
+    /**
+     * Lawful discounts, live and voided, newest first (booking fees increment 14).
+     *
+     * @return LengthAwarePaginator<int, array<string, mixed>>
+     */
+    public function discounts(User $user, ?string $clinicId, int $page, int $perPage): LengthAwarePaginator
+    {
+        $locations = $this->scope($user);
+        $rows = DB::table('clinic_discounts')
+            ->when($locations !== null, fn (Builder $q) => $q->whereIn('clinic_location_id', $locations ?? []))
+            ->when($clinicId !== null, fn (Builder $q) => $q->where('clinic_id', $clinicId))
+            ->orderByDesc('recorded_at')->orderByDesc('id')->paginate($perPage, ['*'], 'page', $page);
+        $visits = $this->appointments->visitRows(array_values(array_map(fn (\stdClass $r) => (string) $r->appointment_id, $rows->items())));
+        $items = $this->describe(array_map(fn (\stdClass $r) => [$visits[$r->appointment_id], $r], $rows->items()));
+        $this->viewed(['list' => 'discounts'], $locations, $clinicId, count($items));
+
+        return new LengthAwarePaginator($items, $rows->total(), $perPage, $page);
+    }
+
     /** @return LengthAwarePaginator<int, array{clinic: array{id: string, name: string}, currency: string, commission_owed: int}> */
     public function balances(User $user, ?string $clinicId, int $page, int $perPage): LengthAwarePaginator
     {
@@ -131,8 +150,10 @@ final class ClinicPaymentLists
      */
     private function balanceDue(?array $locations, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator
     {
-        $collected = DB::table('clinic_payments')->where('kind', 'SELF_PAY')->whereNull('voided_at')->groupBy('appointment_id')
-            ->selectRaw('appointment_id, sum(amount_collected)::bigint AS collected');
+        $records = DB::table('clinic_payments')->where('kind', 'SELF_PAY')->whereNull('voided_at')->selectRaw('appointment_id, amount_collected AS collected, 0 AS discounted')
+            ->unionAll(DB::table('clinic_discounts')->whereNull('voided_at')->selectRaw('appointment_id, 0, amount'));
+        $collected = DB::query()->fromSub($records, 'records')->groupBy('appointment_id')
+            ->selectRaw('appointment_id, sum(collected)::bigint AS collected, sum(discounted)::bigint AS discounted');
         $rows = $this->appointments->unpaidDeskVisits($collected, $locations, $clinicId, $start, $end, $page, $perPage);
 
         return new LengthAwarePaginator($this->describe(array_map(fn (ClinicVisitRow $v) => [$v, null], $rows->items())), $rows->total(), $perPage, $page);
