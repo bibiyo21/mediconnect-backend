@@ -1360,3 +1360,46 @@ it('gives the kept amount only to who may see the payment of the visit', functio
     [$hidden, $kept] = $seen(bf_staff());
     expect($kept === null)->toBe($hidden);
 });
+
+it('returns everything for a missed visit that is flagged (review book10 R-4)', function () {
+    rf_policy();
+    $id = bf_paid('FULL_ONLINE');
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    bf_late('2027-03-08 10:00');
+
+    rf_act(bf_staff(), $id, 'no-show')->assertOk();
+
+    expect(bf_refunds())->toBe([['PATIENT_NO_SHOW', 'REQUESTED', 65000]]);
+});
+
+it('refuses the terms read before the cancellation rule changed (review book10 R-4)', function () {
+    rf_policy();
+    $hold = rf_hold($this->slots[0]);
+    $hash = rf_terms($hold)['terms_hash'];
+    // Nothing else moves: the deadline's hours and every amount stay as read.
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['cancellation_rule' => 'NON_REFUNDABLE']);
+
+    rf_post($hold, ['payment_choice' => 'RESERVATION_FEE', 'accepted_terms' => $hash])->assertStatus(409)->assertJsonPath('reason_code', 'terms_changed');
+
+    expect(DB::table('appointments')->count())->toBe(0);
+});
+
+it('tells Finance that a clinic\'s cancel under accepted terms returns everything (review book10 R-4)', function () {
+    rf_policy();
+    $id = bf_paid('FULL_ONLINE');
+    DB::statement("UPDATE appointments SET policy_snapshot = jsonb_set(policy_snapshot::jsonb, '{doctor_cancel_refund_percent}', '50') WHERE id = ?", [$id]);
+    rf_act(bf_staff(), $id, 'cancel', ['reason' => 'CLINIC_CLOSED'])->assertOk();
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+
+    $this->getJson('/api/v1/admin/refunds', $finance)->assertOk()->assertJsonPath('data.0.refund_percent', 100);
+});
+
+it('gives no free time for a proposed time where the fee is never returned (review book10 R-4)', function () {
+    rf_policy(['cancellation_rule' => 'NON_REFUNDABLE']);
+    $id = bf_paid('FULL_ONLINE');
+    bf_propose($id);
+
+    expect(rf_show($id)->json('data.reschedule_proposal'))->toHaveKey('free_cancel_until_if_accepted')
+        ->and(rf_show($id)->json('data.reschedule_proposal.free_cancel_until_if_accepted'))->toBeNull();
+});
