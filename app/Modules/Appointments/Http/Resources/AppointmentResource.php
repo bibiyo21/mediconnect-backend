@@ -16,7 +16,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
  * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null, has_open_reschedule_proposal: bool} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null, has_open_reschedule_proposal: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
@@ -82,6 +82,13 @@ class AppointmentResource extends JsonResource
              * @var bool
              */
             'reservation_fee_waived_by_clinic' => $this->resource['fee_waived_by_clinic'],
+            /**
+             * Sent only for a booking with accepted terms: how the clinic confirms it, as those terms say. MANUAL: the clinic must approve
+             * it, after any online payment. It stays once the booking is answered.
+             *
+             * @var 'AUTO'|'MANUAL'
+             */
+            'approval_mode' => $this->when($this->resource['approval_mode'] !== null, fn () => $this->resource['approval_mode']),
             /** For PENDING_PAYMENT: when the time is released if payment is not completed. */
             'hold_expires_at' => $hold === null || ! $seesPayment ? null : $hold->getAttribute('expires_at')->utc()->toIso8601ZuluString(),
             /**

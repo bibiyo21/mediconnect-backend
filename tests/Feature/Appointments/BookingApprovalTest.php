@@ -694,3 +694,11 @@ it('B-2: says that the clinic must give a new time when an approved booking need
 
     expect(approval_show($id, $this->headers)->json('data.allowed_actions'))->toContain('cancel')->not->toContain('reschedule');
 });
+
+it('says nothing of approval on a booking made without accepted terms (web18b)', function () {
+    approval_manual();
+    $id = approval_book($this->headers, approval_hold($this->headers, $this->freeSlots[0]))->assertCreated()->assertJsonMissingPath('data.approval_mode')->json('data.id');
+
+    approval_show($id, $this->headers)->assertOk()->assertJsonMissingPath('data.approval_mode');
+    approval_show(approval_waiting(1), $this->headers)->assertOk()->assertJsonPath('data.approval_mode', 'MANUAL');
+});

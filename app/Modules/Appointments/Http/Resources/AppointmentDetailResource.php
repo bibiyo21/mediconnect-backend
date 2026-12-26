@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: string|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -35,7 +35,7 @@ final class AppointmentDetailResource extends AppointmentResource
                 'reason' => $h->getAttribute('reason'),
                 'occurred_at' => $h->getAttribute('occurred_at')->utc()->toIso8601ZuluString(),
             ], $history),
-            /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'|'complete'|'record_clinic_payment'|'approve'|'decline'> */
+            /** @var list<'pay'|'cancel'|'reschedule'|'accept_reschedule'|'decline_reschedule'|'propose_reschedule'|'withdraw_reschedule'|'check_in'|'no_show'|'complete'|'record_clinic_payment'|'approve'|'decline'|'waive_fee'> */
             'allowed_actions' => $actions,
             /**
              * A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.

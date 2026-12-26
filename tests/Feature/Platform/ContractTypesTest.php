@@ -136,3 +136,11 @@ it('reports a filled object that is published without any fields (review book12 
         ->and(contract_check(['type' => 'object'], (object) [], '$.meta'))->toBe([])
         ->and(contract_check(['type' => 'object', 'additionalProperties' => true], (object) ['anything' => 1], '$.meta'))->toBe([]);
 });
+
+it('reports a value the published enum does not list, without repeating it', function () {
+    $list = ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['pay', 'cancel']]];
+
+    expect(contract_check($list, ['pay', 'cancel'], '$'))->toBe([])
+        ->and(contract_check($list, ['pay', 'waive_fee'], '$'))->toBe(['$[] is not one of the published values'])
+        ->and(contract_check(['type' => ['string', 'null'], 'enum' => ['A']], null, '$'))->toBe([]);
+});

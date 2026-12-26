@@ -428,3 +428,15 @@ it('goes on with the other unanswered bookings when one of them cannot be ended,
         ->and(array_column(pa_refunds(), 'reason_code'))->toBe(['BOOKING_NOT_APPROVED']);
     Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'forced');
 });
+
+it('says on every appointment read how the accepted terms have it approved (web18b)', function (string $mode) {
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['approval_mode' => $mode]);
+    $appointment = pa_book();
+
+    foreach ([$this->headers, $this->manager] as $headers) {
+        expect(pa_get("/api/v1/appointments/{$appointment}", $headers)->assertOk()->json('data.approval_mode'))->toBe($mode);
+    }
+    expect(pa_get('/api/v1/appointments')->assertOk()->json('data.0.approval_mode'))->toBe($mode);
+
+    pa_act($this->headers, $appointment, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.approval_mode', $mode);
+})->with(['MANUAL', 'AUTO']);

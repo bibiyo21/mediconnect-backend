@@ -5,8 +5,8 @@ use Symfony\Component\HttpFoundation\Response;
 
 /*
  * Every successful JSON answer a test receives is compared with what openapi/openapi.json publishes for that route (review book8 A-2): the
- * types, the required keys and keys the document does not name. Enum values are not compared. A finding says where and which types, never
- * a value. No schema package: the document uses only $ref, anyOf, oneOf, allOf, type, properties, required, items and additionalProperties.
+ * types, the required keys, keys the document does not name, and values outside a published enum. A finding says where and which types,
+ * never a value. No schema package: the document uses only $ref, anyOf, oneOf, allOf, type, properties, required, items and additionalProperties.
  */
 
 /** @return array<string, mixed> */
@@ -80,6 +80,10 @@ function contract_check(array $schema, mixed $value, string $at): array
     };
     if ($types !== [] && ! in_array($actual, $types, true) && ! ($actual === 'integer' && in_array('number', $types, true))) {
         return ["{$at} is ".$actual.', published as '.implode('|', $types)];
+    }
+    // Scalars only; null is the type's matter (the document leaves it out of some nullable enums).
+    if ($value !== null && is_scalar($value) && isset($schema['enum']) && ! in_array($value, $schema['enum'], true)) {
+        return ["{$at} is not one of the published values"];
     }
     $found = [];
     if ($actual === 'array' && isset($schema['items'])) {

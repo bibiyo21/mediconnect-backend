@@ -37796,6 +37796,14 @@
                         "type": "boolean",
                         "description": "The clinic's staff waived the reservation fee of this booking: nothing was to be paid online. Neither why nor who is told.\nFalse for a reduction the clinic's follow-up rule gave."
                     },
+                    "approval_mode": {
+                        "type": "string",
+                        "description": "Sent only for a booking with accepted terms: how the clinic confirms it, as those terms say. MANUAL: the clinic must approve\nit, after any online payment. It stays once the booking is answered.",
+                        "enum": [
+                            "AUTO",
+                            "MANUAL"
+                        ]
+                    },
                     "hold_expires_at": {
                         "type": [
                             "string",
@@ -37913,7 +37921,8 @@
                                 "complete",
                                 "record_clinic_payment",
                                 "approve",
-                                "decline"
+                                "decline",
+                                "waive_fee"
                             ]
                         }
                     },
@@ -38327,6 +38336,14 @@
                     "reservation_fee_waived_by_clinic": {
                         "type": "boolean",
                         "description": "The clinic's staff waived the reservation fee of this booking: nothing was to be paid online. Neither why nor who is told.\nFalse for a reduction the clinic's follow-up rule gave."
+                    },
+                    "approval_mode": {
+                        "type": "string",
+                        "description": "Sent only for a booking with accepted terms: how the clinic confirms it, as those terms say. MANUAL: the clinic must approve\nit, after any online payment. It stays once the booking is answered.",
+                        "enum": [
+                            "AUTO",
+                            "MANUAL"
+                        ]
                     },
                     "hold_expires_at": {
                         "type": [
