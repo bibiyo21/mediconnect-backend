@@ -596,8 +596,9 @@ it('refuses a booking that is not waiting for its reservation fee', function (st
 ]);
 
 it('refuses a booking made without accepted terms', function () {
-    rf_policy();
+    // Made before the clinic set a rule: afterwards a client that shows no terms cannot book there (update_required).
     $id = rf_post(rf_hold($this->slots[0]))->assertCreated()->json('data.id');
+    rf_policy();
 
     rf_waive($this->manager, $id)->assertStatus(409)->assertJsonPath('reason_code', 'nothing_to_waive');
 });

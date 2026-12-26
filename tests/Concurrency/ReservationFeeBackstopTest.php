@@ -82,8 +82,13 @@ function rfr_book(string $slotId, User $user, ?PaymentChoice $choice): array
     $patient = (string) PatientProfile::query()->where('user_id', $user->id)->value('id');
     $hold = app(SlotHolds::class)->hold($slotId, $patient, $user)['id'];
     $hash = $choice === null ? null : app(HoldTerms::class)->for($hold, $user, 'SELF_PAY')['terms']->hash;
+    // A booking without terms can only be made while the switch is off: at this clinic it is otherwise refused (update_required).
+    $on = app(Settings::class)->get('booking.clinic_settings_enabled');
+    app(Settings::class)->set('booking.clinic_settings_enabled', $choice === null ? false : $on);
+    $id = app(AppointmentBooking::class)->book($hold, $user, null, $hash, $choice ?? PaymentChoice::FullOnline)->id;
+    app(Settings::class)->set('booking.clinic_settings_enabled', $on);
 
-    return [app(AppointmentBooking::class)->book($hold, $user, null, $hash, $choice ?? PaymentChoice::FullOnline)->id, $hold];
+    return [$id, $hold];
 }
 
 function rfr_sync(string $paymentId): Closure

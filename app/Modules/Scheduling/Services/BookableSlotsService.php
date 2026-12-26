@@ -44,6 +44,11 @@ final class BookableSlotsService implements BookableSlots
         return $this->policies->bookingPolicy($slot->doctorProfileId, $slot->clinicLocationId, $slot->serviceModeId, $at);
     }
 
+    public function clinicHasOwnRules(BookableSlot $slot, CarbonImmutable $at): bool
+    {
+        return $this->bookingSettingsEnabled() && $this->policies->clinicHasOwnRules($slot->doctorProfileId, $slot->clinicLocationId, $slot->serviceModeId, $at);
+    }
+
     private function slot(string $slotId, ?CarbonImmutable $at, bool $lock): BookableSlot
     {
         $slot = DB::table('doctor_availability_slots')->where('id', $slotId)->when($lock, fn ($q) => $q->lockForUpdate())->first() ?? throw new SlotUnavailable;

@@ -189,10 +189,9 @@ it('refuses terms that changed, books nothing, and books once they are read agai
     'the doctor changes the price' => [fn () => DB::table('doctor_services')->where('fee_amount', 65000)->update(['fee_amount' => 70000])],
 ]);
 
-it('leaves a client that sends no accepted_terms as it was, switch on', function () {
+// Where the clinic has a rule of its own such a client is refused (update_required, BookingApprovalTest).
+it('leaves a client that sends no accepted_terms as it was where the clinic set no rule, switch on', function () {
     switch_on();
-    save_policy(DEADLINE_72)->assertOk();
-    $this->travel(1)->seconds();
 
     terms_book($this->headers, terms_hold($this->headers, $this->slots[0]))->assertCreated()->assertJsonPath('data.status', 'PENDING_PAYMENT')->assertJsonPath('data.fee.amount', 65000);
 

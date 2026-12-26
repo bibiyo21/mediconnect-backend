@@ -101,13 +101,17 @@ final class AppointmentBooking
         if ($slot->consultationType !== 'IN_PERSON') {
             throw ValidationException::withMessages(['reservation_id' => ['Online consultations cannot be booked yet.']]);
         }
+        // An app that shows no terms cannot book where the clinic has rules of its own: the patient would not see them (design section 8).
+        if ($acceptedTerms === null && $this->slots->clinicHasOwnRules($slot, $now)) {
+            throw new InvalidAppointmentTransition('Please update the app to book at this clinic.', 'update_required');
+        }
         if ($membershipId !== null) {
             $this->assertBelowLimits(Appointment::query()->where('payer_type', 'HMO'), $actor, $hold->patient_profile_id,
                 'hmo.limits', 'reservation_id', 'HMO appointments', 'Cancel one or pay for this one yourself.');
         }
         $covered = $membershipId === null ? null : $this->coverage->prepare($membershipId, $hold->patient_profile_id, $slot->doctorProfileId,
             (string) $slot->clinicLocationId, $slot->consultationType, $slot->startsAt->setTimezone($slot->timezone)->toDateString());
-        // The clinic's settings count only for a patient who accepted them; anyone else books as before.
+        // The clinic's settings count only for a patient who accepted them.
         $accepted = null;
         if ($acceptedTerms !== null) {
             $accepted = $this->terms->for($slot, $hold->patient_profile_id, $covered !== null, $now);

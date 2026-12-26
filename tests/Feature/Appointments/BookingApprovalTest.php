@@ -139,10 +139,11 @@ it('leaves every booking as today while the switch is off, whatever the clinic s
     expect(approval_row($id)->confirm_by)->toBeNull();
 });
 
-it('confirms a free booking at once for a client that sends no accepted_terms, and in automatic mode', function () {
-    approval_manual();
+it('confirms a free booking at once in automatic mode, and for a client that sends no accepted_terms where the clinic set nothing', function () {
+    approval_switch();
     approval_book($this->headers, approval_hold($this->headers, $this->freeSlots[0]))->assertCreated()->assertJsonPath('data.status', 'CONFIRMED');
 
+    approval_manual();
     DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['approval_mode' => 'AUTO']);
     $hold = approval_hold($this->headers, $this->freeSlots[1]);
     $terms = approval_terms($this->headers, $hold)->assertOk()->assertJsonPath('data.approval_mode', 'AUTO')->json('data');
@@ -696,9 +697,56 @@ it('B-2: says that the clinic must give a new time when an approved booking need
 });
 
 it('says nothing of approval on a booking made without accepted terms (web18b)', function () {
-    approval_manual();
+    approval_switch();
     $id = approval_book($this->headers, approval_hold($this->headers, $this->freeSlots[0]))->assertCreated()->assertJsonMissingPath('data.approval_mode')->json('data.id');
 
     approval_show($id, $this->headers)->assertOk()->assertJsonMissingPath('data.approval_mode');
+    approval_manual();
     approval_show(approval_waiting(1), $this->headers)->assertOk()->assertJsonPath('data.approval_mode', 'MANUAL');
 });
+
+/** A clinic's own row for its location or for one service mode, in force. */
+function approval_rule(array $values, ?string $modeId = null): void
+{
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => $modeId === null ? 'CLINIC_LOCATION' : 'SERVICE_MODE',
+        'scope_id' => $modeId ?? test()->locationId, 'effective_from' => '2027-01-01 00:00:00+00', ...$values]);
+}
+
+it('refuses a client that shows no terms where the clinic has a booking rule of its own, and books nothing', function (array $rule) {
+    approval_switch();
+    approval_rule($rule);
+    $hold = approval_hold($this->headers, $this->freeSlots[0]);
+
+    approval_book($this->headers, $hold)->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE_TRANSITION')->assertJsonPath('reason_code', 'update_required')
+        ->assertJsonPath('message', 'Please update the app to book at this clinic.');
+
+    expect(DB::table('appointments')->count())->toBe(0)
+        ->and(DB::table('appointment_slot_reservations')->where('id', $hold)->first(['status', 'appointment_id']))->toEqual((object) ['status' => 'ACTIVE', 'appointment_id' => null]);
+    // The same hold books once the terms are sent.
+    approval_book($this->headers, $hold, approval_terms($this->headers, $hold)->assertOk()->json('data.terms_hash'))->assertCreated();
+})->with([
+    'approval' => [['approval_mode' => 'AUTO']],
+    'pay at clinic' => [['pay_at_clinic' => false]],
+    'cancellation' => [['cancellation_rule' => 'FREE']],
+    'reservation fee' => [['reservation_fee_type' => 'FIXED', 'reservation_fee_amount' => 20000, 'reservation_fee_deductible' => true]],
+    'follow-up' => [['followup_rule' => 'WAIVED', 'followup_applies_to' => 'FOLLOW_UP_SERVICES', 'followup_scope' => 'DOCTOR']],
+]);
+
+it('refuses it also for a rule of the one service mode, and leaves other modes as before', function () {
+    approval_switch();
+    $mode = (string) DB::table('doctor_availability_slots')->where('id', $this->freeSlots[0])->value('doctor_service_mode_id');
+    approval_rule(['approval_mode' => 'MANUAL'], $mode);
+
+    approval_book($this->headers, approval_hold($this->headers, $this->freeSlots[0]))->assertStatus(409)->assertJsonPath('reason_code', 'update_required');
+    approval_book($this->headers, approval_hold($this->headers, $this->slots[0]))->assertCreated()->assertJsonPath('data.status', 'PENDING_PAYMENT');
+});
+
+it('books as before without terms where the clinic set nothing of the kind, or the switch is off', function (bool $on, array $rule) {
+    approval_switch($on);
+    approval_rule($rule);
+
+    approval_book($this->headers, approval_hold($this->headers, $this->freeSlots[0]))->assertCreated()->assertJsonPath('data.status', 'CONFIRMED');
+})->with([
+    'only the accepted desk methods' => [true, ['desk_methods' => '{CASH}']],
+    'the switch off' => [false, ['approval_mode' => 'MANUAL']],
+]);

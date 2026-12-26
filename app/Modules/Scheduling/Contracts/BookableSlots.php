@@ -37,6 +37,11 @@ interface BookableSlots
     public function bookingPolicy(BookableSlot $slot, ?CarbonImmutable $at = null): ?BookingPolicy;
 
     /**
+     * True while the switch is on and the clinic has its own rule, in force at $at, on how this time is booked or paid.
+     */
+    public function clinicHasOwnRules(BookableSlot $slot, CarbonImmutable $at): bool;
+
+    /**
      * Locks the slot row FOR UPDATE and revalidates it against current PostgreSQL state (still generated from the schedule, doctor and
      * service still active, not yet started). The price comes from the slot's current service, never from a client. The booking rules are
      * those in force at $at (now when null): a booking passes one time here and to bookingPolicy().

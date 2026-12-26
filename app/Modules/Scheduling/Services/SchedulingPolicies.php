@@ -138,6 +138,16 @@ final class SchedulingPolicies
     }
 
     /**
+     * True when the clinic has set a rule of its own on how this visit is booked or paid: its location or the service mode has a row in
+     * force with one of them. The accepted desk methods alone are not such a rule.
+     */
+    public function clinicHasOwnRules(string $doctorProfileId, ?string $clinicLocationId, ?string $serviceModeId, ?DateTimeInterface $at = null): bool
+    {
+        return array_any($this->rows($doctorProfileId, $clinicLocationId, $serviceModeId, $at), fn (stdClass $row) => in_array($row->scope_type, ['CLINIC_LOCATION', 'SERVICE_MODE'], true)
+            && ($row->approval_mode !== null || $row->pay_at_clinic !== null || $row->cancellation_rule !== null || $row->reservation_fee_type !== null || $row->followup_rule !== null));
+    }
+
+    /**
      * The row in force at each level that applies, most specific first.
      *
      * @return list<stdClass>
