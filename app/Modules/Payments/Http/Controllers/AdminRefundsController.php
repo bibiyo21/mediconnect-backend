@@ -43,14 +43,16 @@ final class AdminRefundsController
             ->orderBy('created_at')->orderBy('id')->paginate((int) ($request->validated('per_page') ?? 25));
         $payments = Payment::query()->whereIn('id', array_map(fn (Refund $r) => $r->payment_id, $page->items()))->get()->keyBy('id');
         $user = $this->user($request);
-        $facts = $this->appointments->cancellationFacts(array_values($payments->map(fn (Payment $p) => $p->payable_id)->all()));
+        $appointmentIds = array_values($payments->map(fn (Payment $p) => $p->payable_id)->all());
+        $facts = $this->appointments->cancellationFacts($appointmentIds);
+        $waivers = $this->appointments->feeWaivers($appointmentIds);
 
         $asked = $this->asked(array_values(array_map(fn (Refund $r) => $r->id, $page->items())));
         $rows = array_values(array_map(fn (Refund $r) => [$r, $payments->get($r->payment_id) ?? throw new LogicException('A refund always has its payment.')], $page->items()));
         $conflicted = $this->decisions->conflictedEach($rows, $user);
 
         return ApiResponse::success(
-            RefundResource::collection(array_map(fn (array $row) => $this->view($row[0], $row[1], $user, $facts, $asked[$row[0]->id] ?? [], $conflicted[$row[0]->id]), $rows)),
+            RefundResource::collection(array_map(fn (array $row) => $this->view($row[0], $row[1], $user, $facts, $waivers, $asked[$row[0]->id] ?? [], $conflicted[$row[0]->id]), $rows)),
             meta: ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage(), 'needs_review_count' => Refund::query()->whereNotNull('needs_review_at')->count()],
         );
     }
@@ -169,15 +171,16 @@ final class AdminRefundsController
 
         $payment = Payment::query()->findOrFail($refund->payment_id);
 
-        return ApiResponse::success(new RefundResource($this->view($refund, $payment, $this->user($request), $this->appointments->cancellationFacts([$payment->payable_id]), $this->asked([$refund->id])[$refund->id] ?? [], $this->decisions->conflicted($refund, $payment, $this->user($request)))));
+        return ApiResponse::success(new RefundResource($this->view($refund, $payment, $this->user($request), $this->appointments->cancellationFacts([$payment->payable_id]), $this->appointments->feeWaivers([$payment->payable_id]), $this->asked([$refund->id])[$refund->id] ?? [], $this->decisions->conflicted($refund, $payment, $this->user($request)))));
     }
 
     /**
      * @param  array<string, CancellationFacts>  $facts
+     * @param  array<string, array{source: string, reason_code: string, amount_waived: int}>  $waivers
      * @param  list<\stdClass>  $asked
-     * @return array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool, actions: list<\stdClass>, available_actions: list<string>, user_id: string, conflicted: bool}
+     * @return array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, fee_waiver: array{source: string, reason_code: string, amount_waived: int}|null, refund_percent: int|null, can_decide: bool, actions: list<\stdClass>, available_actions: list<string>, user_id: string, conflicted: bool}
      */
-    private function view(Refund $refund, Payment $payment, User $user, array $facts, array $asked, bool $conflicted): array
+    private function view(Refund $refund, Payment $payment, User $user, array $facts, array $waivers, array $asked, bool $conflicted): array
     {
         $cancellation = $facts[$payment->payable_id] ?? null;
         $waiting = array_filter($asked, fn (\stdClass $a) => $a->status === 'PENDING') !== [];
@@ -187,7 +190,8 @@ final class AdminRefundsController
             'payment' => $payment,
             'appointment_id' => $payment->payable_id,
             'cancellation' => $cancellation,
-            // Only a doctor cancellation is refunded by a percentage of the captured money; a patient's is full or nothing.
+            'fee_waiver' => $waivers[$payment->payable_id] ?? null,
+            // Only a doctor cancellation has a percentage; a patient's cancel or missed visit returns what the accepted terms leave.
             'refund_percent' => $refund->reason_code === 'DOCTOR_CANCELLATION' ? $cancellation?->doctorCancelRefundPercent : null,
             'can_decide' => $refund->status === 'REQUESTED' && $refund->decidable() && ! $conflicted,
             'actions' => $asked,

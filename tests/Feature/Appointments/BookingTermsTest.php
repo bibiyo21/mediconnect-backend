@@ -137,7 +137,8 @@ it('shows what a booking of the held time costs and until when it can be cancell
             ['choice' => 'FULL_ONLINE', 'online_due' => ['amount' => 65000, 'currency' => 'PHP'], 'at_clinic_due' => ['amount' => 0, 'currency' => 'PHP']],
         ],
         'approval_mode' => 'AUTO',
-        'cancellation' => ['rule' => 'DEADLINE', 'free_cancellation_hours' => 72, 'free_cancel_until' => $startsAt->subHours(72)->utc()->toIso8601ZuluString()],
+        'cancellation' => ['rule' => 'DEADLINE', 'free_cancellation_hours' => 72, 'free_cancel_until' => $startsAt->subHours(72)->utc()->toIso8601ZuluString(), 'kept_after_deadline' => ['amount' => 20000, 'currency' => 'PHP']],
+        'no_show' => ['late_grace_minutes' => 15, 'refund_percent' => 0, 'kept' => ['amount' => 20000, 'currency' => 'PHP']],
     ])->and($data['terms_hash'])->toMatch('/^[0-9a-f]{64}$/')->and($data['hold_expires_at'])->not->toBeNull()
         ->and(terms_of($this->headers, $hold)->json('data.terms_hash'))->toBe($data['terms_hash'])
         ->and(DB::table('appointments')->count())->toBe(0)->and(DB::table('appointment_terms')->count())->toBe(0);

@@ -16,7 +16,9 @@ use Carbon\CarbonImmutable;
  *
  * The terms state only what a booking does today: a priced self-pay visit is paid online in full; or, when the clinic takes money there, at
  * the clinic (no reservation fee asked) or its deductible reservation fee online and the rest at the clinic (increment 8). A follow-up that
- * `FollowUpProof` finds pays less or no reservation fee (increment 11), and the only cancellation rule applied is a deadline in hours (the other rules change refunds, increment 10). A clinic's approval
+ * `FollowUpProof` finds pays less or no reservation fee (increment 11). The cancellation rule is the clinic's (increment 10): free until
+ * the start, free until a deadline, or a reservation fee that is never returned; the terms also carry what a missed visit returns and the
+ * late grace, so a later change of a setting changes nothing for a booking. A clinic's approval
  * applies to every self-pay visit, paid online or not (increment 9); an HMO visit is confirmed at once (D-10).
  */
 final class SlotTermsResolver
@@ -62,8 +64,16 @@ final class SlotTermsResolver
         // Paying at the clinic comes from the rules as asked (below); the rest from the rules as they can be charged.
         $options = array_values(array_filter($terms->options, fn ($option) => $option->choice !== PaymentChoice::Clinic));
 
-        $hours = $rules['cancellation_rule'] === 'DEADLINE' ? $rules['free_cancellation_hours'] : null;
-        $hours ??= (int) ($slot->policy['free_cancellation_hours'] ?? config('appointments.policy_defaults.free_cancellation_hours'));
+        $rule = (string) ($rules['cancellation_rule'] ?? 'DEADLINE');
+        // A fee that is never returned keeps the platform's hours: they still say until when the patient may move the booking.
+        $hours = match ($rule) {
+            'FREE' => 0,
+            'DEADLINE' => $rules['free_cancellation_hours'],
+            default => null,
+        };
+        $policyValue = fn (string $field): int => (int) ($slot->policy[$field] ?? config("appointments.policy_defaults.{$field}"));
+        $hours = (int) ($hours ?? $policyValue('free_cancellation_hours'));
+        [$percent, $grace] = [$policyValue('noshow_refund_percent'), $policyValue('late_grace_minutes')];
 
         $mode = $approves ? 'MANUAL' : 'AUTO';
         if ($atClinic) {
@@ -76,12 +86,12 @@ final class SlotTermsResolver
 
         $hash = hash('sha256', (string) json_encode([
             $hmo ? 'HMO' : 'SELF_PAY', $slot->currency, $terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $asked->reduction,
-            array_map(fn ($option) => [$option->choice->value, $option->onlineDue, $option->atClinicDue, $option->approvalMode], $options), $mode, 'DEADLINE', $hours,
+            array_map(fn ($option) => [$option->choice->value, $option->onlineDue, $option->atClinicDue, $option->approvalMode], $options), $mode, $rule, $hours, $percent, $grace,
         ]));
 
         return new SlotTerms($terms->consultationFee, $terms->reservationFee, $terms->deductible, $terms->totalDue, $options,
-            $slot->currency, $mode, 'DEADLINE', $hours, $policy->policyIds, $hash, $deadline,
-            $asked->reduction, $asked->reduction > 0 ? $proof : null, $asked->reduction > 0 ? $policy->followupPolicyId : null);
+            $slot->currency, $mode, $rule, $hours, $policy->policyIds, $hash, $deadline,
+            $asked->reduction, $asked->reduction > 0 ? $proof : null, $asked->reduction > 0 ? $policy->followupPolicyId : null, $percent, $grace);
     }
 
     /**

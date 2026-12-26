@@ -655,3 +655,111 @@ it('goes down and up for desk payments, and will not go down over a recorded one
     expect(Schema::hasColumn('clinic_payments', 'kind'))->toBeTrue()
         ->and(fn () => $run('migrate:rollback'))->toThrow(RuntimeException::class);
 });
+
+/* Booking fees increment 10: a refund row is permanent (review book9 N-2), and the outcome of a missed visit holds under a race. */
+
+const RF_TERMS_MIGRATION = 'database/migrations/2027_01_27_060000_add_refund_terms_to_appointment_terms.php';
+const RF_REFUND_ROWS_MIGRATION = 'database/migrations/2027_01_28_060000_add_no_show_refunds_and_keep_refund_rows.php';
+
+/** True when the commit is refused because a refund row is permanent. */
+function rfr_kept(Closure $write): bool
+{
+    try {
+        DB::transaction($write);
+    } catch (PDOException $e) {
+        expect($e->getCode())->toBe('23001')->and($e->getMessage())->toContain('refund');
+
+        return true;
+    }
+
+    return false;
+}
+
+function rfr_refund(string $paymentId, array $values = []): string
+{
+    DB::table('refunds')->insert(['id' => $id = (string) Str::uuid7(), 'payment_id' => $paymentId, 'amount' => 20000, 'currency' => 'PHP',
+        'reason_code' => 'PATIENT_CANCELLATION', 'status' => 'REQUESTED', ...$values]);
+
+    return $id;
+}
+
+it('commits no deletion and no new amount, payment or reason of a refund', function (string $write) {
+    rfr_sync($this->payment->id)();
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+    $row = fn () => (array) DB::table('refunds')->sole();
+    $before = $row();
+
+    expect(rfr_kept(fn () => match ($write) {
+        'delete' => DB::table('refunds')->delete(),
+        'amount' => DB::table('refunds')->update(['amount' => 1]),
+        'reason' => DB::table('refunds')->update(['reason_code' => 'ADMIN']),
+    }))->toBeTrue()->and($row())->toBe($before)
+        // What becomes of a refund is still written.
+        ->and(rfr_kept(fn () => DB::table('refunds')->update(['decision_note' => 'Checked'])))->toBeFalse();
+})->with(['delete', 'amount', 'reason']);
+
+it('still fills in the amount of an entry made without a usable one', function () {
+    rfr_sync($this->payment->id)();
+    rfr_refund($this->payment->id, ['amount' => 0, 'reason_code' => 'SERVICE_ISSUE', 'reason_note' => 'AMOUNT_MISMATCH']);
+
+    expect(rfr_kept(fn () => DB::table('refunds')->update(['amount' => 100])))->toBeFalse()
+        ->and(rfr_kept(fn () => DB::table('refunds')->update(['amount' => 200])))->toBeTrue();
+});
+
+it('records one outcome when a no-show and the clinic cancel race', function () {
+    rfr_sync($this->payment->id)();
+    $manager = rfr_manager();
+    $appointment = $this->appointment;
+    $this->travelTo(CarbonImmutable::parse((string) DB::table('appointments')->where('id', $appointment)->value('starts_at'))->addHour());
+
+    $results = wi_race([
+        fn () => app(AppointmentActions::class)->noShow($appointment, User::findOrFail($manager->id))->status,
+        fn () => app(AppointmentActions::class)->cancel($appointment, User::findOrFail($manager->id), CancellationReason::ClinicClosed)->status,
+    ]);
+
+    $status = DB::table('appointments')->where('id', $appointment)->value('status');
+    expect(array_count_values(wi_outcomes($results))['ok'] ?? 0)->toBe(1)
+        ->and(DB::table('refunds')->get(['reason_code', 'amount'])->map(fn (object $r) => (array) $r)->all())
+        // Missed: the fee is kept and nothing else was paid. Cancelled by the clinic: everything goes back.
+        ->toBe($status === 'NO_SHOW' ? [] : [['reason_code' => 'DOCTOR_CANCELLATION', 'amount' => 20000]]);
+});
+
+it('goes down and up for the refund rows, and will not go down over a missed-visit refund', function () {
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_REFUND_ROWS_MIGRATION, '--force' => true]);
+    rfr_sync($this->payment->id)();
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+    $rows = fn () => DB::table('refunds')->get()->all();
+    $before = $rows();
+
+    $run('migrate:rollback');
+    expect(rfr_kept(fn () => DB::table('refunds')->update(['amount' => 1])))->toBeFalse();
+    DB::table('refunds')->update(['amount' => 20000]);
+    $run('migrate');
+    expect($rows())->toEqual($before)->and(rfr_kept(fn () => DB::table('refunds')->delete()))->toBeTrue();
+
+    rfr_refund($this->payment->id, ['reason_code' => 'PATIENT_NO_SHOW', 'payment_id' => rfr_other_payment()]);
+    expect(fn () => $run('migrate:rollback'))->toThrow(RuntimeException::class);
+});
+
+/** A second captured payment, of another booking. */
+function rfr_other_payment(): string
+{
+    $user = patient_account();
+    [$appointment] = rfr_book(test()->slots[1], $user, PaymentChoice::ReservationFee);
+    $payment = app(PaymentCheckout::class)->start($appointment, PaymentMethod::Gcash, $user, null);
+    fake_gateway()->settle((string) $payment->provider_payment_id, PaymentStatus::Paid);
+    rfr_sync($payment->id)();
+
+    return $payment->id;
+}
+
+it('goes down and up for the refund terms, and will not go down over accepted ones', function () {
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_TERMS_MIGRATION, '--force' => true]);
+    expect(fn () => $run('migrate:rollback'))->toThrow(RuntimeException::class);
+
+    fresh_test_database();
+    $run('migrate:rollback');
+    expect(Schema::hasColumn('appointment_terms', 'noshow_refund_percent'))->toBeFalse();
+    $run('migrate');
+    expect(Schema::hasColumn('appointment_terms', 'noshow_refund_percent'))->toBeTrue();
+});

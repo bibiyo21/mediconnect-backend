@@ -86,6 +86,14 @@ interface PayableAppointments
     public function cancellationFacts(array $appointmentIds): array;
 
     /**
+     * The reservation fee that was waived on these bookings, whoever waived it (review book12 N-6).
+     *
+     * @param  list<string>  $appointmentIds
+     * @return array<string, array{source: string, reason_code: string, amount_waived: int}> by appointment id
+     */
+    public function feeWaivers(array $appointmentIds): array;
+
+    /**
      * @param  list<string>  $appointmentIds
      * @return array<string, ClinicVisitRow> keyed by appointment id
      */

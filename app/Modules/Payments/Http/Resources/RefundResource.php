@@ -12,7 +12,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /**
  * A refund as Finance sees it: identifiers, amounts, codes and times. No names, contacts, provider ids or clinical content.
  *
- * @property array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, refund_percent: int|null, can_decide: bool, actions: list<\stdClass>, available_actions: list<string>, user_id: string, conflicted: bool} $resource
+ * @property array{refund: Refund, payment: Payment, appointment_id: string, cancellation: CancellationFacts|null, fee_waiver: array{source: string, reason_code: string, amount_waived: int}|null, refund_percent: int|null, can_decide: bool, actions: list<\stdClass>, available_actions: list<string>, user_id: string, conflicted: bool} $resource
  */
 final class RefundResource extends JsonResource
 {
@@ -22,6 +22,7 @@ final class RefundResource extends JsonResource
         $refund = $this->resource['refund'];
         $payment = $this->resource['payment'];
         $facts = $this->resource['cancellation'];
+        $waiver = $this->resource['fee_waiver'];
         $mismatch = $refund->getAttribute('reason_note') === Payment::AMOUNT_MISMATCH;
 
         return [
@@ -37,7 +38,7 @@ final class RefundResource extends JsonResource
             'expected_amount' => ['amount' => (int) $payment->amount, 'currency' => (string) $payment->currency],
             /** @var int|null The booking's doctor-cancel percentage the refund applies (a doctor cancellation only); null otherwise. */
             'refund_percent' => $this->resource['refund_percent'],
-            /** @var 'PATIENT_CANCELLATION'|'DOCTOR_CANCELLATION'|'LATE_PAYMENT_SLOT_LOST'|'CAPTURE_ON_CANCELLED_BOOKING'|'PAYMENT_CANCELLED_BY_PAYER'|'BOOKING_NOT_APPROVED'|'SERVICE_ISSUE'|'ADMIN' */
+            /** @var 'PATIENT_CANCELLATION'|'DOCTOR_CANCELLATION'|'PATIENT_NO_SHOW'|'LATE_PAYMENT_SLOT_LOST'|'CAPTURE_ON_CANCELLED_BOOKING'|'PAYMENT_CANCELLED_BY_PAYER'|'BOOKING_NOT_APPROVED'|'SERVICE_ISSUE'|'ADMIN' */
             'reason_code' => $refund->reason_code,
             /** @var 'DUPLICATE_PAYMENT'|'AMOUNT_MISMATCH'|null Why a payment was set aside for Finance; null for every other refund. */
             'system_note' => $refund->getAttribute('reason_note'),
@@ -69,6 +70,9 @@ final class RefundResource extends JsonResource
             'outside_books' => $refund->outsideBooks(),
             /** @var int How many submissions the provider still has on their way. Above 0, wait: do not settle anything outside the system yet. */
             'returns_on_their_way' => $refund->returnsOnTheirWay(),
+            /** @var array{source: 'POLICY'|'STAFF', reason_code: 'FOLLOW_UP'|'FOLLOW_UP_VISIT'|'ONLINE_PAYMENT_NOT_POSSIBLE'|'CLINIC_ERROR'|'GOODWILL'|'OTHER', amount_waived: array{amount: int, currency: string}}|null The reservation fee waived on this booking: by the clinic's follow-up rule or by a clinic manager; null when none was. */
+            'fee_waiver' => $waiver === null ? null : ['source' => $waiver['source'], 'reason_code' => $waiver['reason_code'],
+                'amount_waived' => ['amount' => $waiver['amount_waived'], 'currency' => (string) $payment->currency]],
             /** Codes and times of the cancelled booking; null when the booking is not cancelled. */
             'cancellation' => $facts === null ? null : [
                 /** @var 'PATIENT'|'DOCTOR'|'CLINIC'|'SYSTEM'|null */

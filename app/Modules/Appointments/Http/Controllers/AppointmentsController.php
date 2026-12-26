@@ -119,7 +119,9 @@ final class AppointmentsController
      * Cancel an appointment.
      *
      * Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an
-     * appointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an
+     * appointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. After the window, a booking whose accepted
+     * terms carry refund rules keeps the reservation fee and asks to refund the rest (`PARTIAL`); what the clinic or doctor cancels
+     * asks to refund everything. `409 INVALID_STATE_TRANSITION` for an
      * appointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code
      * `patient_cancel_closed`). Send `expected_refund_eligibility` and `expected_refund_by_itself` to cancel only if the outcome is still the one shown; otherwise
      * reason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.
@@ -234,7 +236,11 @@ final class AppointmentsController
         return $this->respond($request, $this->actions->checkIn($id, $this->user($request)));
     }
 
-    /** Record a no-show (clinic or doctor), only after the late grace period. Not yet for an online visit (409 reason_code `join_not_proven`). Needs an `Idempotency-Key`. */
+    /**
+     * Record a no-show (clinic or doctor), only after the late grace period of the booking. Where its accepted terms return money for a
+     * missed visit, a refund request (`PATIENT_NO_SHOW`) is opened for Finance. Not yet for an online visit (409 reason_code
+     * `join_not_proven`). Needs an `Idempotency-Key`.
+     */
     public function noShow(HandleAppointmentRequest $request, string $id): JsonResponse
     {
         return $this->respond($request, $this->actions->noShow($id, $this->user($request)));

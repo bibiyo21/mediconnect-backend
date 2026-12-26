@@ -196,6 +196,7 @@ final class AppointmentBooking
             'total_due' => $terms->totalDue, 'online_due' => $option->onlineDue ?? 0, 'currency' => $terms->currency,
             'payment_choice' => $option?->choice->value, 'approval_mode' => $approvalMode,
             'cancellation_rule' => $terms->cancellationRule, 'free_cancellation_hours' => $terms->freeCancellationHours,
+            'noshow_refund_percent' => $terms->noShowRefundPercent, 'late_grace_minutes' => $terms->lateGraceMinutes,
         ];
         DB::table('appointment_terms')->insert(['appointment_id' => $appointment->id, ...$values, 'policy_ids' => json_encode($terms->policyIds),
             'followup_proof_appointment_id' => $terms->followUpProofId]);

@@ -4,6 +4,7 @@ namespace App\Modules\Appointments\Http\Resources;
 
 use App\Modules\Appointments\DTOs\PaymentOption;
 use App\Modules\Appointments\DTOs\SlotTerms;
+use App\Modules\Appointments\Services\BookingTermsCalculator;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -73,12 +74,33 @@ final class HoldTermsResource extends JsonResource
             /** @var 'AUTO'|'MANUAL' */
             'approval_mode' => $terms->approvalMode,
             'cancellation' => [
-                /** @var 'DEADLINE' */
+                /** @var 'FREE'|'DEADLINE'|'NON_REFUNDABLE' */
                 'rule' => $terms->cancellationRule,
                 /** @var int */
                 'free_cancellation_hours' => $terms->freeCancellationHours,
-                /** The last moment of a free cancel for this time. */
-                'free_cancel_until' => $startsAt->subHours($terms->freeCancellationHours)->utc()->toIso8601ZuluString(),
+                /**
+                 * The last moment of a free cancel for this time (the start itself under `FREE`). Null when the reservation fee is never
+                 * returned to a patient who cancels (`NON_REFUNDABLE`).
+                 *
+                 * @var string|null
+                 */
+                'free_cancel_until' => $terms->cancellationRule === 'NON_REFUNDABLE' && $terms->reservationFee > 0
+                    ? null : $startsAt->subHours($terms->freeCancellationHours)->utc()->toIso8601ZuluString(),
+                /**
+                 * What a patient who cancels after that does not get back; all other money paid online is returned. 0: nothing is kept.
+                 * A cancel by the clinic or doctor, a declined booking and one they did not answer in time return everything.
+                 *
+                 * @var array{amount: int, currency: string}
+                 */
+                'kept_after_deadline' => $money(BookingTermsCalculator::keptOnLateCancel($terms->reservationFee, $terms->cancellationRule)),
+            ],
+            'no_show' => [
+                /** @var int Minutes after the start before the visit can be recorded as missed. */
+                'late_grace_minutes' => $terms->lateGraceMinutes,
+                /** @var int The share of the reservation fee a missed visit gets back. */
+                'refund_percent' => $terms->noShowRefundPercent,
+                /** @var array{amount: int, currency: string} What a missed visit does not get back of the money paid online. */
+                'kept' => $money(BookingTermsCalculator::keptOnNoShow($terms->reservationFee, $terms->noShowRefundPercent)),
             ],
             'hold_expires_at' => $expiresAt->utc()->toIso8601ZuluString(),
         ];

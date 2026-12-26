@@ -72,40 +72,69 @@ class Appointment extends Model
         };
     }
 
-    private ?string $paymentChoice = null;
+    private ?\stdClass $accepted = null;
 
     public function forgetPaymentChoice(): void
     {
-        $this->paymentChoice = null;
+        $this->accepted = null;
     }
 
     /** To be paid at the clinic (booking fees increment 7): no money was taken, so nothing can be refunded. */
     public function paysAtClinic(): bool
     {
-        return $this->paymentChoice() === 'CLINIC';
+        return $this->accepted()->payment_choice === PaymentChoice::Clinic->value;
     }
 
     /** Only the reservation fee was paid online (booking fees increment 8): the rest is due at the clinic. */
     public function paysReservationFeeOnly(): bool
     {
-        return $this->paymentChoice() === 'RESERVATION_FEE';
+        return $this->accepted()->payment_choice === PaymentChoice::ReservationFee->value;
+    }
+
+    /** Booked under accepted terms (increment 5): what the clinic or doctor cancels returns all of the money. */
+    public function hasTerms(): bool
+    {
+        return $this->accepted()->online_due !== null;
     }
 
     /**
-     * As accepted when booking, '' when none was; CLINIC once a clinic manager waived the reservation fee (increment 12). Read once per
-     * instance; the waiver calls forgetPaymentChoice() after it writes.
+     * The accepted terms that decide what goes back (booking fees increment 10). Null for a booking without them, or accepted before they
+     * said so: it keeps the refund outcome it was promised.
+     *
+     * @return array{online_due: int, reservation_fee: int, rule: string, noshow_refund_percent: int, late_grace_minutes: int}|null
      */
-    private function paymentChoice(): string
+    public function refundTerms(): ?array
     {
-        if ($this->paymentChoice === null) {
+        $terms = $this->accepted();
+
+        return $terms->noshow_refund_percent === null ? null : [
+            'online_due' => (int) $terms->online_due,
+            'reservation_fee' => (int) $terms->reservation_fee,
+            'rule' => (string) $terms->cancellation_rule,
+            'noshow_refund_percent' => (int) $terms->noshow_refund_percent,
+            'late_grace_minutes' => (int) $terms->late_grace_minutes,
+        ];
+    }
+
+    /**
+     * The terms as accepted when booking, all null when none were; CLINIC once a clinic manager waived the reservation fee (increment 12).
+     * Read once per instance; the waiver calls forgetPaymentChoice() after it writes.
+     */
+    private function accepted(): \stdClass
+    {
+        if ($this->accepted === null) {
+            $columns = ['payment_choice', 'source', 'online_due', 'reservation_fee', 'cancellation_rule', 'noshow_refund_percent', 'late_grace_minutes'];
             $terms = DB::table('appointment_terms')->where('appointment_terms.appointment_id', $this->id)
                 ->leftJoin('reservation_fee_waivers', fn (JoinClause $join) => $join->on('reservation_fee_waivers.appointment_id', '=', 'appointment_terms.appointment_id')
                     ->where('source', 'STAFF'))
-                ->first(['payment_choice', 'source']);
-            $this->paymentChoice = $terms?->source !== null ? PaymentChoice::Clinic->value : (string) $terms?->payment_choice;
+                ->first($columns) ?? (object) array_fill_keys($columns, null);
+            if ($terms->source !== null) {
+                $terms->payment_choice = PaymentChoice::Clinic->value;
+            }
+            $this->accepted = $terms;
         }
 
-        return $this->paymentChoice;
+        return $this->accepted;
     }
 
     /** What `free_cancel_until` becomes if a proposed time is accepted now (D-22b): a passed cutoff of an unflagged paid booking stays. */

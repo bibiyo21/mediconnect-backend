@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Administration\Contracts\Settings;
+use App\Modules\Payments\Enums\PaymentStatus;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
 use Illuminate\Database\QueryException;
@@ -323,3 +324,24 @@ it('refuses a follow-up visit too close for the clinic to approve, as anyone\'s,
     $this->getJson("/api/v1/availability/holds/{$hold}/terms", $this->headers)->assertStatus(409)->assertJsonPath('code', 'SLOT_UNAVAILABLE');
     expect(DB::table('reservation_fee_waivers')->count())->toBe(0);
 })->with(['waived' => [[]], 'reduced' => [['followup_rule' => 'REDUCED', 'followup_basis_points' => 5000]]]);
+
+it('keeps of a late cancel no more than the reduced fee the patient accepted (booking fees increment 10)', function () {
+    fu_visit();
+    fu_policy([...WAIVED_BY_DOCTOR, 'followup_rule' => 'REDUCED', 'followup_basis_points' => 2500]);
+    $hold = fu_hold($this->slots[0]);
+    $terms = fu_terms($hold);
+    expect($terms['cancellation']['kept_after_deadline']['amount'])->toBe(5000)->and($terms['no_show']['kept']['amount'])->toBe(5000);
+    $id = fu_book($hold, ['payment_choice' => 'FULL_ONLINE', 'accepted_terms' => $terms['terms_hash']])->assertCreated()->json('data.id');
+    app('auth')->forgetGuards();
+    $payment = $this->postJson('/api/v1/payments', ['payable_type' => 'APPOINTMENT', 'payable_id' => $id, 'method' => 'GCASH'], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertCreated()->json('data.id');
+    $provider = (string) DB::table('payments')->where('id', $payment)->value('provider_payment_id');
+    fake_gateway()->settle($provider, PaymentStatus::Paid);
+    post_webhook(...fake_gateway()->webhook($provider, 'payment.paid', 'evt_reduced'))->assertOk();
+    $this->travelTo($this->newStart->subHour());
+    $this->headers = session_for($this->patient);
+    app('auth')->forgetGuards();
+
+    $this->postJson("/api/v1/appointments/{$id}/cancel", ['reason' => 'OTHER'], [...$this->headers, 'Idempotency-Key' => (string) Str::uuid7()])->assertOk();
+
+    expect((int) DB::table('refunds')->value('amount'))->toBe(60000);
+});

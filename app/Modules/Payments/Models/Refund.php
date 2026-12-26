@@ -50,8 +50,8 @@ class Refund extends Model
     /** The booking ended without the clinic's approval: declined, unanswered or withdrawn while it waited. All of it goes back. */
     public const NOT_APPROVED = 'BOOKING_NOT_APPROVED';
 
-    /** Refunds of a cancelled booking: requested by the cancel, decided by someone else (RefundDecisions). */
-    public const CANCELLATION_REASONS = ['PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION'];
+    /** Refunds of a cancelled or missed booking: requested when that is recorded, decided by someone else (RefundDecisions). */
+    public const CANCELLATION_REASONS = ['PATIENT_CANCELLATION', 'DOCTOR_CANCELLATION', 'PATIENT_NO_SHOW'];
 
     /**
      * Refunds of a booking that had the money and ended: they release the doctor's share with them, and do not make another payment of the

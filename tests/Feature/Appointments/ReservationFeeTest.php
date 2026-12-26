@@ -4,6 +4,7 @@ use App\Modules\Administration\Contracts\Settings;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Patients\Models\PatientProfile;
+use App\Modules\Payments\Contracts\DoctorPayable;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Services\PaymentSettlement;
@@ -13,6 +14,7 @@ use App\Modules\Scheduling\Services\SlotHolds;
 use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\SchedulingPolicySeeder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -1022,3 +1024,274 @@ it('reads desk records with as many queries for several visits as for one', func
 
     expect(query_count($list))->toBe($one);
 })->with(['the patient', 'clinic staff', 'the manager\'s balance list']);
+
+/*
+ * Booking fees increment 10: the money that goes back comes from the terms the patient accepted, never from the clinic's settings of
+ * today. A patient who cancels late or does not come loses the reservation fee at most (Q3); a cancel by the clinic or doctor returns
+ * everything (the owner's rule).
+ */
+
+/** @param array<string, mixed> $values a rule of the doctor's own, over the platform's */
+function bf_doctor_rule(array $values): void
+{
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'DOCTOR', 'scope_id' => test()->doctor->id,
+        'effective_from' => '2027-01-01 00:00:00+00', ...$values]);
+}
+
+/** A booking with its online money captured. */
+function bf_paid(string $choice, int $slot = 0): string
+{
+    $id = rf_book($slot, $choice)['appointment'];
+    rf_paid(rf_pay($id)->assertCreated()->json('data.id'), event: "evt_bf_{$slot}");
+
+    return $id;
+}
+
+/** An hour before the visit of the first slot: after every deadline, and the sessions are new ones. */
+function bf_late(string $at = '2027-03-08 08:00'): void
+{
+    test()->travelTo(CarbonImmutable::parse($at, 'Asia/Manila'));
+    test()->headers = session_for(test()->patient);
+}
+
+function bf_staff(): array
+{
+    return clinic_member(test()->clinicId, Role::ClinicStaff)[1];
+}
+
+/** @return list<array{string, string, int}> */
+function bf_refunds(): array
+{
+    return DB::table('refunds')->orderBy('id')->get(['reason_code', 'status', 'amount'])->map(fn (object $r) => [$r->reason_code, $r->status, (int) $r->amount])->all();
+}
+
+const BF_NO_FEE = ['reservation_fee_type' => 'NONE', 'reservation_fee_amount' => null, 'reservation_fee_deductible' => null];
+
+it('says in the terms what a late cancel and a missed visit keep', function (array $rule, array $cancellation, array $noShow) {
+    rf_policy($rule);
+
+    $terms = rf_terms(rf_hold($this->slots[0]));
+
+    expect($terms['cancellation'])->toBe($cancellation)->and($terms['no_show'])->toBe($noShow);
+})->with([
+    'a deadline' => [[], ['rule' => 'DEADLINE', 'free_cancellation_hours' => 24, 'free_cancel_until' => '2027-03-07T01:00:00Z', 'kept_after_deadline' => ['amount' => 20000, 'currency' => 'PHP']],
+        ['late_grace_minutes' => 15, 'refund_percent' => 0, 'kept' => ['amount' => 20000, 'currency' => 'PHP']]],
+    'free cancellation' => [['cancellation_rule' => 'FREE'], ['rule' => 'FREE', 'free_cancellation_hours' => 0, 'free_cancel_until' => '2027-03-08T01:00:00Z', 'kept_after_deadline' => ['amount' => 0, 'currency' => 'PHP']],
+        ['late_grace_minutes' => 15, 'refund_percent' => 0, 'kept' => ['amount' => 20000, 'currency' => 'PHP']]],
+    'a fee that is never returned' => [['cancellation_rule' => 'NON_REFUNDABLE'], ['rule' => 'NON_REFUNDABLE', 'free_cancellation_hours' => 24, 'free_cancel_until' => null, 'kept_after_deadline' => ['amount' => 20000, 'currency' => 'PHP']],
+        ['late_grace_minutes' => 15, 'refund_percent' => 0, 'kept' => ['amount' => 20000, 'currency' => 'PHP']]],
+    'no reservation fee' => [BF_NO_FEE, ['rule' => 'DEADLINE', 'free_cancellation_hours' => 24, 'free_cancel_until' => '2027-03-07T01:00:00Z', 'kept_after_deadline' => ['amount' => 0, 'currency' => 'PHP']],
+        ['late_grace_minutes' => 15, 'refund_percent' => 0, 'kept' => ['amount' => 0, 'currency' => 'PHP']]],
+]);
+
+it('refuses a booking when the no-show refund or the late grace changed since the terms were read (review book5 A-2)', function (array $change, string $column) {
+    rf_policy();
+    $hold = rf_hold($this->slots[0]);
+    $hash = rf_terms($hold)['terms_hash'];
+    bf_doctor_rule($change);
+
+    rf_post($hold, ['payment_choice' => 'RESERVATION_FEE', 'accepted_terms' => $hash])->assertStatus(409)->assertJsonPath('reason_code', 'terms_changed');
+    rf_post($hold, ['payment_choice' => 'RESERVATION_FEE', 'accepted_terms' => rf_terms($hold)['terms_hash']])->assertCreated();
+
+    expect(DB::table('appointment_terms')->value($column))->toBe($change[$column]);
+})->with([
+    'the no-show refund' => [['noshow_refund_percent' => 50], 'noshow_refund_percent'],
+    'the late grace' => [['late_grace_minutes' => 5], 'late_grace_minutes'],
+]);
+
+it('returns on a cancel what the accepted terms promised, the same as the preview said', function (array $rule, string $choice, string $who, string $when, string $eligibility, int $refund) {
+    rf_policy($rule);
+    $id = bf_paid($choice);
+    // The platform's percentage for a doctor's cancel never lowers what the owner's rule returns.
+    DB::statement("UPDATE appointments SET policy_snapshot = jsonb_set(policy_snapshot::jsonb, '{doctor_cancel_refund_percent}', '50') WHERE id = ?", [$id]);
+    // What the clinic sets afterwards changes nothing.
+    DB::table('scheduling_policies')->where('scope_id', $this->locationId)->update(['cancellation_rule' => 'NON_REFUNDABLE', 'reservation_fee_amount' => 100, 'reservation_fee_type' => 'FIXED', 'reservation_fee_basis_points' => null, 'reservation_fee_deductible' => true]);
+    if ($when === 'late') {
+        bf_late();
+    }
+    if (in_array($who, ['patient', 'on request'], true)) {
+        $preview = rf_show($id)->json('data.cancellation_preview');
+        expect($preview['refund_eligibility'])->toBe($eligibility)
+            ->and($preview['refund_request_amount'])->toBe($refund === 0 ? null : rf_money_of($refund));
+    }
+    [$headers, $reason] = match ($who) {
+        'patient' => [$this->headers, 'OTHER'],
+        'on request' => [bf_staff(), 'PATIENT_REQUEST'],
+        'clinic' => [bf_staff(), 'CLINIC_CLOSED'],
+        'doctor' => [session_for(DoctorProfile::query()->findOrFail($this->doctor->id)->user), 'DOCTOR_UNAVAILABLE'],
+    };
+
+    rf_act($headers, $id, 'cancel', ['reason' => $reason])->assertOk();
+
+    $code = in_array($who, ['patient', 'on request'], true) ? 'PATIENT_CANCELLATION' : 'DOCTOR_CANCELLATION';
+    expect(DB::table('appointments')->where('id', $id)->value('refund_eligibility'))->toBe($eligibility)
+        ->and(bf_refunds())->toBe($refund === 0 ? [] : [[$code, 'REQUESTED', $refund]]);
+})->with([
+    'patient in time, fee only' => [[], 'RESERVATION_FEE', 'patient', 'early', 'FULL', 20000],
+    'patient late, fee only' => [[], 'RESERVATION_FEE', 'patient', 'late', 'NONE', 0],
+    'patient in time, all paid' => [[], 'FULL_ONLINE', 'patient', 'early', 'FULL', 65000],
+    'patient late, all paid: the rest goes back' => [[], 'FULL_ONLINE', 'patient', 'late', 'PARTIAL', 45000],
+    'staff for the patient, late' => [[], 'FULL_ONLINE', 'on request', 'late', 'PARTIAL', 45000],
+    'clinic late, all paid' => [[], 'FULL_ONLINE', 'clinic', 'late', 'FULL', 65000],
+    'clinic late, fee only' => [[], 'RESERVATION_FEE', 'clinic', 'late', 'FULL', 20000],
+    'doctor late, all paid' => [[], 'FULL_ONLINE', 'doctor', 'late', 'FULL', 65000],
+    'a percentage fee, patient late' => [['reservation_fee_type' => 'PERCENT', 'reservation_fee_amount' => null, 'reservation_fee_basis_points' => 3333], 'FULL_ONLINE', 'patient', 'late', 'PARTIAL', 43336],
+    'free cancellation, all paid, the hour before' => [['cancellation_rule' => 'FREE'], 'FULL_ONLINE', 'patient', 'late', 'FULL', 65000],
+    'free cancellation, fee only, the hour before' => [['cancellation_rule' => 'FREE'], 'RESERVATION_FEE', 'patient', 'late', 'FULL', 20000],
+    'fee never returned, all paid, days before' => [['cancellation_rule' => 'NON_REFUNDABLE'], 'FULL_ONLINE', 'patient', 'early', 'PARTIAL', 45000],
+    'fee never returned, fee only, days before' => [['cancellation_rule' => 'NON_REFUNDABLE'], 'RESERVATION_FEE', 'patient', 'early', 'NONE', 0],
+    'fee never returned, but the clinic cancels' => [['cancellation_rule' => 'NON_REFUNDABLE'], 'FULL_ONLINE', 'clinic', 'early', 'FULL', 65000],
+    'no reservation fee, all paid, late' => [BF_NO_FEE, 'FULL_ONLINE', 'patient', 'late', 'FULL', 65000],
+]);
+
+it('returns everything while the booking is flagged for a change of the clinic, whatever the rule', function () {
+    rf_policy(['cancellation_rule' => 'NON_REFUNDABLE']);
+    $id = bf_paid('FULL_ONLINE');
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    bf_late();
+
+    expect(rf_show($id)->json('data.cancellation_preview.refund_request_amount'))->toBe(rf_money_of(65000));
+    rf_act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk();
+
+    expect(bf_refunds())->toBe([['PATIENT_CANCELLATION', 'REQUESTED', 65000]]);
+});
+
+it('shows as the free time of the preview only a time at which the money changes', function (array $rule, ?string $until) {
+    rf_policy($rule);
+    $id = bf_paid('FULL_ONLINE');
+
+    expect(rf_show($id)->json('data.cancellation_preview.free_cancel_until'))->toBe($until);
+})->with([
+    'a deadline' => [[], '2027-03-07T01:00:00Z'],
+    'free cancellation: the start' => [['cancellation_rule' => 'FREE'], '2027-03-08T01:00:00Z'],
+    'a fee never returned: none' => [['cancellation_rule' => 'NON_REFUNDABLE'], null],
+    'nothing to keep: the start' => [BF_NO_FEE, '2027-03-08T01:00:00Z'],
+]);
+
+it('returns for a missed visit what the accepted terms promised', function (array $rule, int $percent, string $choice, string $eligibility, int $refund) {
+    rf_policy($rule);
+    bf_doctor_rule(['noshow_refund_percent' => $percent]);
+    $id = bf_paid($choice);
+    bf_late('2027-03-08 10:00');
+
+    rf_act(bf_staff(), $id, 'no-show')->assertOk();
+
+    expect(DB::table('appointments')->value('refund_eligibility'))->toBe($eligibility)
+        ->and(bf_refunds())->toBe($refund === 0 ? [] : [['PATIENT_NO_SHOW', 'REQUESTED', $refund]])
+        ->and(rf_money($id)['due_at_clinic'])->toBe(0);
+})->with([
+    'fee only' => [[], 0, 'RESERVATION_FEE', 'NONE', 0],
+    'all paid: the rest goes back' => [[], 0, 'FULL_ONLINE', 'PARTIAL', 45000],
+    'half of the fee back, fee only' => [[], 50, 'RESERVATION_FEE', 'PARTIAL', 10000],
+    'half of the fee back, all paid' => [[], 50, 'FULL_ONLINE', 'PARTIAL', 55000],
+    'all of the fee back' => [[], 100, 'FULL_ONLINE', 'FULL', 65000],
+    'a third of an odd fee, rounded down' => [['reservation_fee_type' => 'PERCENT', 'reservation_fee_amount' => null, 'reservation_fee_basis_points' => 3333], 33, 'FULL_ONLINE', 'PARTIAL', 50485],
+    'free cancellation says nothing about not coming' => [['cancellation_rule' => 'FREE'], 0, 'RESERVATION_FEE', 'NONE', 0],
+    'no reservation fee' => [BF_NO_FEE, 0, 'FULL_ONLINE', 'FULL', 65000],
+]);
+
+it('records a no-show after the late grace the patient accepted', function () {
+    rf_policy();
+    bf_doctor_rule(['late_grace_minutes' => 5]);
+    $id = bf_paid('RESERVATION_FEE');
+    DB::table('scheduling_policies')->where('scope_type', 'DOCTOR')->update(['late_grace_minutes' => 60]);
+    $staff = function (string $at) {
+        bf_late($at);
+
+        return bf_staff();
+    };
+
+    rf_act($staff('2027-03-08 09:04'), $id, 'no-show')->assertStatus(409)->assertJsonPath('reason_code', 'within_grace');
+    rf_act($staff('2027-03-08 09:06'), $id, 'no-show')->assertOk();
+});
+
+/** A booking accepted before increment 10: its terms record says nothing about a missed visit. */
+function bf_old_booking(): string
+{
+    app(Settings::class)->set('booking.clinic_settings_enabled', false);
+    $hold = rf_hold(test()->slots[0]);
+    $id = rf_post($hold)->assertCreated()->json('data.id');
+    rf_paid(rf_pay($id)->assertCreated()->json('data.id'));
+    app(Settings::class)->set('booking.clinic_settings_enabled', true);
+    DB::table('appointment_terms')->insert(['appointment_id' => $id, 'consultation_fee' => 65000, 'reservation_fee' => 20000, 'deductible' => true, 'total_due' => 65000,
+        'online_due' => 65000, 'currency' => 'PHP', 'payment_choice' => 'FULL_ONLINE', 'approval_mode' => 'AUTO', 'cancellation_rule' => 'DEADLINE', 'free_cancellation_hours' => 24, 'policy_ids' => '[]']);
+
+    return $id;
+}
+
+it('keeps for a booking accepted before this the outcome it was promised', function (string $event, ?string $eligibility, int $refund) {
+    $id = bf_old_booking();
+    DB::statement("UPDATE appointments SET policy_snapshot = jsonb_set(jsonb_set(policy_snapshot::jsonb, '{doctor_cancel_refund_percent}', '50'), '{noshow_refund_percent}', '0') WHERE id = ?", [$id]);
+    bf_late($event === 'no-show' ? '2027-03-08 10:00' : '2027-03-08 08:00');
+
+    match ($event) {
+        'patient' => rf_act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk(),
+        'no-show' => rf_act(bf_staff(), $id, 'no-show')->assertOk(),
+        // Above every setting and every record: the clinic cancels, everything goes back.
+        'clinic' => rf_act(bf_staff(), $id, 'cancel', ['reason' => 'CLINIC_CLOSED'])->assertOk(),
+    };
+
+    expect(DB::table('appointments')->value('refund_eligibility'))->toBe($eligibility)
+        ->and(array_map(fn (array $r) => $r[2], bf_refunds()))->toBe($refund === 0 ? [] : [$refund]);
+})->with([
+    'patient late' => ['patient', 'NONE', 0],
+    'no-show' => ['no-show', 'NONE', 0],
+    'clinic' => ['clinic', 'FULL', 65000],
+]);
+
+it('returns the commission with the part refunded and leaves the doctor the rest of the fee', function (string $event) {
+    rf_rate(1000);
+    rf_policy();
+    $id = bf_paid('FULL_ONLINE');
+    bf_late($event === 'no-show' ? '2027-03-08 10:00' : '2027-03-08 08:00');
+    $event === 'no-show' ? rf_act(bf_staff(), $id, 'no-show')->assertOk() : rf_act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk();
+    $held = fn () => app(DoctorPayable::class)->withdrawable($this->doctor->id, 'PHP', CarbonImmutable::now()->addMinute());
+    // An entitlement waiting for Finance is never paid out.
+    expect($held())->toBe(0);
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+
+    $this->postJson('/api/v1/admin/refunds/'.DB::table('refunds')->value('id').'/approve', ['reason' => 'Checked the booking'], [...$finance, 'Idempotency-Key' => (string) Str::uuid7()])->assertOk();
+
+    $net = DB::table('financial_ledger')->selectRaw("account_type, SUM(CASE WHEN direction = 'C' THEN amount ELSE -amount END)::bigint AS net")->groupBy('account_type')->pluck('net', 'account_type');
+    expect(DB::table('refunds')->value('status'))->toBe('SUCCEEDED')->and((int) $net['DOCTOR_PAYABLE'])->toBe(18000)->and((int) $net['PLATFORM_COMMISSION'])->toBe(2000)
+        ->and((int) $net['REFUND_PAYABLE'])->toBe(0)->and((int) $net->sum())->toBe(0)->and($held())->toBe(18000);
+})->with(['cancel', 'no-show']);
+
+it('shows Finance on a refund that the reservation fee was waived (review book12 N-6)', function () {
+    rf_policy();
+    $case = rf_book();
+    $payment = rf_pay($case['appointment'])->assertCreated()->json('data.id');
+    rf_waive($this->manager, $case['appointment'])->assertOk();
+    rf_paid($payment);
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+
+    $row = $this->getJson('/api/v1/admin/refunds', $finance)->assertOk()->json('data.0');
+
+    expect($row['system_note'])->toBe('DUPLICATE_PAYMENT')
+        ->and($row['fee_waiver'])->toBe(['source' => 'STAFF', 'reason_code' => 'GOODWILL', 'amount_waived' => rf_money_of(20000)]);
+});
+
+it('lets the application neither delete a refund nor change its amount, payment or reason (review book9 N-2)', function (string $write) {
+    rf_policy();
+    $id = bf_paid('RESERVATION_FEE');
+    rf_act($this->headers, $id, 'cancel', ['reason' => 'OTHER'])->assertOk();
+    $refunds = fn () => DB::table('refunds');
+    $before = (array) $refunds()->first();
+
+    // The check waits for the commit; asking for it now is what a commit does.
+    expect(fn () => DB::transaction(function () use ($write, $refunds) {
+        match ($write) {
+            'delete' => $refunds()->delete(),
+            'amount' => $refunds()->update(['amount' => 1]),
+            'currency' => $refunds()->update(['currency' => 'USD']),
+            'payment' => $refunds()->update(['payment_id' => (string) Str::uuid7()]),
+            'reason' => $refunds()->update(['reason_code' => 'ADMIN']),
+            'truncate' => DB::statement('TRUNCATE refunds CASCADE'),
+        };
+        DB::statement('SET CONSTRAINTS refunds_are_permanent IMMEDIATE');
+    }))->toThrow(QueryException::class);
+
+    expect((array) $refunds()->first())->toBe($before);
+})->with(['delete', 'amount', 'currency', 'payment', 'reason', 'truncate']);

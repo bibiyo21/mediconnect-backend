@@ -12046,7 +12046,7 @@
         "/appointments/{id}/cancel": {
             "post": {
                 "operationId": "appointments.cancel",
-                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an\nappointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`). Send `expected_refund_eligibility` and `expected_refund_by_itself` to cancel only if the outcome is still the one shown; otherwise\nreason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.\nA clinic member or doctor whose own visit this is, or that of someone they act for, cancels as the patient: 403 for a clinic or\ndoctor reason.",
+                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an\nappointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. After the window, a booking whose accepted\nterms carry refund rules keeps the reservation fee and asks to refund the rest (`PARTIAL`); what the clinic or doctor cancels\nasks to refund everything. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`). Send `expected_refund_eligibility` and `expected_refund_by_itself` to cancel only if the outcome is still the one shown; otherwise\nreason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.\nA clinic member or doctor whose own visit this is, or that of someone they act for, cancels as the patient: 403 for a clinic or\ndoctor reason.",
                 "summary": "Cancel an appointment",
                 "tags": [
                     "Appointments"
@@ -13697,7 +13697,7 @@
         "/appointments/{id}/no-show": {
             "post": {
                 "operationId": "appointments.noShow",
-                "summary": "Record a no-show (clinic or doctor), only after the late grace period. Not yet for an online visit (409 reason_code `join_not_proven`). Needs an `Idempotency-Key`",
+                "summary": "Record a no-show (clinic or doctor), only after the late grace period of the booking. Where its accepted terms return money for a\nmissed visit, a refund request (`PATIENT_NO_SHOW`) is opened for Finance. Not yet for an online visit (409 reason_code\n`join_not_proven`). Needs an `Idempotency-Key`",
                 "tags": [
                     "Appointments"
                 ],
@@ -37960,7 +37960,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.\n`free_cancel_until_if_accepted` is null for a free appointment and one paid at the clinic; a past value means no free cancel at the new time (also when the\ncurrent free-cancel cutoff has already passed: accepting does not reopen it). Judged at the time of this read.",
+                        "description": "A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.\n`free_cancel_until_if_accepted` is null for a free appointment, one paid at the clinic and one whose reservation fee is never returned; a past value means no free cancel at the new time (also when the\ncurrent free-cancel cutoff has already passed: accepting does not reopen it). Judged at the time of this read.",
                         "properties": {
                             "id": {
                                 "type": "string"
@@ -38002,7 +38002,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "Single read (GET) only, absent on write answers. What cancelling now would give the patient or guardian; null for everyone\nelse and when `cancel` is not in `allowed_actions`. `refund_eligibility` is the policy entitlement (this patient preview is only\nFULL or NONE), null when there is nothing to refund (free or unpaid). Word a refund only from `refund_request_amount`: what the\ncancel would ask staff to refund from captured money, null when it would ask for nothing (also possible with FULL); staff still\ndecide it, no money moves by itself. `free_cancel_until` is when the answer changes: free up to and including the free-cancel\ncutoff (past once NONE), or before the start while the appointment is flagged `needs_rescheduling`. Judged at the time of this\nread: send `expected_refund_eligibility` with the cancel.\n`refund_by_itself` is sent only while the booking waits for the clinic and money was paid online: cancelling now returns\nit all without anyone deciding, and no staff decision is needed. Send `expected_refund_by_itself` with the cancel, true\nwhen it was shown, so an approval in the meantime cancels nothing.",
+                        "description": "Single read (GET) only, absent on write answers. What cancelling now would give the patient or guardian; null for everyone\nelse and when `cancel` is not in `allowed_actions`. `refund_eligibility` is the policy entitlement (FULL, NONE, or PARTIAL where\nthe accepted terms keep the reservation fee and return the rest), null when there is nothing to refund (free or unpaid). Word a refund only from `refund_request_amount`: what the\ncancel would ask staff to refund from captured money, null when it would ask for nothing (also possible with FULL); staff still\ndecide it, no money moves by itself. `free_cancel_until` is when the answer changes: free up to and including the free-cancel\ncutoff (past once it has passed), or the start while the appointment is flagged `needs_rescheduling` or when nothing is ever\nkept; null when there is nothing to refund or the reservation fee is never returned. Judged at the time of this read: send `expected_refund_eligibility` with the cancel.\n`refund_by_itself` is sent only while the booking waits for the clinic and money was paid online: cancelling now returns\nit all without anyone deciding, and no staff decision is needed. Send `expected_refund_by_itself` with the cancel, true\nwhen it was shown, so an approval in the meantime cancels nothing.",
                         "properties": {
                             "refund_eligibility": {
                                 "type": [
@@ -43703,20 +43703,78 @@
                         "properties": {
                             "rule": {
                                 "type": "string",
-                                "const": "DEADLINE"
+                                "enum": [
+                                    "FREE",
+                                    "DEADLINE",
+                                    "NON_REFUNDABLE"
+                                ]
                             },
                             "free_cancellation_hours": {
                                 "type": "integer"
                             },
                             "free_cancel_until": {
-                                "type": "string",
-                                "description": "The last moment of a free cancel for this time."
+                                "type": [
+                                    "string",
+                                    "null"
+                                ],
+                                "description": "The last moment of a free cancel for this time (the start itself under `FREE`). Null when the reservation fee is never\nreturned to a patient who cancels (`NON_REFUNDABLE`)."
+                            },
+                            "kept_after_deadline": {
+                                "type": "object",
+                                "description": "What a patient who cancels after that does not get back; all other money paid online is returned. 0: nothing is kept.\nA cancel by the clinic or doctor, a declined booking and one they did not answer in time return everything.",
+                                "properties": {
+                                    "amount": {
+                                        "type": "integer"
+                                    },
+                                    "currency": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "amount",
+                                    "currency"
+                                ]
                             }
                         },
                         "required": [
                             "rule",
                             "free_cancellation_hours",
-                            "free_cancel_until"
+                            "free_cancel_until",
+                            "kept_after_deadline"
+                        ]
+                    },
+                    "no_show": {
+                        "type": "object",
+                        "properties": {
+                            "late_grace_minutes": {
+                                "type": "integer",
+                                "description": "Minutes after the start before the visit can be recorded as missed."
+                            },
+                            "refund_percent": {
+                                "type": "integer",
+                                "description": "The share of the reservation fee a missed visit gets back."
+                            },
+                            "kept": {
+                                "type": "object",
+                                "description": "What a missed visit does not get back of the money paid online.",
+                                "properties": {
+                                    "amount": {
+                                        "type": "integer"
+                                    },
+                                    "currency": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "amount",
+                                    "currency"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "late_grace_minutes",
+                            "refund_percent",
+                            "kept"
                         ]
                     },
                     "hold_expires_at": {
@@ -43735,6 +43793,7 @@
                     "payment_options",
                     "approval_mode",
                     "cancellation",
+                    "no_show",
                     "hold_expires_at"
                 ],
                 "title": "HoldTermsResource"
@@ -46958,6 +47017,7 @@
                         "enum": [
                             "PATIENT_CANCELLATION",
                             "DOCTOR_CANCELLATION",
+                            "PATIENT_NO_SHOW",
                             "LATE_PAYMENT_SLOT_LOST",
                             "CAPTURE_ON_CANCELLED_BOOKING",
                             "PAYMENT_CANCELLED_BY_PAYER",
@@ -47104,6 +47164,53 @@
                     "returns_on_their_way": {
                         "type": "integer",
                         "description": "How many submissions the provider still has on their way. Above 0, wait: do not settle anything outside the system yet."
+                    },
+                    "fee_waiver": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "The reservation fee waived on this booking: by the clinic's follow-up rule or by a clinic manager; null when none was.",
+                        "properties": {
+                            "source": {
+                                "type": "string",
+                                "enum": [
+                                    "POLICY",
+                                    "STAFF"
+                                ]
+                            },
+                            "reason_code": {
+                                "type": "string",
+                                "enum": [
+                                    "FOLLOW_UP",
+                                    "FOLLOW_UP_VISIT",
+                                    "ONLINE_PAYMENT_NOT_POSSIBLE",
+                                    "CLINIC_ERROR",
+                                    "GOODWILL",
+                                    "OTHER"
+                                ]
+                            },
+                            "amount_waived": {
+                                "type": "object",
+                                "properties": {
+                                    "amount": {
+                                        "type": "integer"
+                                    },
+                                    "currency": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "amount",
+                                    "currency"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "source",
+                            "reason_code",
+                            "amount_waived"
+                        ]
                     },
                     "cancellation": {
                         "type": [
@@ -47347,6 +47454,7 @@
                     "handled_outside_at",
                     "outside_books",
                     "returns_on_their_way",
+                    "fee_waiver",
                     "cancellation",
                     "can_decide",
                     "returned_manually_at",

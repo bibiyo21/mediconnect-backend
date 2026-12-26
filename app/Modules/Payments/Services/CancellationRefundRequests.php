@@ -50,7 +50,17 @@ final class CancellationRefundRequests implements CancellationRefunds
         });
     }
 
-    public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, ?int $providerPercent, bool $system = false): void
+    public function request(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?string $requestedBy, ?int $providerPercent, bool $system = false, ?int $kept = null): void
+    {
+        $this->open($appointmentId, $eligibility, $patientSide ? 'PATIENT_CANCELLATION' : 'DOCTOR_CANCELLATION', $requestedBy, $providerPercent, $kept, $system);
+    }
+
+    public function requestForNoShow(string $appointmentId, RefundEligibility $eligibility, string $requestedBy, int $kept): void
+    {
+        $this->open($appointmentId, $eligibility, 'PATIENT_NO_SHOW', $requestedBy, null, $kept, false);
+    }
+
+    private function open(string $appointmentId, RefundEligibility $eligibility, string $reason, ?string $requestedBy, ?int $providerPercent, ?int $kept, bool $system): void
     {
         if ($eligibility === RefundEligibility::None) {
             return;
@@ -74,7 +84,7 @@ final class CancellationRefundRequests implements CancellationRefunds
 
             return;
         }
-        $amount = $this->amount($payment, $eligibility, $patientSide, $providerPercent);
+        $amount = $this->amount($payment, $eligibility, $reason !== 'DOCTOR_CANCELLATION', $providerPercent, $kept);
         if (is_string($amount)) {
             $this->audit->record('refunds.not_requested', 'payment', $payment->id, ['why' => $amount], system: $system);
             if ($amount === 'PARTIAL_PERCENT_UNKNOWN') {
@@ -83,17 +93,16 @@ final class CancellationRefundRequests implements CancellationRefunds
 
             return;
         }
-        $reason = $patientSide ? 'PATIENT_CANCELLATION' : 'DOCTOR_CANCELLATION';
         $refund = new Refund;
         $refund->forceFill(['payment_id' => $payment->id, 'amount' => $amount, 'currency' => $payment->currency,
             'reason_code' => $reason, 'status' => 'REQUESTED', 'requested_by' => $requestedBy])->save();
         $this->audit->record('refunds.requested', 'refund', $refund->id, ['payment_id' => $payment->id, 'reason' => $reason, 'amount' => $refund->amount], system: $system);
     }
 
-    public function wouldRequest(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent): ?array
+    public function wouldRequest(string $appointmentId, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent, ?int $kept = null): ?array
     {
         $payment = $eligibility === RefundEligibility::None ? null : $this->holding($appointmentId)->first();
-        $amount = $payment === null ? null : $this->amount($payment, $eligibility, $patientSide, $providerPercent);
+        $amount = $payment === null ? null : $this->amount($payment, $eligibility, $patientSide, $providerPercent, $kept);
 
         return is_int($amount) ? ['amount' => $amount, 'currency' => $payment->currency] : null;
     }
@@ -141,10 +150,14 @@ final class CancellationRefundRequests implements CancellationRefunds
     }
 
     /** The amount to ask for, or the code for why none is asked (a FULL or PARTIAL entitlement only). */
-    private function amount(Payment $payment, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent): int|string
+    private function amount(Payment $payment, RefundEligibility $eligibility, bool $patientSide, ?int $providerPercent, ?int $kept): int|string
     {
         if ($eligibility !== RefundEligibility::Partial) {
             return $payment->amount;
+        }
+        // Under accepted refund terms (increment 10): everything but what they keep.
+        if ($kept !== null) {
+            return max(0, $payment->amount - $kept) ?: 'NOTHING_TO_RETURN';
         }
         // Only a provider cancellation has a percentage. Without a usable one in the snapshot, none is invented: a person handles it.
         if ($patientSide || $providerPercent === null || $providerPercent < 1 || $providerPercent > 99) {

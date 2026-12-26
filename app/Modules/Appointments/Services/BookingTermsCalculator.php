@@ -20,6 +20,21 @@ final class BookingTermsCalculator implements BookingTermsQuote
     private const BASIS = 10_000;
 
     /**
+     * What a patient's late cancel loses (increment 10, Q3): the reservation fee, and nothing of the rest of the consultation fee. A rule
+     * of free cancellation keeps nothing.
+     */
+    public static function keptOnLateCancel(int $reservationFee, string $cancellationRule): int
+    {
+        return $cancellationRule === 'FREE' ? 0 : $reservationFee;
+    }
+
+    /** What a missed visit loses: the reservation fee less the part the terms return, that part rounded down. */
+    public static function keptOnNoShow(int $reservationFee, int $refundPercent): int
+    {
+        return $reservationFee - intdiv($reservationFee * $refundPercent, 100);
+    }
+
+    /**
      * @param  array{pay_at_clinic?: bool|null, reservation_fee_type?: string|null, reservation_fee_amount?: int|null,
      *     reservation_fee_basis_points?: int|null, reservation_fee_deductible?: bool|null, followup_rule?: string|null,
      *     followup_basis_points?: int|null}  $rules

@@ -34,6 +34,9 @@ final readonly class SlotTerms
         /** The completed visit that proved the follow-up; set only when the rule changed the terms. */
         public ?string $followUpProofId = null,
         public ?string $followUpPolicyId = null,
+        /** The share of the reservation fee a missed visit gets back, and how long after the start it counts as missed (increment 10). */
+        public int $noShowRefundPercent = 0,
+        public int $lateGraceMinutes = 0,
     ) {}
 
     /** The way to pay the patient chose; null when these terms do not offer it (a free or an HMO visit offers none). */

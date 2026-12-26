@@ -284,7 +284,8 @@ final class PayableAppointmentsService implements PayableAppointments
         $cancelledAt = AppointmentStatusHistory::query()->whereIn('appointment_id', $appointmentIds)
             ->where('to_status', AppointmentStatus::Cancelled->value)->pluck('occurred_at', 'appointment_id');
         $facts = [];
-        $feeOnly = DB::table('appointment_terms')->whereIn('appointment_id', $appointmentIds)->where('payment_choice', PaymentChoice::ReservationFee->value)->pluck('appointment_id')->flip();
+        // Under accepted terms a clinic or doctor cancel returns everything (the owner's rule).
+        $termed = DB::table('appointment_terms')->whereIn('appointment_id', $appointmentIds)->pluck('appointment_id')->flip();
         foreach (Appointment::query()->whereIn('id', $appointmentIds)->where('status', AppointmentStatus::Cancelled->value)->get() as $appointment) {
             $at = $cancelledAt->get($appointment->id);
             $facts[$appointment->id] = new CancellationFacts(
@@ -296,11 +297,21 @@ final class PayableAppointmentsService implements PayableAppointments
                 (string) $appointment->getAttribute('timezone'),
                 RefundEligibility::tryFrom((string) $appointment->getAttribute('refund_eligibility')),
                 // The same rule RefundEligibility used at cancel time: snapshot first, config default second.
-                $feeOnly->has($appointment->id) ? 100 : (int) (($appointment->policy_snapshot ?? [])['doctor_cancel_refund_percent'] ?? config('appointments.policy_defaults.doctor_cancel_refund_percent')),
+                $termed->has($appointment->id) ? 100 : (int) (($appointment->policy_snapshot ?? [])['doctor_cancel_refund_percent'] ?? config('appointments.policy_defaults.doctor_cancel_refund_percent')),
             );
         }
 
         return $facts;
+    }
+
+    public function feeWaivers(array $appointmentIds): array
+    {
+        $waivers = [];
+        foreach (DB::table('reservation_fee_waivers')->whereIn('appointment_id', $appointmentIds)->get(['appointment_id', 'source', 'reason_code', 'amount_waived']) as $row) {
+            $waivers[(string) $row->appointment_id] = ['source' => (string) $row->source, 'reason_code' => (string) $row->reason_code, 'amount_waived' => (int) $row->amount_waived];
+        }
+
+        return $waivers;
     }
 
     private function payable(Appointment $appointment, ?AppointmentSlotReservation $hold): PayableAppointment

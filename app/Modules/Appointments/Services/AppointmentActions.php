@@ -68,7 +68,7 @@ final class AppointmentActions
 
             // Withdrawn before the clinic approved it: all of the money goes back by itself (Q4 = A), whoever cancels and whenever.
             $waiting = $appointment->status === AppointmentStatus::PendingConfirmation->value;
-            $eligibility = $this->refundEligibility($appointment, $party, $reason);
+            [$eligibility, $kept] = $this->refundOutcome($appointment, $party, $reason);
             // Judged on the locked row, so what the caller agreed to is what gets recorded.
             if ($cancellable && (($expectedEligibility !== false && $expectedEligibility !== $eligibility?->value)
                 || ($expectedByItself !== null && $expectedByItself !== ($waiting && $eligibility !== null)))) {
@@ -84,7 +84,7 @@ final class AppointmentActions
                 $this->refunds->returnUnapproved($appointment->id);
             } elseif ($eligibility !== null) {
                 $this->refunds->request($appointment->id, $eligibility, $party === CancellationParty::Patient || $reason === CancellationReason::PatientRequest, $actor->id,
-                    $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null);
+                    $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null, kept: $kept);
             }
             $this->refunds->closeOpenPayments($appointment->id);
             $this->releaseTime($appointment);
@@ -95,29 +95,36 @@ final class AppointmentActions
     }
 
     /**
-     * What a cancel by the patient or guardian would record and ask for if made now. Reads only: the same eligibility rule and the same
+     * What a cancel by the patient or guardian would record and ask for if made now. Reads only: the same outcome rule and the same
      * payment choice as cancel(), nothing written or locked. Who may see it is the caller's job.
      *
-     * `free_cancel_until` is when that answer changes: the free-cancel cutoff (in the past once the answer is NONE), or the start while the
-     * appointment is flagged `needs_rescheduling` (D-22a; clearing the flag restores the cutoff). Null when there is nothing to refund.
+     * `free_cancel_until` is when that answer changes: the free-cancel cutoff (in the past once it has passed), or the start while the
+     * appointment is flagged `needs_rescheduling` (D-22a; clearing the flag restores the cutoff) or nothing is ever kept. Null when there
+     * is nothing to refund, or the accepted terms never return the reservation fee.
      *
      * @return array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: true}
      */
     public function cancellationPreview(Appointment $appointment): array
     {
-        $eligibility = $this->refundEligibility($appointment, CancellationParty::Patient, CancellationReason::Other);
+        [$eligibility, $kept] = $this->refundOutcome($appointment, CancellationParty::Patient, CancellationReason::Other);
         if ($eligibility === null) {
             return ['refund_eligibility' => null, 'refund_request_amount' => null, 'free_cancel_until' => null];
         }
 
         // While it waits for the clinic, the money goes back whenever it is withdrawn, at the latest when the clinic's time ends.
         $waitingUntil = self::waitingUntil($appointment);
-        $until = $waitingUntil ?? ($this->freeAsFlagged($appointment) ? $appointment->starts_at : $appointment->freeCancelUntil());
+        $terms = $appointment->refundTerms();
+        $late = $terms === null ? null : BookingTermsCalculator::keptOnLateCancel($terms['reservation_fee'], $terms['rule']);
+        $until = $waitingUntil ?? match (true) {
+            $this->freeAsFlagged($appointment), $late === 0 => $appointment->starts_at,
+            ($terms['rule'] ?? null) === 'NON_REFUNDABLE' => null,
+            default => $appointment->freeCancelUntil(),
+        };
 
         return [
             'refund_eligibility' => $eligibility->value,
-            'refund_request_amount' => $this->refunds->wouldRequest($appointment->id, $eligibility, true, $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null),
-            'free_cancel_until' => $until->utc()->toIso8601ZuluString(),
+            'refund_request_amount' => $this->refunds->wouldRequest($appointment->id, $eligibility, true, $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null, $kept),
+            'free_cancel_until' => $until?->utc()->toIso8601ZuluString(),
             // Only while it waits for the clinic: the money then goes back without anyone deciding it (web18b).
             ...($waitingUntil === null ? [] : ['refund_by_itself' => true]),
         ];
@@ -372,15 +379,28 @@ final class AppointmentActions
             if ($appointment->getAttribute('consultation_type') === 'ONLINE') {
                 throw new InvalidAppointmentTransition('A no-show cannot be recorded for an online visit yet.', 'join_not_proven');
             }
-            $grace = (int) ($appointment->policy_snapshot['late_grace_minutes'] ?? config('appointments.policy_defaults.late_grace_minutes'));
+            $terms = $appointment->refundTerms();
+            $grace = $terms['late_grace_minutes'] ?? (int) ($appointment->policy_snapshot['late_grace_minutes'] ?? config('appointments.policy_defaults.late_grace_minutes'));
             if (CarbonImmutable::now()->lt($appointment->starts_at->addMinutes($grace))) {
                 throw new InvalidAppointmentTransition("A no-show can be recorded {$grace} minutes after the start time.", 'within_grace');
             }
-            $percent = (int) ($appointment->policy_snapshot['noshow_refund_percent'] ?? config('appointments.policy_defaults.noshow_refund_percent'));
+            $priced = $appointment->fee_amount > 0 && $appointment->payer_type !== 'HMO' && ! $appointment->paysAtClinic();
+            $kept = null;
+            if ($terms === null) {
+                $percent = (int) ($appointment->policy_snapshot['noshow_refund_percent'] ?? config('appointments.policy_defaults.noshow_refund_percent'));
+                $eligibility = RefundEligibility::fromPercent($percent);
+            } else {
+                // A time the clinic itself had to change (D-22a) is not the patient's to lose.
+                $kept = $appointment->getAttribute('needs_rescheduling') ? 0 : BookingTermsCalculator::keptOnNoShow($terms['reservation_fee'], $terms['noshow_refund_percent']);
+                $eligibility = self::keeping($kept, $terms['online_due']);
+            }
             $this->states->apply($appointment, AppointmentStatus::NoShow, $actor, $this->actorType($party), null, [
-                'refund_eligibility' => $appointment->fee_amount > 0 && $appointment->payer_type !== 'HMO' && ! $appointment->paysAtClinic()
-                    ? RefundEligibility::fromPercent($percent)->value : null,
+                'refund_eligibility' => $priced ? $eligibility->value : null,
             ]);
+            // Only under accepted terms: an earlier booking was promised no request.
+            if ($priced && $kept !== null) {
+                $this->refunds->requestForNoShow($appointment->id, $eligibility, $actor->id, $kept);
+            }
             $this->releaseTime($appointment);
 
             return $appointment;
@@ -388,33 +408,55 @@ final class AppointmentActions
     }
 
     /**
-     * D-22 against the rules snapshotted at booking. Free and unpaid appointments have nothing to refund (null). A provider cancellation uses the
-     * doctor-cancel percentage (all of it for a reservation fee); a patient's (also when staff record it for them) is free up to the notice period and nothing after, except
-     * that before the start of an appointment flagged `needs_rescheduling` it is free (D-22a). A cutoff kept by a late acceptance stays
-     * passed (D-22b).
+     * What a cancel made now returns: D-22 against the rules snapshotted at booking and, from increment 10, the refund terms accepted with
+     * it, never the clinic's settings of today. Free and unpaid appointments have nothing to refund (null). What the clinic or doctor
+     * cancels returns all of the money of a booking with terms (the owner's rule); an older one, the doctor-cancel percentage. A patient's
+     * cancel (also one staff record for them) is free up to the notice period; after it an older booking returns nothing, and one with
+     * refund terms keeps the reservation fee and returns the rest (Q3). Before the start of an appointment flagged `needs_rescheduling` it
+     * is free (D-22a). A cutoff kept by a late acceptance stays passed (D-22b).
+     *
+     * @return array{RefundEligibility|null, int|null} what is returned, and the centavos kept of the money paid online where the terms say
      */
-    private function refundEligibility(Appointment $appointment, CancellationParty $party, CancellationReason $reason): ?RefundEligibility
+    private function refundOutcome(Appointment $appointment, CancellationParty $party, CancellationReason $reason): array
     {
         // Waiting for the clinic: nothing was agreed yet, so what was paid online goes back whole (booking fees increment 9).
         if ($appointment->status === AppointmentStatus::PendingConfirmation->value) {
-            return $this->paidOnline($appointment) ? RefundEligibility::Full : null;
+            return [$this->paidOnline($appointment) ? RefundEligibility::Full : null, null];
         }
         // Nothing was captured before a payment; a late capture is judged by payment (6.2).
         $unpaid = $appointment->status === AppointmentStatus::PendingPayment->value;
         // An HMO appointment took no money from the patient, and neither did one to be paid at the clinic.
         if ($appointment->fee_amount === 0 || $unpaid || $appointment->payer_type === 'HMO' || $appointment->paysAtClinic()) {
-            return null;
+            return [null, null];
         }
-        $rule = fn (string $field) => (int) ($appointment->policy_snapshot[$field] ?? config("appointments.policy_defaults.{$field}"));
 
         if ($party !== CancellationParty::Patient && $reason !== CancellationReason::PatientRequest) {
-            // What the provider caused returns all of a reservation fee (booking-fees-design.md section 6), not the platform's percentage.
-            return $appointment->paysReservationFeeOnly() ? RefundEligibility::Full : RefundEligibility::fromPercent($rule('doctor_cancel_refund_percent'));
+            // What the provider caused returns everything (booking-fees-design.md section 6), not the platform's percentage.
+            return [$appointment->hasTerms() ? RefundEligibility::Full : RefundEligibility::fromPercent((int) ($appointment->policy_snapshot['doctor_cancel_refund_percent']
+                ?? config('appointments.policy_defaults.doctor_cancel_refund_percent'))), null];
         }
 
-        $free = CarbonImmutable::now()->lte($appointment->freeCancelUntil()) || $this->freeAsFlagged($appointment);
+        $terms = $appointment->refundTerms();
+        $free = $this->freeAsFlagged($appointment) || match ($terms['rule'] ?? null) {
+            'FREE' => true,
+            'NON_REFUNDABLE' => false,
+            default => CarbonImmutable::now()->lte($appointment->freeCancelUntil()),
+        };
+        if ($terms === null) {
+            return [$free ? RefundEligibility::Full : RefundEligibility::None, null];
+        }
+        $kept = $free ? 0 : BookingTermsCalculator::keptOnLateCancel($terms['reservation_fee'], $terms['rule']);
 
-        return $free ? RefundEligibility::Full : RefundEligibility::None;
+        return [self::keeping($kept, $terms['online_due']), $kept];
+    }
+
+    private static function keeping(int $kept, int $paidOnline): RefundEligibility
+    {
+        return match (true) {
+            $kept <= 0 => RefundEligibility::Full,
+            $kept >= $paidOnline => RefundEligibility::None,
+            default => RefundEligibility::Partial,
+        };
     }
 
     /** A waiting booking that had something to pay online can only wait with it captured (the database guard). */

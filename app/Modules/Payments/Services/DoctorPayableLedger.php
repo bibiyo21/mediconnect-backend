@@ -27,7 +27,8 @@ final class DoctorPayableLedger implements DoctorPayable
         // One statement = one snapshot: the earned totals, the open refunds and the reserved total always agree with each other.
         // A payment belongs to exactly one appointment, and an appointment is in exactly one status, so a payment is in at most one of the two
         // earned sums: money is never counted twice. Payouts draw an amount, so what they reserved is taken off the sum, never per payment.
-        $row = DB::selectOne(<<<'SQL'
+        $reasons = implode(', ', array_fill(0, count(Refund::CANCELLATION_REASONS), '?'));
+        $row = DB::selectOne(str_replace('__REASONS__', $reasons, <<<'SQL'
             WITH doctor_lines AS (
                 SELECT t.payment_id, l.amount * CASE WHEN l.direction = 'C' THEN 1 ELSE -1 END AS signed
                 FROM financial_ledger l
@@ -49,7 +50,7 @@ final class DoctorPayableLedger implements DoctorPayable
                        OR COALESCE(a.refund_eligibility, 'NONE') = 'NONE'
                        -- Only a cancellation refund posts the release of the doctor's share (SystemRefunds::book); a SERVICE_ISSUE or ADMIN refund does not,
                        -- so it never unlocks a payment whose entitlement still needs a person (review m-1).
-                       OR EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id AND r.reason_code IN (?, ?)))
+                       OR EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id AND r.reason_code IN (__REASONS__)))
             )
             SELECT COALESCE((SELECT SUM(net) FROM eligible WHERE completed AND ripe), 0)::bigint AS completed,
                    COALESCE((SELECT SUM(net) FROM eligible WHERE NOT completed AND ripe), 0)::bigint AS kept,
@@ -58,7 +59,7 @@ final class DoctorPayableLedger implements DoctorPayable
                        AND r.status IN ('REQUESTED', 'APPROVED', 'PROCESSING', 'FAILED'))), 0)::bigint AS open_refunds,
                    COALESCE((SELECT -SUM(signed) FROM doctor_lines WHERE payment_id IS NULL), 0)::bigint AS reserved,
                    COALESCE((SELECT SUM(signed) FROM doctor_lines), 0)::bigint AS balance
-        SQL, [$doctorProfileId, $currency, $heldBefore->utc()->format('Y-m-d H:i:s.uP'), ...Refund::CANCELLATION_REASONS]);
+        SQL), [$doctorProfileId, $currency, $heldBefore->utc()->format('Y-m-d H:i:s.uP'), ...Refund::CANCELLATION_REASONS]);
 
         // Reserved money is taken off the completed part first, then the kept part (a payout does not say which payments it covers).
         $completed = (int) $row->completed;

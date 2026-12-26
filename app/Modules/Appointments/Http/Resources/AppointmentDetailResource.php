@@ -47,7 +47,7 @@ final class AppointmentDetailResource extends AppointmentResource
             'pay_blocked_reason' => $this->when($this->resource['pay_blocked_reason'] !== null, fn () => $this->resource['pay_blocked_reason']),
             /**
              * A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.
-             * `free_cancel_until_if_accepted` is null for a free appointment and one paid at the clinic; a past value means no free cancel at the new time (also when the
+             * `free_cancel_until_if_accepted` is null for a free appointment, one paid at the clinic and one whose reservation fee is never returned; a past value means no free cancel at the new time (also when the
              * current free-cancel cutoff has already passed: accepting does not reopen it). Judged at the time of this read.
              *
              * @var array{id: string, proposed_by: 'DOCTOR'|'CLINIC', starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null
@@ -55,12 +55,12 @@ final class AppointmentDetailResource extends AppointmentResource
             'reschedule_proposal' => $this->resource['reschedule_proposal'],
             /**
              * Single read (GET) only, absent on write answers. What cancelling now would give the patient or guardian; null for everyone
-             * else and when `cancel` is not in `allowed_actions`. `refund_eligibility` is the policy entitlement (this patient preview is only
-             * FULL or NONE), null when there is nothing to refund (free or unpaid). Word a refund only from `refund_request_amount`: what the
+             * else and when `cancel` is not in `allowed_actions`. `refund_eligibility` is the policy entitlement (FULL, NONE, or PARTIAL where
+             * the accepted terms keep the reservation fee and return the rest), null when there is nothing to refund (free or unpaid). Word a refund only from `refund_request_amount`: what the
              * cancel would ask staff to refund from captured money, null when it would ask for nothing (also possible with FULL); staff still
              * decide it, no money moves by itself. `free_cancel_until` is when the answer changes: free up to and including the free-cancel
-             * cutoff (past once NONE), or before the start while the appointment is flagged `needs_rescheduling`. Judged at the time of this
-             * read: send `expected_refund_eligibility` with the cancel.
+             * cutoff (past once it has passed), or the start while the appointment is flagged `needs_rescheduling` or when nothing is ever
+             * kept; null when there is nothing to refund or the reservation fee is never returned. Judged at the time of this read: send `expected_refund_eligibility` with the cancel.
              * `refund_by_itself` is sent only while the booking waits for the clinic and money was paid online: cancelling now returns
              * it all without anyone deciding, and no staff decision is needed. Send `expected_refund_by_itself` with the cancel, true
              * when it was shown, so an approval in the meantime cancels nothing.
