@@ -54,6 +54,8 @@ return new class extends Migration
     public function down(): void
     {
         DB::statement("SET LOCAL lock_timeout = '3s'");
+        // Held before looking, so that a record committed while this waits is seen and not lost with its columns (review book13b N-1).
+        DB::statement('LOCK TABLE clinic_payments IN ACCESS EXCLUSIVE MODE');
         // Dropping the columns would lose what a clinic recorded, and financial records are not deleted by a rollback.
         if (DB::table('clinic_payments')->where('kind', 'SELF_PAY')->orWhereNotNull('method')->orWhereNotNull('reference')->exists()) {
             throw new RuntimeException('Cannot roll back: desk payments with a method are recorded.');

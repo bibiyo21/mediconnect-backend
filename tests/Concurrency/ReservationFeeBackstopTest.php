@@ -581,6 +581,67 @@ it('refuses by direct SQL more than is due, also from two at once, and any chang
         ->and(fn () => DB::transaction(fn () => DB::table('clinic_payments')->where('id', $record)->delete()))->toThrow(QueryException::class);
 });
 
+/** A row for the visit, built by hand: what a direct SQL write as the app's own database user could try. */
+function rfr_desk_values(User $manager, array $values = []): array
+{
+    $visit = DB::table('appointments as a')->join('clinic_locations as l', 'l.id', '=', 'a.clinic_location_id')->where('a.id', test()->appointment)->first(['a.*', 'l.clinic_id']);
+
+    return ['id' => (string) Str::uuid7(), 'appointment_id' => $visit->id, 'clinic_id' => $visit->clinic_id, 'clinic_location_id' => $visit->clinic_location_id,
+        'doctor_profile_id' => $visit->doctor_profile_id, 'kind' => 'SELF_PAY', 'method' => 'CASH', 'amount_due' => 45000, 'amount_collected' => 100,
+        'currency' => 'PHP', 'commission_amount' => 0, 'visit_completed_at' => now(), 'recorded_by' => $manager->id, 'recorded_at' => now(), ...$values];
+}
+
+it('refuses by direct SQL the desk rows the service never writes (review book13b B-4)', function (array $values, string $status, string $message) {
+    $manager = rfr_completed_visit();
+    DB::table('appointments')->where('id', $this->appointment)->update(['status' => $status]);
+
+    expect(fn () => DB::transaction(fn () => DB::table('clinic_payments')->insert(rfr_desk_values($manager, $values))))->toThrow(PDOException::class, $message);
+    expect(DB::table('clinic_payments')->count())->toBe(0);
+})->with([
+    'a visit that is not completed' => [[], 'CONFIRMED', 'not completed'],
+    'commission on self-pay money' => [['commission_amount' => 10], 'COMPLETED', 'clinic_payments_values_check'],
+    'another currency than the booking' => [['currency' => 'USD'], 'COMPLETED', 'currency'],
+    'an HMO record on a self-pay visit' => [['kind' => 'HMO_FALLBACK', 'amount_due' => 65000, 'amount_collected' => 65000], 'COMPLETED', 'not an HMO visit'],
+]);
+
+it('goes down and up for the tighter desk rules, leaving what was recorded', function () {
+    $migration = 'database/migrations/2027_01_26_060000_tighten_desk_payments.php';
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
+    $manager = rfr_completed_visit();
+    rfr_desk($manager, 20000)();
+    $add = fn () => DB::transaction(fn () => DB::table('clinic_payments')->insert(rfr_desk_values($manager, ['currency' => 'USD'])));
+
+    $run('migrate:rollback');
+    // The older rules still hold, and take the row the newer ones refuse.
+    expect(fn () => DB::transaction(rfr_desk_row($manager, 25001)))->toThrow(PDOException::class, 'more than is due');
+    $add();
+    $run('migrate');
+
+    expect(DB::table('clinic_payments')->count())->toBe(2)->and($add)->toThrow(PDOException::class, 'not in its currency');
+});
+
+it('looks for desk records only once it holds the table, so a rollback loses none (review book13b N-1)', function () {
+    $manager = rfr_completed_visit();
+    $migration = 'database/migrations/2027_01_25_060000_add_self_pay_desk_payments.php';
+    Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--path' => 'database/migrations/2027_01_26_060000_tighten_desk_payments.php', '--force' => true]);
+    // The whole balance: the only desk record the rules of before this table change would still accept, as an HMO one.
+    $row = rfr_desk_values($manager, ['amount_collected' => 45000]);
+
+    $results = wi_race_with_parent([function () use ($migration) {
+        usleep(400_000);
+        Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
+
+        return 'rolled back';
+    }], fn () => DB::transaction(function () use ($row) {
+        DB::table('clinic_payments')->insert($row);
+        usleep(1_400_000);
+    }));
+
+    expect($results[0])->not->toHaveKey('ok')
+        ->and(Schema::hasColumn('clinic_payments', 'kind'))->toBeTrue()
+        ->and(DB::table('clinic_payments')->value('method'))->toBe('CASH');
+});
+
 it('goes down and up for desk payments, and will not go down over a recorded one', function () {
     $migration = 'database/migrations/2027_01_25_060000_add_self_pay_desk_payments.php';
     $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
