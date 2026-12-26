@@ -48,3 +48,11 @@ it('lists the Idempotency-Key header on every route behind the idempotent middle
 
     expect($missing)->toBe([]);
 });
+
+it('names every reason a payment start is refused with in the contract (review book13b N-2)', function () {
+    $text = json_decode((string) file_get_contents(base_path('openapi/openapi.json')), true)['paths']['/payments']['post']['responses']['409']['description'];
+
+    foreach (['not_awaiting_payment', 'hold_expired', 'approval_time_passed', 'payment_in_progress', 'payment_under_review'] as $reason) {
+        expect($text)->toContain($reason);
+    }
+});

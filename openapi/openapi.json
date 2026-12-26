@@ -27883,7 +27883,7 @@
                         }
                     },
                     "409": {
-                        "description": "INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired, payment_in_progress or payment_under_review), or CONCURRENT_MODIFICATION (retry with the same key: it is released). A repeat of an old key replays its stored answer, also a payment that was cancelled since (its link is dead): use a new key for a new payment. ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
+                        "description": "INVALID_STATE_TRANSITION (reason_code not_awaiting_payment, hold_expired, approval_time_passed, payment_in_progress or payment_under_review), or CONCURRENT_MODIFICATION (retry with the same key: it is released). A repeat of an old key replays its stored answer, also a payment that was cancelled since (its link is dead): use a new key for a new payment. ACCOUNT_CHANGED: X-Account-Id names another account than the signed-in one; nothing was read or written.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -46853,8 +46853,8 @@
                             "string",
                             "null"
                         ],
-                        "description": "The clinic's own slip or transaction number. No names or health details.",
-                        "pattern": "^[A-Za-z0-9 ._\\/#-]+$",
+                        "description": "The clinic's own slip or transaction number, with a digit and no two words side by side. No names or health details.",
+                        "pattern": "^(?=.*[0-9])(?!.*[A-Za-z]\\.? +[A-Za-z])[A-Za-z0-9 ._\\/#-]+$",
                         "maxLength": 64
                     }
                 },
