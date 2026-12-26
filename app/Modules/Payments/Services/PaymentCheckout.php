@@ -153,7 +153,16 @@ final class PaymentCheckout implements AppointmentPaymentOffer
             return 'not_awaiting_payment';
         }
 
-        return $this->refusal($appointment)?->reasonCode() ?? (Payment::underReview($appointmentId) ? 'payment_under_review' : null);
+        return $this->hiddenByReview($appointment) ? 'payment_under_review' : $this->refusal($appointment)?->reasonCode();
+    }
+
+    /**
+     * Money Finance is checking is said before any other reason for a booking that waits for payment: the other texts say to book again
+     * (review book13b B-2).
+     */
+    private function hiddenByReview(PayableAppointment $appointment): bool
+    {
+        return $appointment->status === AppointmentStatus::PendingPayment && Payment::underReview($appointment->id);
     }
 
     /** @return 'PAYER'|'OTHER'|null */
@@ -200,13 +209,13 @@ final class PaymentCheckout implements AppointmentPaymentOffer
     {
         $appointment = $this->appointments->lock($appointmentId);
         abort_if($appointment === null, 404, 'Appointment not found.');
+        // Before the open payment is handed out again: nothing may be paid on top of money Finance is checking.
+        if ($this->hiddenByReview($appointment)) {
+            throw $this->underReview();
+        }
         $refusal = $this->refusal($appointment);
         if ($refusal !== null) {
             throw $refusal;
-        }
-        // Before the open payment is handed out again: nothing may be paid on top of money Finance is checking.
-        if (Payment::underReview($appointmentId)) {
-            throw $this->underReview();
         }
         $open = Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $appointmentId)->whereIn('status', PaymentStatus::open())->lockForUpdate()->first();
         if ($open !== null) {

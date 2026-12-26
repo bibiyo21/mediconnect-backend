@@ -97,9 +97,10 @@ function pa_provider(string $payment): string
     return (string) DB::table('payments')->where('id', $payment)->value('provider_payment_id');
 }
 
-function pa_capture(string $payment): void
+/** $amount other than the payment's own is money set aside for Finance. */
+function pa_capture(string $payment, ?int $amount = null): void
 {
-    fake_gateway()->settle(pa_provider($payment), PaymentStatus::Paid);
+    fake_gateway()->settle(pa_provider($payment), PaymentStatus::Paid, $amount);
     post_webhook(...fake_gateway()->webhook(pa_provider($payment), 'payment.paid', 'evt_'.Str::random(8)))->assertOk();
 }
 
@@ -307,6 +308,17 @@ it('does not start a payment the clinic could no longer be given its open hour f
     pa_get("/api/v1/appointments/{$appointment}", session_for($this->patient))->assertOk()->assertJsonPath('data.pay_blocked_reason', 'approval_time_passed');
 
     expect(DB::table('payments')->count())->toBe(0);
+});
+
+it('says a payment is under review, not that the time is too close (review book13b B-2)', function () {
+    pa_at('2027-03-08 08:12');
+    $appointment = pa_book(3);
+    $payment = pa_start($appointment)->assertCreated()->json('data.id');
+    pa_capture($payment, amount: 100);
+    pa_at('2027-03-08 08:17');
+
+    pa_get("/api/v1/appointments/{$appointment}", session_for($this->patient))->assertOk()->assertJsonPath('data.pay_blocked_reason', 'payment_under_review');
+    pa_start($appointment)->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
 });
 
 it('hands out no payment link once the clinic can no longer be given its open hour (review book9 B-5)', function () {

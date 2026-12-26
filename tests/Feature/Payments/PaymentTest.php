@@ -4908,11 +4908,14 @@ it('says why pay is not offered for a booking that waits for its payment', funct
     match ($case) {
         'no gateway' => app()->instance(PaymentGatewayInterface::class, new DisabledPaymentGateway),
         'the hold ran out' => DB::table('appointment_slot_reservations')->update(['expires_at' => now()->subSecond()]),
-        'money under review' => (function () use ($id) {
+        'money under review', 'money under review and the hold ran out' => (function () use ($id, $case) {
             $payment = pay($this->headers, $id)->assertCreated()->json('data.id');
             $provider = (string) DB::table('payments')->where('id', $payment)->value('provider_payment_id');
             fake_gateway()->settle($provider, PaymentStatus::Paid, 100);
             post_webhook(...fake_gateway()->webhook($provider, 'payment.paid', 'evt_review'))->assertOk();
+            if ($case !== 'money under review') {
+                DB::table('appointment_slot_reservations')->update(['expires_at' => now()->subSecond()]);
+            }
         })->call($this),
         'the doctor reads' => $headers = $this->doctorHeaders,
     };
@@ -4923,8 +4926,22 @@ it('says why pay is not offered for a booking that waits for its payment', funct
     ['no gateway', 'online_payment_unavailable'],
     ['the hold ran out', 'hold_expired'],
     ['money under review', 'payment_under_review'],
+    // Never told to book again while the money is with Finance (review book13b B-2).
+    ['money under review and the hold ran out', 'payment_under_review'],
     ['the doctor reads', 'not_the_payer'],
 ]);
+
+it('refuses a payment of money under review as such, also after the hold ran out (review book13b B-2)', function () {
+    $id = pay_booking($this->headers, $this->slots[0])['appointment'];
+    $payment = pay($this->headers, $id)->assertCreated()->json('data.id');
+    $provider = (string) DB::table('payments')->where('id', $payment)->value('provider_payment_id');
+    fake_gateway()->settle($provider, PaymentStatus::Paid, 100);
+    post_webhook(...fake_gateway()->webhook($provider, 'payment.paid', 'evt_review'))->assertOk();
+    DB::table('appointment_slot_reservations')->update(['expires_at' => now()->subSecond()]);
+    app('auth')->forgetGuards();
+
+    pay($this->headers, $id)->assertStatus(409)->assertJsonPath('reason_code', 'payment_under_review');
+});
 
 it('gives no such reason once the booking no longer waits for a payment', function () {
     $id = pay_booking($this->headers, $this->slots[0])['appointment'];
