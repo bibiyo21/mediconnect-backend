@@ -45,8 +45,8 @@ final class AnswerDeadlines
         $holidayRows = DB::table('clinic_holidays')->whereIn('clinic_id', $locations->pluck('clinic_id')->unique()->all())
             ->whereBetween('date', [$from->subDay()->toDateString(), $until->addDay()->toDateString()])
             ->orderByRaw('clinic_location_id IS NULL')->get();
-        // A closure or a public holiday, for one location or for every place when none is named. Extra hours at the same place lift a
-        // public holiday there while they last, as for the offered times (D-11).
+        // A closure or a public holiday, for one location or for every place when none is named. Extra hours lift a public holiday while
+        // they last (D-11), only where both name this location: a doctor's online hours never open a clinic (review book13b B-1).
         $exceptions = DB::table('doctor_schedule_exceptions')->where('doctor_profile_id', $doctorProfileId)
             ->where(fn (Builder $q) => $q->where('effect', 'ADD_HOURS')->orWhere(fn (Builder $b) => $b->where('effect', 'BLOCK')->whereIn('exception_type', ['CLINIC_CLOSURE', 'PUBLIC_HOLIDAY'])))
             ->where('status', 'ACTIVE')->where('starts_at', '<', $until)->where('ends_at', '>', $from)
@@ -68,7 +68,7 @@ final class AnswerDeadlines
                     continue;
                 }
                 $lifted = $e->exception_type !== 'PUBLIC_HOLIDAY' ? []
-                    : array_values($exceptions->filter(fn (\stdClass $x) => $x->effect === 'ADD_HOURS' && $x->clinic_location_id === $e->clinic_location_id)->map($span)->all());
+                    : array_values($exceptions->filter(fn (\stdClass $x) => $x->effect === 'ADD_HOURS' && $x->clinic_location_id === $id && $e->clinic_location_id === $id)->map($span)->all());
                 array_push($closed, ...Intervals::subtract([$span($e)], $lifted));
             }
             $out[$id] = $this->walk($id, (string) ($location->timezone ?? config('mediconnect.timezone')), $hours, $holidays, $closed, $from, $until);

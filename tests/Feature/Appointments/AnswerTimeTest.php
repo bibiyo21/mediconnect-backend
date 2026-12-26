@@ -213,3 +213,16 @@ it('takes the holiday of the location before the one of the whole clinic, and no
     expect(at_opened('2027-03-07 18:00', '2027-03-10 00:00', $this->locationId))->toBe('Mon 13:00')
         ->and(at_opened('2027-03-08 12:30', '2027-03-10 00:00', $this->locationId))->toBe('Tue 08:30');
 });
+
+it('does not let online extra hours open a clinic on a holiday entered for every place (review book13b B-1)', function () {
+    $service = $this->postJson('/api/v1/doctors/me/services', ['consultation_type' => 'ONLINE', 'name' => 'Teleconsultation', 'duration_minutes' => 20, 'fee_amount' => 0], $this->doctorHeaders)->assertCreated()->json('data.id');
+    $mode = $this->putJson("/api/v1/doctors/me/services/{$service}/mode", ['service_mode' => 'APPOINTMENT'], $this->doctorHeaders)->assertOk()->json('data.service_mode_id');
+    foreach ([['exception_type' => 'PUBLIC_HOLIDAY', 'starts_at' => '2027-03-06T00:00:00+08:00', 'ends_at' => '2027-03-06T23:59:00+08:00'],
+        ['exception_type' => 'SPECIAL_HOURS', 'doctor_service_mode_id' => $mode, 'starts_at' => '2027-03-06T09:00:00+08:00', 'ends_at' => '2027-03-06T12:00:00+08:00']] as $exception) {
+        app('auth')->forgetGuards();
+        $this->postJson('/api/v1/schedule-exceptions', $exception, $this->doctorHeaders)->assertCreated();
+    }
+
+    // Friday 18:00, after closing: the clinic is next open on Monday at 08:00.
+    expect(at_opened('2027-03-05 18:00', '2027-03-09 00:00', $this->locationId))->toBe('Mon 09:00');
+});
