@@ -103,13 +103,14 @@ final class RefundDecisions
 
     /**
      * The requester made the cancellation; the payer and the patient's accounts receive the money; the doctor and the clinic keep it if
-     * the refund is rejected. None of them may decide.
+     * the refund is rejected; whoever made the booking has a part in it even after they stop acting for the patient. None of them may decide.
      */
     public function conflicted(Refund $refund, Payment $payment, User $staff): bool
     {
         return $this->ownMoney($refund, $payment, $staff)
             || in_array($staff->id, $this->appointments->patientUserIds($payment->payable_id), true)
-            || $this->appointments->isProvider($staff, $payment->payable_id);
+            || $this->appointments->isProvider($staff, $payment->payable_id)
+            || $this->appointments->bookedBy($payment->payable_id) === $staff->id;
     }
 
     /**

@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Administration\Contracts\Settings;
 use App\Modules\Discovery\Services\DoctorDocuments;
 use App\Modules\Hmo\Contracts\ErasesPatientMemberships;
 use App\Modules\Patients\Models\PatientProfile;
@@ -163,4 +164,14 @@ it('indexes an HMO only for verified, in-date acceptance at that location (D-29)
     expect($keys())->toBe([$today, "{$this->hmo}:2027-03-04"]);
     DB::table('hmo_doctor_acceptance')->update(['verification_status' => 'PENDING', 'verified_by' => null, 'verified_at' => null]);
     expect($keys())->toBe([]);
+});
+
+it('refuses an HMO booking without accepted terms where the clinic has booking rules, switch on (review book13a N-1)', function () {
+    app(Settings::class)->set('booking.clinic_settings_enabled', true);
+    DB::table('scheduling_policies')->insert(['id' => (string) Str::uuid7(), 'scope_type' => 'CLINIC_LOCATION', 'scope_id' => $this->locationId,
+        'effective_from' => '2027-01-01 00:00:00+00', 'approval_mode' => 'MANUAL']);
+
+    hmo_book($this->headers, $this->slots[0], $this->card)->assertStatus(409)->assertJsonPath('reason_code', 'update_required');
+
+    expect(DB::table('appointments')->count())->toBe(0);
 });

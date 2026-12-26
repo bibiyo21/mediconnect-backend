@@ -940,6 +940,19 @@ it('puts the balance back when Finance voids a part-payment, and keeps the voide
     sd_record($staff, $id, ['amount_collected' => 35000, 'method' => 'CASH'])->assertCreated();
 });
 
+it('does not let Finance void the desk record of a visit they booked (review book13a B-2)', function () {
+    [$id, $staff] = sd_completed();
+    $record = sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'])->assertCreated()->json('data.id');
+    [$finance, $headers] = admin_session(Role::FinanceOfficer);
+    DB::table('appointments')->where('id', $id)->update(['booked_by_user_id' => $finance->id]);
+    app('auth')->forgetGuards();
+
+    $this->postJson("/api/v1/admin/clinic-payments/{$record}/void", ['reason' => 'WRONG_AMOUNT'], [...$headers, 'Idempotency-Key' => (string) Str::uuid7()])
+        ->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+
+    expect(DB::table('clinic_payments')->value('voided_at'))->toBeNull();
+});
+
 it('lists for Finance and the clinic\'s manager the records and the visits with money still to collect', function () {
     [$id, $staff] = sd_completed();
     sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'BANK_TRANSFER', 'reference' => 'BPI 991'])->assertCreated();

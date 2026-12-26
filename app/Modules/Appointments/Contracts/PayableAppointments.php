@@ -67,9 +67,12 @@ interface PayableAppointments
     /** Whether the user is the appointment's doctor or a member of the clinic location it is at. */
     public function isProvider(User $user, string $appointmentId): bool;
 
+    /** Who made the booking, whether or not they still act for the patient; null for no such appointment. */
+    public function bookedBy(string $appointmentId): ?string;
+
     /**
      * The appointments of these where the user has a part: the patient or their guardian (`patientUserIds()`), or the provider
-     * (`isProvider()`). The same answer as those two, in a few queries for a whole page: for lists only, a decision asks one at a time.
+     * (`isProvider()`), or whoever made the booking (`bookedBy()`). The same answer as those three, in a few queries for a whole page: for lists only, a decision asks one at a time.
      *
      * @param  list<string>  $appointmentIds
      * @return list<string>

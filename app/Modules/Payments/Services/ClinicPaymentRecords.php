@@ -149,7 +149,7 @@ final class ClinicPaymentRecords implements ClinicPayments
             $row = DB::table('clinic_payments')->where('id', $id)->lockForUpdate()->first() ?? abort(404, 'Clinic payment not found.');
             if ($row->recorded_by === $staff->id || in_array($row->clinic_id, $this->clinics->memberClinicIds($staff), true)
                 || $this->appointments->isProvider($staff, $row->appointment_id) || in_array($staff->id, $this->appointments->patientUserIds($row->appointment_id), true)
-                || $this->appointments->clinicVisit($row->appointment_id)?->bookedByUserId === $staff->id) {
+                || $this->appointments->bookedBy($row->appointment_id) === $staff->id) {
                 throw new ClinicPaymentRefused('conflict_of_interest', 'Someone else must void this record: you are part of the visit, the clinic or the money.', ErrorCode::Forbidden);
             }
             if ($row->voided_at !== null) {

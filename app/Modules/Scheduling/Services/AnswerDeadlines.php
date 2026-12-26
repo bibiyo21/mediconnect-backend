@@ -6,6 +6,7 @@ use App\Modules\Scheduling\Slots\HolidayInput;
 use App\Modules\Scheduling\Slots\Intervals;
 use App\Modules\Scheduling\Slots\SlotGenerator;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -44,10 +45,13 @@ final class AnswerDeadlines
         $holidayRows = DB::table('clinic_holidays')->whereIn('clinic_id', $locations->pluck('clinic_id')->unique()->all())
             ->whereBetween('date', [$from->subDay()->toDateString(), $until->addDay()->toDateString()])
             ->orderByRaw('clinic_location_id IS NULL')->get();
-        // Closed for check-in too (CheckInEligibility): for one location, or for every place when none is named.
-        $closures = DB::table('doctor_schedule_exceptions')->where('doctor_profile_id', $doctorProfileId)->where('exception_type', 'CLINIC_CLOSURE')
-            ->where('effect', 'BLOCK')->where('status', 'ACTIVE')->where('starts_at', '<', $until)->where('ends_at', '>', $from)
-            ->get(['clinic_location_id', 'starts_at', 'ends_at']);
+        // A closure or a public holiday, for one location or for every place when none is named. Extra hours at the same place lift a
+        // public holiday there while they last, as for the offered times (D-11).
+        $exceptions = DB::table('doctor_schedule_exceptions')->where('doctor_profile_id', $doctorProfileId)
+            ->where(fn (Builder $q) => $q->where('effect', 'ADD_HOURS')->orWhere(fn (Builder $b) => $b->where('effect', 'BLOCK')->whereIn('exception_type', ['CLINIC_CLOSURE', 'PUBLIC_HOLIDAY'])))
+            ->where('status', 'ACTIVE')->where('starts_at', '<', $until)->where('ends_at', '>', $from)
+            ->get(['clinic_location_id', 'exception_type', 'effect', 'starts_at', 'ends_at']);
+        $span = fn (\stdClass $e): array => [CarbonImmutable::parse($e->starts_at)->getTimestamp(), CarbonImmutable::parse($e->ends_at)->getTimestamp()];
 
         $out = [];
         foreach ($locations as $location) {
@@ -59,10 +63,13 @@ final class AnswerDeadlines
                 }
             }
             $closed = [];
-            foreach ($closures as $c) {
-                if ($c->clinic_location_id === null || $c->clinic_location_id === $id) {
-                    $closed[] = [CarbonImmutable::parse($c->starts_at)->getTimestamp(), CarbonImmutable::parse($c->ends_at)->getTimestamp()];
+            foreach ($exceptions as $e) {
+                if ($e->effect !== 'BLOCK' || ($e->clinic_location_id !== null && $e->clinic_location_id !== $id)) {
+                    continue;
                 }
+                $lifted = $e->exception_type !== 'PUBLIC_HOLIDAY' ? []
+                    : array_values($exceptions->filter(fn (\stdClass $x) => $x->effect === 'ADD_HOURS' && $x->clinic_location_id === $e->clinic_location_id)->map($span)->all());
+                array_push($closed, ...Intervals::subtract([$span($e)], $lifted));
             }
             $out[$id] = $this->walk($id, (string) ($location->timezone ?? config('mediconnect.timezone')), $hours, $holidays, $closed, $from, $until);
         }

@@ -1119,6 +1119,9 @@ it('refuses the patient, a guardian, the doctor and the clinic as decider even w
         'clinic' => [$finance->assignRole(Role::ClinicManager->value), DB::table('clinic_members')->where('clinic_id', $this->clinicId)->update(['user_id' => $finance->id])],
         // Stale: the membership row is still ACTIVE but the account no longer has the clinic role.
         'stale member' => [DB::table('clinic_members')->where('clinic_id', $this->clinicId)->update(['user_id' => $finance->id])],
+        // Booked it, and no longer acts for the patient (review book13a B-2).
+        'booker' => [DB::table('payments')->where('id', $case['payment'])->update(['payer_user_id' => $this->patient->id]),
+            DB::table('appointments')->where('id', $case['appointment'])->update(['booked_by_user_id' => $finance->id])],
     };
 
     decide($staff, $case['refund'])->assertForbidden();
@@ -1127,7 +1130,7 @@ it('refuses the patient, a guardian, the doctor and the clinic as decider even w
     $this->getJson('/api/v1/admin/refunds', $staff)->assertOk()->assertJsonPath('data.0.can_decide', false)->assertJsonPath('data.0.cancellation.cancelled_by', 'CLINIC');
 
     expect(refund_row($case['refund'])->status)->toBe('REQUESTED');
-})->with(['patient', 'guardian', 'doctor', 'clinic', 'stale member']);
+})->with(['patient', 'guardian', 'doctor', 'clinic', 'stale member', 'booker']);
 
 it('lists refunds with as many queries for twenty as for one', function () {
     paid_then_cancelled($this->headers, $this->slots[0]);

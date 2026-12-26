@@ -3,6 +3,7 @@
 use App\Modules\Payments\Contracts\DoctorPayable;
 use App\Modules\Rbac\Contracts\AssignsRoles;
 use App\Modules\Rbac\Enums\Role;
+use App\Modules\Users\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
@@ -195,13 +196,15 @@ it('does not let Finance void a record they made, or one about their own visit o
         'doctor' => $this->doctor->user()->firstOrFail(),
         'patient' => $this->patient,
         'guardian' => cp_guardian(),
+        // Booked it, and no longer acts for the patient (review book13a B-2).
+        'booker' => tap(account(), fn (User $user) => DB::table('appointments')->where('id', $this->visit)->update(['booked_by_user_id' => $user->id])),
     };
     DB::table('clinic_members')->where('user_id', $this->staffUser->id)->update(['status' => 'REMOVED', 'removed_at' => now()]);
 
     cp_void(cp_finance($user), $id)->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
 
     expect(DB::table('clinic_payments')->value('voided_at'))->toBeNull();
-})->with(['recorder', 'doctor', 'patient', 'guardian']);
+})->with(['recorder', 'doctor', 'patient', 'guardian', 'booker']);
 
 it('does not let a guardian who works at the clinic record the dependant\'s payment', function () {
     cp_ready();

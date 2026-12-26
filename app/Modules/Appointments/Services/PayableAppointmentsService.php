@@ -257,9 +257,16 @@ final class PayableAppointmentsService implements PayableAppointments
             || ($appointment->clinic_location_id !== null && $this->clinics->isMemberAtLocation($user, $appointment->clinic_location_id));
     }
 
+    public function bookedBy(string $appointmentId): ?string
+    {
+        $id = Appointment::query()->whereKey($appointmentId)->value('booked_by_user_id');
+
+        return is_string($id) ? $id : null;
+    }
+
     public function involving(User $user, array $appointmentIds): array
     {
-        $appointments = Appointment::query()->whereIn('id', $appointmentIds)->get(['id', 'patient_profile_id', 'doctor_profile_id', 'clinic_location_id']);
+        $appointments = Appointment::query()->whereIn('id', $appointmentIds)->get(['id', 'patient_profile_id', 'doctor_profile_id', 'clinic_location_id', 'booked_by_user_id']);
         if ($appointments->isEmpty()) {
             return [];
         }
@@ -268,6 +275,7 @@ final class PayableAppointmentsService implements PayableAppointments
         $locations = array_flip($this->clinics->memberLocationsAmong($user, array_values(array_filter($appointments->pluck('clinic_location_id')->unique()->all()))));
 
         return array_values($appointments->filter(fn (Appointment $a) => isset($patients[$a->patient_profile_id]) || $doctors->has($a->doctor_profile_id)
+            || $a->getAttribute('booked_by_user_id') === $user->id
             || ($a->clinic_location_id !== null && isset($locations[$a->clinic_location_id])))->map(fn (Appointment $a) => $a->id)->all());
     }
 

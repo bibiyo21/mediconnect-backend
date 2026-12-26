@@ -198,11 +198,11 @@ it('gives the clinic no longer than until the booking notice before the start', 
     expect(CarbonImmutable::parse(approval_row($id)->confirm_by)->equalTo($startsAt->subMinutes(60)))->toBeTrue();
 });
 
-it('counts a closure entered as a schedule exception as closed, in booking and offered times alike (review book9 B-1)', function (bool $everyPlace) {
+it('counts a closure entered as a schedule exception as closed, in booking and offered times alike (review book9 B-1)', function (bool $everyPlace, string $type = 'CLINIC_CLOSURE') {
     approval_manual();
     $this->travelTo(CarbonImmutable::parse('2027-03-05 18:00', 'Asia/Manila')); // Friday, after closing; Sunday has no hours
     app('auth')->forgetGuards();
-    $this->postJson('/api/v1/schedule-exceptions', ['exception_type' => 'CLINIC_CLOSURE', 'starts_at' => '2027-03-06T00:00:00+08:00', 'ends_at' => '2027-03-06T23:59:00+08:00',
+    $this->postJson('/api/v1/schedule-exceptions', ['exception_type' => $type, 'starts_at' => '2027-03-06T00:00:00+08:00', 'ends_at' => '2027-03-06T23:59:00+08:00',
         ...($everyPlace ? [] : ['clinic_location_id' => $this->locationId])], session_for(User::query()->findOrFail($this->doctor->user_id)))->assertCreated();
     $this->headers = session_for($this->patient);
 
@@ -211,7 +211,24 @@ it('counts a closure entered as a schedule exception as closed, in booking and o
     expect(CarbonImmutable::parse($offered)->gte(CarbonImmutable::parse('2027-03-08 10:00', 'Asia/Manila')))->toBeTrue();
 
     expect(CarbonImmutable::parse(approval_row(approval_waiting())->confirm_by)->equalTo(CarbonImmutable::parse('2027-03-08 09:00', 'Asia/Manila')))->toBeTrue();
-})->with(['for this location' => [false], 'for every place' => [true]]);
+})->with(['for this location' => [false], 'for every place' => [true],
+    'a public holiday here (review book13a B-1)' => [false, 'PUBLIC_HOLIDAY'], 'a public holiday everywhere' => [true, 'PUBLIC_HOLIDAY']]);
+
+it('counts special hours on a public holiday as open, at the same place (review book13a B-1)', function () {
+    approval_manual();
+    $this->travelTo(CarbonImmutable::parse('2027-03-05 18:00', 'Asia/Manila'));
+    $doctor = session_for(User::query()->findOrFail($this->doctor->user_id));
+    $mode = DB::table('doctor_availability_slots')->where('id', $this->freeSlots[0])->value('doctor_service_mode_id');
+    foreach ([['exception_type' => 'PUBLIC_HOLIDAY', 'starts_at' => '2027-03-06T00:00:00+08:00', 'ends_at' => '2027-03-06T23:59:00+08:00'],
+        ['exception_type' => 'SPECIAL_HOURS', 'doctor_service_mode_id' => $mode, 'starts_at' => '2027-03-06T08:00:00+08:00', 'ends_at' => '2027-03-06T12:00:00+08:00']] as $exception) {
+        app('auth')->forgetGuards();
+        $this->postJson('/api/v1/schedule-exceptions', ['clinic_location_id' => $this->locationId, ...$exception], $doctor)->assertCreated();
+    }
+    $this->headers = session_for($this->patient);
+
+    // The open hour fits into Saturday morning, so the usual day of waiting decides.
+    expect(CarbonImmutable::parse(approval_row(approval_waiting())->confirm_by)->equalTo(CarbonImmutable::parse('2027-03-06 18:00', 'Asia/Manila')))->toBeTrue();
+});
 
 it('does not book a time that is too close for the clinic to approve', function () {
     approval_manual();
