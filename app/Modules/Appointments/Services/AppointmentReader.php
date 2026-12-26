@@ -264,6 +264,8 @@ final class AppointmentReader
         $ends = $hold->getAttribute('ends_at');
         $after = clone $appointment;
         $after->setAttribute('free_cancel_until', $appointment->freeCancelUntilKeptOnAccept());
+        $terms = $appointment->refundTerms();
+        $kept = $terms === null ? null : BookingTermsCalculator::keptOnLateCancel($terms['reservation_fee'], $terms['rule']);
 
         return [
             'id' => $proposal->id,
@@ -271,16 +273,14 @@ final class AppointmentReader
             'starts_at' => $starts->utc()->toIso8601ZuluString(),
             'ends_at' => $ends->utc()->toIso8601ZuluString(),
             'expires_at' => $proposal->expires_at->utc()->toIso8601ZuluString(),
-            'free_cancel_until_if_accepted' => $appointment->fee_amount === 0 || $appointment->payer_type === 'HMO' || $appointment->paysAtClinic() || $this->neverReturnsTheFee($appointment)
-                ? null : $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
+            'free_cancel_until_if_accepted' => match (true) {
+                $appointment->fee_amount === 0 || $appointment->payer_type === 'HMO' || $appointment->paysAtClinic() => null,
+                // Nothing is ever kept: free until the new start (review book10 R-1).
+                $kept === 0 => $starts->utc()->toIso8601ZuluString(),
+                ($terms['rule'] ?? null) === 'NON_REFUNDABLE' => null,
+                default => $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
+            },
         ];
-    }
-
-    private function neverReturnsTheFee(Appointment $appointment): bool
-    {
-        $terms = $appointment->refundTerms();
-
-        return $terms !== null && $terms['rule'] === 'NON_REFUNDABLE' && $terms['reservation_fee'] > 0;
     }
 
     /** @return list<string> */

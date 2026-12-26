@@ -1295,3 +1295,26 @@ it('lets the application neither delete a refund nor change its amount, payment 
 
     expect((array) $refunds()->first())->toBe($before);
 })->with(['delete', 'amount', 'currency', 'payment', 'reason', 'truncate']);
+
+/** The clinic proposes the sixth Monday time for the booking; the patient's session is new. */
+function bf_propose(string $id, string $at = '2027-03-07 12:00'): array
+{
+    bf_late($at);
+
+    return rf_act(bf_staff(), $id, 'reschedule-proposals', ['slot_id' => test()->slots[5]])->assertCreated()->json('data.reschedule_proposal');
+}
+
+function bf_accept(string $id, array $proposal): void
+{
+    rf_act(test()->headers, $id, "reschedule-proposals/{$proposal['id']}/accept")->assertOk();
+}
+
+it('says a new time can be cancelled for free where nothing is ever kept (review book10 R-1)', function (array $rule) {
+    rf_policy($rule);
+    $id = bf_paid('FULL_ONLINE');
+    $proposal = bf_propose($id);
+
+    expect($proposal['free_cancel_until_if_accepted'])->toBe($proposal['starts_at']);
+    bf_accept($id, $proposal);
+    expect(rf_show($id)->json('data.cancellation_preview.free_cancel_until'))->toBe($proposal['starts_at']);
+})->with(['no reservation fee' => [BF_NO_FEE], 'free cancellation' => [['cancellation_rule' => 'FREE']]]);
