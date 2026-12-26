@@ -1403,3 +1403,18 @@ it('gives no free time for a proposed time where the fee is never returned (revi
     expect(rf_show($id)->json('data.reschedule_proposal'))->toHaveKey('free_cancel_until_if_accepted')
         ->and(rf_show($id)->json('data.reschedule_proposal.free_cancel_until_if_accepted'))->toBeNull();
 });
+
+it('returns the same on a flagged visit after the start, whichever word the staff choose (review book10 R-3)', function (string $action, array $body, string $code) {
+    rf_policy();
+    $id = bf_paid('FULL_ONLINE');
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => true]);
+    bf_late('2027-03-08 10:00');
+
+    rf_act(bf_staff(), $id, $action, $body)->assertOk();
+
+    expect(DB::table('appointments')->value('refund_eligibility'))->toBe('FULL')->and(bf_refunds())->toBe([[$code, 'REQUESTED', 65000]]);
+})->with([
+    'a missed visit' => ['no-show', [], 'PATIENT_NO_SHOW'],
+    'a cancel on the patient\'s request' => ['cancel', ['reason' => 'PATIENT_REQUEST'], 'PATIENT_CANCELLATION'],
+    'a cancel by the clinic' => ['cancel', ['reason' => 'CLINIC_CLOSED'], 'DOCTOR_CANCELLATION'],
+]);

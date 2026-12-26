@@ -413,7 +413,7 @@ final class AppointmentActions
      * cancels returns all of the money of a booking with terms (the owner's rule); an older one, the doctor-cancel percentage. A patient's
      * cancel (also one staff record for them) is free up to the notice period; after it an older booking returns nothing, and one with
      * refund terms keeps the reservation fee and returns the rest (Q3). Before the start of an appointment flagged `needs_rescheduling` it
-     * is free (D-22a). A cutoff kept by a late acceptance stays passed (D-22b).
+     * is free (D-22a), and under accepted terms also after it. A cutoff kept by a late acceptance stays passed (D-22b).
      *
      * @return array{RefundEligibility|null, int|null} what is returned, and the centavos kept of the money paid online where the terms say
      */
@@ -437,7 +437,9 @@ final class AppointmentActions
         }
 
         $terms = $appointment->refundTerms();
-        $free = $this->freeAsFlagged($appointment) || match ($terms['rule'] ?? null) {
+        // Under accepted terms the flag counts after the start too: the clinic caused the change, so what the patient gets must not depend
+        // on the word staff choose afterwards, as it does not for a missed visit (review book10 R-3).
+        $free = $this->freeAsFlagged($appointment) || ($terms !== null && $appointment->getAttribute('needs_rescheduling')) || match ($terms['rule'] ?? null) {
             'FREE' => true,
             'NON_REFUNDABLE' => false,
             default => CarbonImmutable::now()->lte($appointment->freeCancelUntil()),
