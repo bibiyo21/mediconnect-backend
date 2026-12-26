@@ -17,5 +17,7 @@ final readonly class ClinicVisit
         public ?CarbonImmutable $completedAt,
         /** The account that made the booking: it never records this visit's payment. */
         public string $bookedByUserId,
+        /** What the accepted terms of a self-pay booking leave to pay at the clinic, in minor units; null for any other visit and while the clinics' booking settings are off. */
+        public ?int $deskDue = null,
     ) {}
 }

@@ -20,7 +20,8 @@ final class ListClinicPaymentsRequest extends FormRequest
     {
         return [
             // `recorded` (default): live records, by recording date. `voided`: voided records, by void date. `missing`: visits to follow up, by visit date.
-            'view' => ['sometimes', 'string', 'in:recorded,voided,missing'],
+            // `balance_due`: self-pay visits with money still to collect at the clinic, by visit date.
+            'view' => ['sometimes', 'string', 'in:recorded,voided,missing,balance_due'],
             'clinic_id' => ['sometimes', 'uuid'],
             // First day of the period, an Asia/Manila calendar day, included.
             'from' => ['sometimes', 'string', 'date_format:Y-m-d'],

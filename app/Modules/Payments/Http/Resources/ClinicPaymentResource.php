@@ -22,6 +22,17 @@ final class ClinicPaymentResource extends JsonResource
         return [
             'id' => (string) $r->id,
             'appointment_id' => (string) $r->appointment_id,
+            /**
+             * Sent for a self-pay record only; a record without it is of an HMO visit.
+             *
+             * @var 'SELF_PAY'
+             */
+            'kind' => $this->when($r->kind === 'SELF_PAY', 'SELF_PAY'),
+            /** @var 'CASH'|'CARD'|'BANK_TRANSFER'|'OTHER' How it was paid, where the clinic said so (always for a self-pay record). */
+            'method' => $this->when($r->method !== null, $r->method),
+            /** @var string The clinic's own slip or transaction number, where it gave one. */
+            'reference' => $this->when($r->reference !== null, $r->reference),
+            /** For SELF_PAY, all that the visit leaves to pay at the clinic, not what was left before this record. */
             'amount_due' => (int) $r->amount_due,
             'amount_collected' => (int) $r->amount_collected,
             'currency' => (string) $r->currency,

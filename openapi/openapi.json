@@ -1785,8 +1785,8 @@
         "/admin/clinic-payments": {
             "get": {
                 "operationId": "adminClinicPayments.index",
-                "description": "`payments.view` at global scope, or a clinic manager for their own locations. `view=recorded` (default) and `voided` show records,\nnewest first; `missing` shows self-pay HMO visits without a live record, oldest first, grouped by `missing_group`.",
-                "summary": "List clinic payments, or the HMO visits still to record",
+                "description": "`payments.view` at global scope, or a clinic manager for their own locations. `view=recorded` (default) and `voided` show records,\nnewest first; `missing` shows self-pay HMO visits without a live record, oldest first, grouped by `missing_group`; `balance_due`\nshows completed self-pay visits with money still to collect at the clinic, oldest first (empty while clinic booking settings are off).",
+                "summary": "List clinic payments, or the visits still to record or collect",
                 "tags": [
                     "AdminClinicPayments"
                 ],
@@ -1794,13 +1794,14 @@
                     {
                         "name": "view",
                         "in": "query",
-                        "description": "`recorded` (default): live records, by recording date. `voided`: voided records, by void date. `missing`: visits to follow up, by visit date.",
+                        "description": "`recorded` (default): live records, by recording date. `voided`: voided records, by void date. `missing`: visits to follow up, by visit date.\n`balance_due`: self-pay visits with money still to collect at the clinic, by visit date.",
                         "schema": {
                             "type": "string",
                             "enum": [
                                 "recorded",
                                 "voided",
-                                "missing"
+                                "missing",
+                                "balance_due"
                             ]
                         }
                     },
@@ -17553,8 +17554,8 @@
         "/appointments/{id}/clinic-payment": {
             "post": {
                 "operationId": "clinicPayments.store",
-                "description": "Clinic managers and clinic staff of the visit's location only. The visit must be COMPLETED and the patient must have agreed to pay.\nNeeds an `Idempotency-Key`. Platform commission on the collected amount is added to what the clinic owes; nothing is collected now.",
-                "summary": "Record what the patient paid at the clinic for an HMO visit the HMO did not cover",
+                "description": "Clinic managers and clinic staff of the visit's location only, never for a visit they booked or their own or a dependant's. The\nvisit must be COMPLETED. Needs an `Idempotency-Key`. An HMO visit the HMO did not cover: the patient must have agreed to pay, one\nrecord a visit, and platform commission on the collected amount is added to what the clinic owes. A self-pay visit with accepted\nterms (while clinic booking settings are on): `method` is required, part-payments are allowed up to what is still due\n(`due_at_clinic` on the appointment), and no commission is charged. Nothing is collected now.",
+                "summary": "Record what the patient paid at the clinic",
                 "tags": [
                     "ClinicPayments"
                 ],
@@ -17664,7 +17665,7 @@
                         }
                     },
                     "403": {
-                        "description": "FORBIDDEN: the caller can see the visit but may not record payments at its location (no global role may), or (reason_code conflict_of_interest) is the patient or guardian.",
+                        "description": "FORBIDDEN: the caller can see the visit but may not record payments at its location (no global role may), or (reason_code conflict_of_interest) is the patient or guardian, or made the booking.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -37740,7 +37741,23 @@
                     },
                     "due_at_clinic": {
                         "type": "object",
-                        "description": "Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid\nonline. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting\nfor a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
+                        "description": "Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid\nonline. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting\nfor a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). It is what is still to be collected: what the\nclinic has recorded after completion is taken off, and a voided record is added back.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "paid_at_clinic": {
+                        "type": "object",
+                        "description": "Sent only once the clinic has recorded a payment of a self-pay visit with accepted terms: all it has recorded, in minor\nunits, as the clinic states it.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -38108,6 +38125,53 @@
                             "recorded_at"
                         ]
                     },
+                    "desk_payments": {
+                        "type": "array",
+                        "description": "The part-payments the clinic recorded for a self-pay visit, oldest first; voided ones are left out. Absent when there is\nnone. `reference` goes to members of the clinic only.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {
+                                    "type": "string"
+                                },
+                                "amount_collected": {
+                                    "type": "integer"
+                                },
+                                "currency": {
+                                    "type": "string"
+                                },
+                                "method": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "enum": [
+                                        "CASH",
+                                        "CARD",
+                                        "BANK_TRANSFER",
+                                        "OTHER",
+                                        null
+                                    ]
+                                },
+                                "reference": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "recorded_at": {
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "id",
+                                "amount_collected",
+                                "currency",
+                                "method",
+                                "recorded_at"
+                            ]
+                        }
+                    },
                     "doctor_service_mode_id": {
                         "type": "string",
                         "description": "The service mode this booking is for; a move must offer a time of the same mode."
@@ -38284,7 +38348,23 @@
                     },
                     "due_at_clinic": {
                         "type": "object",
-                        "description": "Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid\nonline. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting\nfor a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.",
+                        "description": "Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid\nonline. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting\nfor a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). It is what is still to be collected: what the\nclinic has recorded after completion is taken off, and a voided record is added back.",
+                        "properties": {
+                            "amount": {
+                                "type": "integer"
+                            },
+                            "currency": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "amount",
+                            "currency"
+                        ]
+                    },
+                    "paid_at_clinic": {
+                        "type": "object",
+                        "description": "Sent only once the clinic has recorded a payment of a self-pay visit with accepted terms: all it has recorded, in minor\nunits, as the clinic states it.",
                         "properties": {
                             "amount": {
                                 "type": "integer"
@@ -40271,8 +40351,28 @@
                     "appointment_id": {
                         "type": "string"
                     },
+                    "kind": {
+                        "type": "string",
+                        "description": "Sent for a self-pay record only; a record without it is of an HMO visit.",
+                        "const": "SELF_PAY"
+                    },
+                    "method": {
+                        "type": "string",
+                        "description": "How it was paid, where the clinic said so (always for a self-pay record).",
+                        "enum": [
+                            "CASH",
+                            "CARD",
+                            "BANK_TRANSFER",
+                            "OTHER"
+                        ]
+                    },
+                    "reference": {
+                        "type": "string",
+                        "description": "The clinic's own slip or transaction number, where it gave one."
+                    },
                     "amount_due": {
-                        "type": "integer"
+                        "type": "integer",
+                        "description": "For SELF_PAY, all that the visit leaves to pay at the clinic, not what was left before this record."
                     },
                     "amount_collected": {
                         "type": "integer"
@@ -40413,10 +40513,30 @@
                             null
                         ]
                     },
+                    "desk": {
+                        "type": "object",
+                        "description": "Only on `view=balance_due`, in minor units: what the accepted terms leave for the clinic, what it has recorded, and the rest.",
+                        "properties": {
+                            "amount_due": {
+                                "type": "integer"
+                            },
+                            "amount_collected": {
+                                "type": "integer"
+                            },
+                            "balance": {
+                                "type": "integer"
+                            }
+                        },
+                        "required": [
+                            "amount_due",
+                            "amount_collected",
+                            "balance"
+                        ]
+                    },
                     "payment": {
                         "anyOf": [
                             {
-                                "description": "The record; null on `view=missing`. Its `commission_amount` is owed by the clinic, not received.",
+                                "description": "The record; null on `view=missing` and `balance_due`. Its `commission_amount` is owed by the clinic, not received.",
                                 "$ref": "#/components/schemas/ClinicPaymentResource"
                             },
                             {
@@ -46681,7 +46801,7 @@
             },
             "RecordClinicPaymentRequest": {
                 "type": "object",
-                "description": "What the clinic collected, in minor units. The amount due is the fee fixed at booking, read on the server.",
+                "description": "What the clinic collected, in minor units. The amount due is read on the server: the fee fixed at booking for an HMO visit, the desk\npart of the accepted terms for a self-pay one.",
                 "properties": {
                     "amount_collected": {
                         "type": "integer",
@@ -46701,6 +46821,29 @@
                             "NOT_COLLECTED",
                             null
                         ]
+                    },
+                    "method": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Required for a self-pay visit.",
+                        "enum": [
+                            "CASH",
+                            "CARD",
+                            "BANK_TRANSFER",
+                            "OTHER",
+                            null
+                        ]
+                    },
+                    "reference": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "The clinic's own slip or transaction number. No names or health details.",
+                        "pattern": "^[A-Za-z0-9 ._\\/#-]+$",
+                        "maxLength": 64
                     }
                 },
                 "required": [

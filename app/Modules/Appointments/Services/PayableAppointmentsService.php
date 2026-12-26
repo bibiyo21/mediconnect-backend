@@ -75,7 +75,21 @@ final class PayableAppointmentsService implements PayableAppointments
             $coverage['self_pay_consented'] ?? false,
             $completed === null ? null : CarbonImmutable::parse($completed),
             (string) $appointment->getAttribute('booked_by_user_id'),
+            $this->deskDue($appointment),
         );
+    }
+
+    /** The accepted total less what was to be paid online; all of it where staff waived the reservation fee (booking fees increment 13). */
+    private function deskDue(Appointment $appointment): ?int
+    {
+        if ($appointment->payer_type !== 'SELF_PAY' || ! $this->slots->bookingSettingsEnabled()) {
+            return null;
+        }
+        $terms = DB::table('appointment_terms')->leftJoin('reservation_fee_waivers as w', fn (JoinClause $join) => $join
+            ->on('w.appointment_id', '=', 'appointment_terms.appointment_id')->where('w.source', 'STAFF'))
+            ->where('appointment_terms.appointment_id', $appointment->id)->first(['total_due', 'online_due', 'w.source']);
+
+        return $terms === null ? null : (int) $terms->total_due - ($terms->source === null ? (int) $terms->online_due : 0);
     }
 
     public function visitRows(array $appointmentIds): array
@@ -115,12 +129,35 @@ final class PayableAppointmentsService implements PayableAppointments
         );
     }
 
-    private function visitRow(Appointment $appointment, ?string $missingGroup = null): ClinicVisitRow
+    public function unpaidDeskVisits(Builder $collected, ?array $locationIds, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator
+    {
+        $due = 'appointment_terms.total_due - CASE WHEN w.appointment_id IS NULL THEN appointment_terms.online_due ELSE 0 END';
+        $rows = Appointment::query()->toBase()
+            ->join('appointment_terms', 'appointment_terms.appointment_id', '=', 'appointments.id')
+            ->leftJoin('reservation_fee_waivers as w', fn (JoinClause $join) => $join->on('w.appointment_id', '=', 'appointments.id')->where('w.source', 'STAFF'))
+            ->leftJoinSub($collected, 'c', 'c.appointment_id', '=', 'appointments.id')
+            ->where('appointments.status', AppointmentStatus::Completed->value)->where('appointments.payer_type', 'SELF_PAY')->whereNotNull('appointments.clinic_location_id')
+            ->whereRaw("{$due} > COALESCE(c.collected, 0)")
+            ->when(! $this->slots->bookingSettingsEnabled(), fn (Builder $q) => $q->whereRaw('false'))
+            ->when($locationIds !== null, fn (Builder $q) => $q->whereIn('appointments.clinic_location_id', $locationIds ?? []))
+            ->when($clinicId !== null, fn (Builder $q) => $q->whereIn('appointments.clinic_location_id', ClinicLocation::query()->withoutGlobalScopes()->where('clinic_id', $clinicId)->select('id')->toBase()))
+            ->when($start !== null, fn (Builder $q) => $q->where('appointments.starts_at', '>=', $start))
+            ->when($end !== null, fn (Builder $q) => $q->where('appointments.starts_at', '<', $end))
+            ->select('appointments.id')->selectRaw("{$due} AS desk_due, COALESCE(c.collected, 0) AS desk_collected")
+            ->orderBy('appointments.starts_at')->orderBy('appointments.id')->paginate($perPage, ['*'], 'page', $page);
+        $appointments = Appointment::query()->whereIn('id', array_column($rows->items(), 'id'))->get()->keyBy('id');
+
+        return new LengthAwarePaginator(array_map(
+            fn (\stdClass $r) => $this->visitRow($appointments->get($r->id) ?? abort(404), deskDue: (int) $r->desk_due, deskCollected: (int) $r->desk_collected), $rows->items()),
+            $rows->total(), $perPage, $page);
+    }
+
+    private function visitRow(Appointment $appointment, ?string $missingGroup = null, ?int $deskDue = null, ?int $deskCollected = null): ClinicVisitRow
     {
         return new ClinicVisitRow(
             $appointment->id, (string) $appointment->getAttribute('reference_code'), $appointment->clinic_location_id, $appointment->doctor_profile_id,
             $appointment->starts_at, (string) $appointment->getAttribute('timezone'), (int) $appointment->getAttribute('fee_amount'),
-            (string) $appointment->getAttribute('currency'), $missingGroup,
+            (string) $appointment->getAttribute('currency'), $missingGroup, $deskDue, $deskCollected,
         );
     }
 

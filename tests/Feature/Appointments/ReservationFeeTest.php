@@ -2,6 +2,7 @@
 
 use App\Modules\Administration\Contracts\Settings;
 use App\Modules\Appointments\Contracts\PayableAppointments;
+use App\Modules\Doctors\Models\DoctorProfile;
 use App\Modules\Patients\Models\PatientProfile;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
@@ -759,3 +760,249 @@ it('does not ask it where no desk action is possible, for staff or the doctor (r
 const PROFILE_LOOKUPS_OF_A_CLOSED_VISIT = 5;
 
 const PROFILE_LOOKUPS_OF_A_PATIENT_READ = 6;
+
+/* Booking fees increment 13: what the patient paid at the clinic for a self-pay visit, in part-payments, never above what is due there. */
+
+/** A visit booked under the fee rule and completed. @return array{0: string, 1: array<string, string>} the appointment and a clinic staff member */
+function sd_completed(string $choice = 'RESERVATION_FEE', int $slot = 0, array $policy = []): array
+{
+    if (! DB::table('scheduling_policies')->where('scope_id', test()->locationId)->exists()) {
+        rf_policy($policy);
+    }
+    if ($choice === 'RESERVATION_FEE') {
+        $id = rf_confirmed($slot)['appointment'];
+    } else {
+        $id = rf_book($slot, $choice)['appointment'];
+        if ($choice === 'FULL_ONLINE') {
+            rf_paid(rf_pay($id)->assertCreated()->json('data.id'), event: "evt_full_{$slot}");
+        }
+    }
+    test()->travelTo(CarbonImmutable::parse('2027-03-08 13:00', 'Asia/Manila')->addMinutes(2 * $slot)); // apart, so the sign-ins are not throttled
+    test()->headers = session_for(test()->patient);
+    $staff = clinic_member(test()->clinicId, Role::ClinicStaff)[1];
+    rf_act($staff, $id, 'check-in')->assertOk();
+    rf_act($staff, $id, 'complete')->assertOk();
+
+    return [$id, $staff];
+}
+
+/** @param array<string, mixed> $body */
+function sd_record(array $headers, string $id, array $body, ?string $key = null): TestResponse
+{
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/appointments/{$id}/clinic-payment", $body, [...$headers, 'Idempotency-Key' => $key ?? (string) Str::uuid7()]);
+}
+
+function sd_void(string $recordId): TestResponse
+{
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    app('auth')->forgetGuards();
+
+    return test()->postJson("/api/v1/admin/clinic-payments/{$recordId}/void", ['reason' => 'WRONG_AMOUNT'], [...$finance, 'Idempotency-Key' => (string) Str::uuid7()]);
+}
+
+it('takes part-payments up to what is due, charges no commission on them, and shows the balance to everyone on the visit', function () {
+    rf_rate(1000);
+    [$id, $staff] = sd_completed();
+    $ledger = rf_ledger();
+    expect(rf_show($id, $staff)->json('data.allowed_actions'))->toContain('record_clinic_payment');
+
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH', 'reference' => 'SLIP-7/2027'])->assertCreated()
+        ->assertJsonPath('data.kind', 'SELF_PAY')->assertJsonPath('data.method', 'CASH')->assertJsonPath('data.reference', 'SLIP-7/2027')
+        ->assertJsonPath('data.amount_due', 45000)->assertJsonPath('data.amount_collected', 10000)->assertJsonPath('data.shortfall_reason', null);
+
+    // Sessions from before the clock moved to the visit day have expired.
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    $doctor = session_for(DoctorProfile::query()->findOrFail($this->doctor->id)->user);
+
+    foreach (['patient' => $this->headers, 'staff' => $staff, 'manager' => $manager, 'doctor' => $doctor] as $who => $headers) {
+        $data = rf_show($id, $headers)->json('data');
+        expect($data['due_at_clinic'])->toBe(rf_money_of(35000), $who)->and($data['paid_at_clinic'])->toBe(rf_money_of(10000))
+            ->and($data['clinic_payment']['amount_collected'])->toBe(10000)->and(array_column($data['desk_payments'], 'method'))->toBe(['CASH'])
+            ->and(array_key_exists('reference', $data['desk_payments'][0]))->toBe(in_array($who, ['staff', 'manager'], true), $who);
+    }
+    app('auth')->forgetGuards();
+    $this->getJson('/api/v1/appointments', $this->headers)->assertOk()->assertJsonPath('data.0.due_at_clinic.amount', 35000)->assertJsonPath('data.0.paid_at_clinic.amount', 10000);
+    $payment = DB::table('payments')->value('id');
+    app('auth')->forgetGuards();
+    $this->getJson("/api/v1/payments/{$payment}", $this->headers)->assertOk()->assertJsonPath('data.due_at_clinic.amount', 35000);
+
+    sd_record($staff, $id, ['amount_collected' => 35000, 'method' => 'CARD'])->assertCreated()->assertJsonPath('data.amount_due', 45000);
+
+    expect(rf_show($id, $staff)->json('data.due_at_clinic'))->toBe(rf_money_of(0))
+        ->and(rf_show($id, $staff)->json('data.allowed_actions'))->not->toContain('record_clinic_payment')
+        ->and(rf_ledger())->toBe($ledger)
+        ->and(DB::table('clinic_payments')->sum('commission_amount'))->toEqual(0)
+        ->and(DB::table('audit_logs')->where('action', 'clinic_payments.recorded')->count())->toBe(2)
+        ->and(DB::table('audit_logs')->where('action', 'clinic_payments.recorded')->pluck('changes')->implode(''))->not->toContain('SLIP-7');
+    sd_record($staff, $id, ['amount_collected' => 1, 'method' => 'CASH'])->assertStatus(409)->assertJsonPath('reason_code', 'already_recorded');
+});
+
+it('refuses a desk payment that is more than is still due, or says too little about itself', function (array $body, string $field) {
+    [$id, $staff] = sd_completed();
+    sd_record($staff, $id, ['amount_collected' => 40000, 'method' => 'CASH'])->assertCreated();
+
+    sd_record($staff, $id, $body)->assertStatus(422)->assertJsonValidationErrorFor($field);
+
+    expect(DB::table('clinic_payments')->count())->toBe(1);
+})->with([
+    'more than is due' => [['amount_collected' => 5001, 'method' => 'CASH'], 'amount_collected'],
+    'nothing' => [['amount_collected' => 0, 'method' => 'CASH'], 'amount_collected'],
+    'no method' => [['amount_collected' => 5000], 'method'],
+    'an unknown method' => [['amount_collected' => 5000, 'method' => 'GCASH'], 'method'],
+    'a shortfall reason' => [['amount_collected' => 4000, 'method' => 'CASH', 'shortfall_reason' => 'LEGAL_DISCOUNT'], 'shortfall_reason'],
+    'a note as the reference' => [['amount_collected' => 5000, 'method' => 'CASH', 'reference' => 'Juan: check-up, hypertension'], 'reference'],
+]);
+
+it('records a desk payment once for one key', function () {
+    [$id, $staff] = sd_completed();
+    $key = (string) Str::uuid7();
+    $first = sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'], $key)->assertCreated()->json('data.id');
+
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'], $key)->assertCreated()->assertHeader('Idempotency-Replayed', 'true')->assertJsonPath('data.id', $first);
+    sd_record($staff, $id, ['amount_collected' => 20000, 'method' => 'CASH'], $key)->assertStatus(422);
+
+    expect(DB::table('clinic_payments')->count())->toBe(1);
+});
+
+it('lets only a member of the visit\'s location record it, and nobody who booked it', function () {
+    [$id, $staff] = sd_completed();
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    $elsewhere = add_location($this->clinicId, tap($manager, fn () => app('auth')->forgetGuards()));
+    $body = ['amount_collected' => 10000, 'method' => 'CASH'];
+
+    sd_record($this->headers, $id, $body)->assertForbidden();
+    sd_record(session_for(DoctorProfile::query()->findOrFail($this->doctor->id)->user), $id, $body)->assertForbidden();
+    sd_record(clinic_member($this->clinicId, Role::ClinicStaff, $elsewhere)[1], $id, $body)->assertNotFound();
+    sd_record(session_for(patient_account()), $id, $body)->assertNotFound();
+    [$booker, $bookerHeaders] = clinic_member($this->clinicId, Role::ClinicManager);
+    DB::table('appointments')->where('id', $id)->update(['booked_by_user_id' => $booker->id]);
+    sd_record($bookerHeaders, $id, $body)->assertForbidden()->assertJsonPath('reason_code', 'conflict_of_interest');
+    expect(rf_show($id, $bookerHeaders)->json('data.allowed_actions'))->not->toContain('record_clinic_payment')->and(DB::table('clinic_payments')->count())->toBe(0);
+
+    sd_record($staff, $id, $body)->assertCreated();
+});
+
+it('records nothing before the visit is completed, or where nothing is due at the clinic', function () {
+    rf_policy();
+    $open = rf_confirmed()['appointment'];
+    $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+    sd_record($staff, $open, ['amount_collected' => 100, 'method' => 'CASH'])->assertStatus(409)->assertJsonPath('reason_code', 'visit_not_completed');
+
+    [$online, $staff] = sd_completed('FULL_ONLINE', 1);
+    sd_record($staff, $online, ['amount_collected' => 100, 'method' => 'CASH'])->assertStatus(409)->assertJsonPath('reason_code', 'nothing_to_pay');
+    expect(rf_show($online, $staff)->json('data.allowed_actions'))->not->toContain('record_clinic_payment')->and(DB::table('clinic_payments')->count())->toBe(0);
+});
+
+it('takes all of the fee at the desk for a visit to be paid at the clinic, also by a staff waiver', function (bool $waived) {
+    if ($waived) {
+        rf_policy();
+        $id = rf_book()['appointment'];
+        rf_waive($this->manager, $id)->assertOk();
+        $this->travelTo(CarbonImmutable::parse('2027-03-08 13:00', 'Asia/Manila'));
+        $this->headers = session_for($this->patient);
+        $staff = clinic_member($this->clinicId, Role::ClinicStaff)[1];
+        rf_act($staff, $id, 'check-in')->assertOk();
+        rf_act($staff, $id, 'complete')->assertOk();
+    } else {
+        [$id, $staff] = sd_completed('CLINIC', policy: ['reservation_fee_type' => 'NONE', 'reservation_fee_amount' => null, 'reservation_fee_deductible' => null, 'pay_at_clinic' => true]);
+    }
+
+    sd_record($staff, $id, ['amount_collected' => 65001, 'method' => 'CASH'])->assertStatus(422);
+    sd_record($staff, $id, ['amount_collected' => 65000, 'method' => 'OTHER'])->assertCreated()->assertJsonPath('data.amount_due', 65000);
+
+    expect(rf_show($id, $staff)->json('data.due_at_clinic'))->toBe(rf_money_of(0));
+})->with(['pay at clinic' => [false], 'waived by staff' => [true]]);
+
+it('records no self-pay desk money while the switch is off, and shows what was recorded before', function () {
+    [$id, $staff] = sd_completed();
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'])->assertCreated();
+    app(Settings::class)->set('booking.clinic_settings_enabled', false);
+
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'])->assertStatus(409)->assertJsonPath('reason_code', 'not_self_pay_at_clinic');
+    expect(rf_show($id, $staff)->json('data.allowed_actions'))->not->toContain('record_clinic_payment')
+        ->and(rf_show($id, $staff)->json('data.due_at_clinic'))->toBe(rf_money_of(35000));
+});
+
+it('puts the balance back when Finance voids a part-payment, and keeps the voided record', function () {
+    [$id, $staff] = sd_completed();
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'])->assertCreated();
+    $record = sd_record($staff, $id, ['amount_collected' => 35000, 'method' => 'CARD'])->assertCreated()->json('data.id');
+
+    sd_void($record)->assertOk()->assertJsonPath('data.void_reason', 'WRONG_AMOUNT');
+
+    expect(rf_show($id, $staff)->json('data.due_at_clinic'))->toBe(rf_money_of(35000))
+        ->and(rf_show($id, $staff)->json('data.desk_payments'))->toHaveCount(1)
+        ->and(DB::table('clinic_payments')->where('id', $record)->value('voided_at'))->not->toBeNull()
+        ->and(DB::table('clinic_payments')->count())->toBe(2);
+    sd_void($record)->assertStatus(409)->assertJsonPath('reason_code', 'already_voided');
+    sd_record($staff, $id, ['amount_collected' => 35000, 'method' => 'CASH'])->assertCreated();
+});
+
+it('lists for Finance and the clinic\'s manager the records and the visits with money still to collect', function () {
+    [$id, $staff] = sd_completed();
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'BANK_TRANSFER', 'reference' => 'BPI 991'])->assertCreated();
+    [, $finance] = admin_session(Role::FinanceOfficer);
+    $other = clinic_with_manager('Reyes Clinic')[2];
+    $manager = clinic_member($this->clinicId, Role::ClinicManager)[1];
+    $list = function (array $headers, string $view) {
+        app('auth')->forgetGuards();
+
+        return test()->getJson("/api/v1/admin/clinic-payments?view={$view}", $headers)->assertOk()->json('data');
+    };
+
+    foreach ([$finance, $manager] as $headers) {
+        expect($list($headers, 'recorded')[0]['payment'])->toMatchArray(['kind' => 'SELF_PAY', 'method' => 'BANK_TRANSFER', 'reference' => 'BPI 991', 'amount_collected' => 10000, 'commission_amount' => 0])
+            ->and($list($headers, 'balance_due'))->toHaveCount(1)
+            ->and($list($headers, 'balance_due')[0]['appointment_id'])->toBe($id)
+            ->and($list($headers, 'balance_due')[0]['desk'])->toBe(['amount_due' => 45000, 'amount_collected' => 10000, 'balance' => 35000])
+            ->and($list($headers, 'missing'))->toBe([]);
+    }
+    expect($list($other, 'balance_due'))->toBe([])->and($list($other, 'recorded'))->toBe([]);
+
+    sd_record($staff, $id, ['amount_collected' => 35000, 'method' => 'CASH'])->assertCreated();
+    expect($list($finance, 'balance_due'))->toBe([]);
+    app(Settings::class)->set('booking.clinic_settings_enabled', false);
+    expect($list($finance, 'balance_due'))->toBe([]);
+});
+
+it('reads desk records with as many queries for several visits as for one', function (string $who) {
+    [$first, $staff] = sd_completed();
+    sd_record($staff, $first, ['amount_collected' => 10000, 'method' => 'CASH'])->assertCreated();
+    $url = match ($who) {
+        'the patient' => '/api/v1/appointments',
+        'clinic staff' => "/api/v1/appointments?as=clinic&clinic_id={$this->clinicId}",
+        default => '/api/v1/admin/clinic-payments?view=balance_due',
+    };
+    $reader = fn (array $current) => match ($who) {
+        'the patient' => session_for(test()->patient),
+        'clinic staff' => $current,
+        default => clinic_member(test()->clinicId, Role::ClinicManager)[1],
+    };
+    $headers = $who === 'the patient' ? $this->headers : $reader($staff);
+    $list = function () use ($url, $headers) {
+        app('auth')->forgetGuards();
+        test()->getJson($url, $headers)->assertOk();
+    };
+    $list();
+    $this->freezeSecond();
+    $list();
+    $one = query_count($list);
+    foreach ([1, 2] as $slot) {
+        $this->travelTo(CarbonImmutable::parse("2027-03-03 1{$slot}:00", 'Asia/Manila')); // apart, so the sign-ins are not throttled
+        $this->headers = session_for($this->patient);
+        [$id, $by] = sd_completed('RESERVATION_FEE', $slot);
+        sd_record($by, $id, ['amount_collected' => 10000, 'method' => 'CASH'])->assertCreated();
+    }
+    $headers = $reader(clinic_member($this->clinicId, Role::ClinicStaff)[1]);
+    $list = function () use ($url, $headers) {
+        app('auth')->forgetGuards();
+        test()->getJson($url, $headers)->assertOk()->assertJsonCount(3, 'data');
+    };
+    $list();
+    $this->freezeSecond();
+    $list();
+
+    expect(query_count($list))->toBe($one);
+})->with(['the patient', 'clinic staff', 'the manager\'s balance list']);

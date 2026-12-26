@@ -15,6 +15,7 @@ use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentMethod;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Exceptions\PaymentNotAllowed;
+use App\Modules\Payments\Services\ClinicPaymentRecords;
 use App\Modules\Payments\Services\PaymentCheckout;
 use App\Modules\Payments\Services\PaymentSettlement;
 use App\Modules\Rbac\Contracts\AssignsRoles;
@@ -512,4 +513,84 @@ it('never cancels on the automatic-return promise once an approval has won the r
     // Either the withdrawal came first and the money went back by itself, or the approval did and nothing was cancelled.
     expect([$status, $refunds])->toBeIn([['CANCELLED', ['BOOKING_NOT_APPROVED']], ['CONFIRMED', []]])
         ->and(isset($results[0]['ok']))->toBe($status === 'CONFIRMED')->and(isset($results[1]['ok']))->toBe($status === 'CANCELLED');
+});
+
+/* Booking fees increment 13: desk part-payments of a self-pay visit. */
+
+/** The reservation fee captured and the visit completed, by the clinic's own manager; 450.00 is left to pay there. */
+function rfr_completed_visit(): User
+{
+    rfr_sync(test()->payment->id)();
+    $manager = rfr_manager();
+    // The slot is days ahead and the database clock decides, so the visit's state is set directly.
+    DB::table('appointments')->where('id', test()->appointment)->update(['status' => 'COMPLETED', 'starts_at' => now()->subHour(), 'ends_at' => now()->subMinutes(30)]);
+    DB::table('appointment_status_history')->insert(['appointment_id' => test()->appointment, 'from_status' => 'CHECKED_IN', 'to_status' => 'COMPLETED',
+        'actor_type' => 'STAFF', 'occurred_at' => now()]);
+
+    return $manager;
+}
+
+function rfr_desk(User $manager, int $amount): Closure
+{
+    $appointment = test()->appointment;
+    $id = $manager->id;
+
+    return fn () => app(ClinicPaymentRecords::class)->record(User::findOrFail($id), $appointment, $amount, null, 'CASH')->id;
+}
+
+/** A row written past the application, as the app's own database user. */
+function rfr_desk_row(User $manager, int $amount): Closure
+{
+    $row = (array) DB::table('clinic_payments')->first();
+
+    return fn () => DB::table('clinic_payments')->insert([...$row, 'id' => (string) Str::uuid7(), 'amount_collected' => $amount, 'recorded_by' => $manager->id]);
+}
+
+it('never records more than is due at the clinic when two part-payments race', function (int $each, int $written) {
+    $manager = rfr_completed_visit();
+
+    $results = wi_race([rfr_desk($manager, $each), rfr_desk($manager, $each)]);
+
+    expect(count(array_filter($results, fn (array $r) => isset($r['ok']))))->toBe($written)
+        ->and((int) DB::table('clinic_payments')->sum('amount_collected'))->toBe($each * $written)
+        ->and(DB::table('audit_logs')->where('action', 'clinic_payments.recorded')->count())->toBe($written);
+})->with(['each the whole balance' => [45000, 1], 'each more than half' => [30000, 1], 'both within it' => [20000, 2]]);
+
+it('keeps the balance right when a void races a new part-payment', function () {
+    $manager = rfr_completed_visit();
+    $record = rfr_desk($manager, 45000)();
+    $financeId = account(Role::FinanceOfficer)->id;
+
+    wi_race([fn () => app(ClinicPaymentRecords::class)->void(User::findOrFail($financeId), $record, 'WRONG_AMOUNT')->id, rfr_desk($manager, 45000)]);
+
+    expect((int) DB::table('clinic_payments')->whereNull('voided_at')->sum('amount_collected'))->toBeIn([0, 45000])
+        ->and(DB::table('clinic_payments')->whereNotNull('voided_at')->count())->toBe(1);
+});
+
+it('refuses by direct SQL more than is due, also from two at once, and any change to a recorded row', function () {
+    $manager = rfr_completed_visit();
+    $record = rfr_desk($manager, 20000)();
+    $add = rfr_desk_row($manager, 25001);
+
+    expect(fn () => DB::transaction($add))->toThrow(PDOException::class, 'more than is due');
+    $results = wi_race([fn () => DB::transaction(rfr_desk_row($manager, 25000)), fn () => DB::transaction(rfr_desk_row($manager, 25000))]);
+    expect(count(array_filter($results, fn (array $r) => array_key_exists('ok', $r))))->toBe(1)
+        ->and((int) DB::table('clinic_payments')->sum('amount_collected'))->toBe(45000)
+        ->and(fn () => DB::transaction(fn () => DB::table('clinic_payments')->where('id', $record)->update(['amount_collected' => 1])))->toThrow(QueryException::class, 'can only be voided')
+        ->and(fn () => DB::transaction(fn () => DB::table('clinic_payments')->where('id', $record)->update(['method' => 'CARD'])))->toThrow(QueryException::class, 'can only be voided')
+        ->and(fn () => DB::transaction(fn () => DB::table('clinic_payments')->where('id', $record)->delete()))->toThrow(QueryException::class);
+});
+
+it('goes down and up for desk payments, and will not go down over a recorded one', function () {
+    $migration = 'database/migrations/2027_01_25_060000_add_self_pay_desk_payments.php';
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => $migration, '--force' => true]);
+
+    $run('migrate:rollback');
+    expect(Schema::hasColumn('clinic_payments', 'kind'))->toBeFalse();
+    $run('migrate');
+    $manager = rfr_completed_visit();
+    rfr_desk($manager, 20000)();
+
+    expect(Schema::hasColumn('clinic_payments', 'kind'))->toBeTrue()
+        ->and(fn () => $run('migrate:rollback'))->toThrow(RuntimeException::class);
 });

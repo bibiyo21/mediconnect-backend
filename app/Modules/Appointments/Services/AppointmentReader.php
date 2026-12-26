@@ -102,6 +102,7 @@ final class AppointmentReader
             'appointment' => $a,
             'sees_payment' => $seesPayment($a),
             'due_at_clinic' => $money[$a->id]['due_at_clinic'] ?? null,
+            'paid_at_clinic' => $money[$a->id]['paid_at_clinic'] ?? null,
             'paid_online' => $money[$a->id]['paid_online'] ?? null,
             'due_online' => $money[$a->id]['due_online'] ?? null,
             'fee_waived_by_clinic' => $money[$a->id]['fee_waived_by_clinic'] ?? false,
@@ -118,12 +119,13 @@ final class AppointmentReader
 
     /**
      * What the accepted terms say of each booking that has them, by appointment id: how it is approved and, for a priced self-pay
-     * visit, the money lines in centavos. One query for the page. `due_at_clinic` is nothing once the visit will not take place; a
-     * completed visit keeps it, as the platform records no desk payment of it yet. Only a booking that pays online, the reservation
-     * fee or everything, has `paid_online` and `due_online`, and Payments is asked once, for the bookings of the page that pay online.
+     * visit, the money lines in centavos. One query for the page. `due_at_clinic` is what is still to be collected there: nothing once
+     * the visit will not take place, less what the clinic has recorded once it is completed. Only a booking that pays online, the
+     * reservation fee or everything, has `paid_online` and `due_online`. Payments is asked at most once for each of the two, for the
+     * bookings of the page that pay online and for the completed ones with money due at the clinic.
      *
      * @param  list<Appointment>  $appointments
-     * @return array<string, array{approval_mode: string, due_at_clinic?: int, paid_online?: int|null, due_online?: int|null, fee_waived_by_clinic?: bool, paid_too_late?: bool}>
+     * @return array<string, array{approval_mode: string, due_at_clinic?: int, paid_at_clinic?: int|null, paid_online?: int|null, due_online?: int|null, fee_waived_by_clinic?: bool, paid_too_late?: bool}>
      */
     private function clinicMoney(array $appointments): array
     {
@@ -153,6 +155,9 @@ final class AppointmentReader
         }
         $payOnline = array_values($terms->where('payment_choice', '!=', PaymentChoice::Clinic->value)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all());
         $held = $payOnline === [] ? [] : $this->onlinePayments->held($payOnline);
+        // A desk payment is recorded only after completion, so only those are asked about.
+        $atDesk = $this->clinicPayments->collected(array_values($terms->filter(fn (\stdClass $row) => $priced[$row->appointment_id]->status === AppointmentStatus::Completed->value
+            && $row->total_due > $row->online_due)->map(fn (\stdClass $row) => (string) $row->appointment_id)->all()));
 
         $money = [];
         foreach ($rows as $row) {
@@ -163,7 +168,8 @@ final class AppointmentReader
             $status = AppointmentStatus::from($priced[$id]->status);
             $online = $row->payment_choice !== PaymentChoice::Clinic->value;
             $money[$id] += [
-                'due_at_clinic' => $status->isOff() ? 0 : (int) $row->total_due - (int) $row->online_due,
+                'due_at_clinic' => $status->isOff() ? 0 : max(0, (int) $row->total_due - (int) $row->online_due - ($atDesk[$id] ?? 0)),
+                'paid_at_clinic' => $atDesk[$id] ?? null,
                 'paid_online' => $online ? ($held[$id] ?? 0) : null,
                 'due_online' => $online ? ($status === AppointmentStatus::PendingPayment ? (int) $row->online_due : 0) : null,
                 'fee_waived_by_clinic' => $row->source !== null,
@@ -220,8 +226,30 @@ final class AppointmentReader
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
             'allowed_actions' => $actions,
             'coverage' => $this->coverage->summary($appointment->id),
-            'clinic_payment' => $this->clinicPayments->recorded($appointment->id),
+            ...$this->deskRecords($user, $appointment),
         ];
+    }
+
+    /**
+     * `clinic_payment` in all, and for a self-pay visit each part-payment; the clinic's slip numbers go to the clinic only.
+     *
+     * @return array{clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, desk_payments: list<array{id: string, amount_collected: int, currency: string, method: string|null, reference?: string|null, recorded_at: string}>|null}
+     */
+    private function deskRecords(User $user, Appointment $appointment): array
+    {
+        $records = $this->clinicPayments->recorded($appointment->id);
+        if ($records === null) {
+            return ['clinic_payment' => null, 'desk_payments' => null];
+        }
+        ['entries' => $entries] = $records;
+        unset($records['entries']);
+        if ($appointment->payer_type !== 'SELF_PAY') {
+            return ['clinic_payment' => $records, 'desk_payments' => null];
+        }
+        $clinic = $this->access->providerParty($user, $appointment, 'appointments.view') === CancellationParty::Clinic;
+
+        return ['clinic_payment' => $records, 'desk_payments' => array_map(fn (array $e) => ['id' => $e['id'], 'amount_collected' => $e['amount_collected'],
+            'currency' => $records['currency'], 'method' => $e['method'], ...($clinic ? ['reference' => $e['reference']] : []), 'recorded_at' => $e['recorded_at']], $entries)];
     }
 
     /** @return array<string, string|null> */

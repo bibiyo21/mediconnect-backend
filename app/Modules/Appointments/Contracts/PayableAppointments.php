@@ -97,4 +97,14 @@ interface PayableAppointments
      * @return LengthAwarePaginator<int, ClinicVisitRow>
      */
     public function unrecordedClinicVisits(Builder $recordedIds, ?array $locationIds, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator;
+
+    /**
+     * Completed self-pay visits with accepted terms that still have money to be collected at the clinic, oldest first. Empty while the
+     * clinics' booking settings are off.
+     *
+     * @param  Builder  $collected  a query of (`appointment_id`, `collected`): what has been recorded per visit
+     * @param  list<string>|null  $locationIds  null for every location
+     * @return LengthAwarePaginator<int, ClinicVisitRow>
+     */
+    public function unpaidDeskVisits(Builder $collected, ?array $locationIds, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator;
 }

@@ -18,10 +18,11 @@ final class AdminClinicPaymentsController
     public function __construct(private readonly ClinicPaymentLists $lists) {}
 
     /**
-     * List clinic payments, or the HMO visits still to record.
+     * List clinic payments, or the visits still to record or collect.
      *
      * `payments.view` at global scope, or a clinic manager for their own locations. `view=recorded` (default) and `voided` show records,
-     * newest first; `missing` shows self-pay HMO visits without a live record, oldest first, grouped by `missing_group`.
+     * newest first; `missing` shows self-pay HMO visits without a live record, oldest first, grouped by `missing_group`; `balance_due`
+     * shows completed self-pay visits with money still to collect at the clinic, oldest first (empty while clinic booking settings are off).
      */
     public function index(ListClinicPaymentsRequest $request): JsonResponse
     {

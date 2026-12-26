@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Services;
 
+use App\Modules\Appointments\Contracts\ClinicPayments;
 use App\Modules\Appointments\Contracts\PayableAppointments;
 use App\Modules\Payments\Enums\ConfirmedVia;
 use App\Modules\Payments\Enums\PaymentStatus;
@@ -23,6 +24,7 @@ final class PaymentReader
         private readonly PayableAppointments $appointments,
         private readonly PaymentSettlement $settlement,
         private readonly PaymentCheckout $checkout,
+        private readonly ClinicPayments $clinicPayments,
     ) {}
 
     public function find(User $user, string $paymentId): Payment
@@ -80,12 +82,18 @@ final class PaymentReader
             'appointment_status' => $booking['status'],
             'expiry_reason' => $booking['expiry_reason'],
             'cancel_requested' => $cancelRequested,
-            'due_at_clinic' => $booking['due_at_clinic'],
+            'due_at_clinic' => $this->stillDue($payment->payable_id, $booking['status'], $booking['due_at_clinic']),
             'next_action' => $nextAction,
             'refund' => Refund::query()->where('payment_id', $payment->id)->latest('id')->first(),
             'can_start_payment' => $this->checkout->offered($user, $payment->payable_id)
                 && ! Payment::query()->where('payable_type', 'APPOINTMENT')->where('payable_id', $payment->payable_id)->whereIn('status', PaymentStatus::open())->exists(),
         ];
+    }
+
+    /** Less what the clinic has recorded at its desk, which it can only do once the visit is completed. */
+    private function stillDue(string $appointmentId, string $status, ?int $due): ?int
+    {
+        return $due === null || $due === 0 || $status !== 'COMPLETED' ? $due : max(0, $due - ($this->clinicPayments->collected([$appointmentId])[$appointmentId] ?? 0));
     }
 
     private function refreshed(Payment $payment): Payment

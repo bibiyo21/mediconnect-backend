@@ -22,13 +22,17 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Money the patient paid at the clinic for an HMO visit the HMO did not cover (7C, HAG-93). The clinic states it; the platform only charges
- * its commission on what was collected, at the rate in force when the visit was completed. Nothing is collected from anyone here.
+ * Money the patient paid at the clinic. The clinic states it; nothing is collected from anyone here. Two kinds: an HMO visit the HMO did
+ * not cover (7C, HAG-93), one record a visit, on which the platform charges its commission at the rate in force when the visit was
+ * completed; and the desk part of a self-pay visit under accepted terms (booking fees increment 13), in as many part-payments as it takes
+ * and never more than is due, with no commission while that is undecided (owner question Q2).
  * Lock order: holds, appointment, clinic payment. Recording and voiding both take the appointment lock, so they never cross.
  */
 final class ClinicPaymentRecords implements ClinicPayments
 {
     public const PERMISSION = 'payments.record_clinic';
+
+    public const METHODS = ['CASH', 'CARD', 'BANK_TRANSFER', 'OTHER'];
 
     public function __construct(
         private readonly PayableAppointments $appointments,
@@ -41,10 +45,30 @@ final class ClinicPaymentRecords implements ClinicPayments
 
     public function recorded(string $appointmentId): ?array
     {
-        $row = $this->live($appointmentId);
+        $rows = DB::table('clinic_payments')->where('appointment_id', $appointmentId)->whereNull('voided_at')->orderBy('recorded_at')->orderBy('id')
+            ->get(['id', 'amount_collected', 'currency', 'method', 'reference', 'recorded_at']);
+        $last = $rows->last();
+        if ($last === null) {
+            return null;
+        }
+        $at = fn (string $time) => CarbonImmutable::parse($time)->utc()->toIso8601ZuluString();
 
-        return $row === null ? null : ['amount_collected' => (int) $row->amount_collected, 'currency' => (string) $row->currency,
-            'recorded_at' => CarbonImmutable::parse($row->recorded_at)->utc()->toIso8601ZuluString()];
+        return [
+            'amount_collected' => (int) $rows->sum('amount_collected'), 'currency' => (string) $last->currency, 'recorded_at' => $at((string) $last->recorded_at),
+            'entries' => array_values($rows->map(fn (\stdClass $r) => ['id' => (string) $r->id, 'amount_collected' => (int) $r->amount_collected,
+                'method' => $r->method, 'reference' => $r->reference, 'recorded_at' => $at((string) $r->recorded_at)])->all()),
+        ];
+    }
+
+    public function collected(array $appointmentIds): array
+    {
+        if ($appointmentIds === []) {
+            return [];
+        }
+
+        return DB::table('clinic_payments')->whereIn('appointment_id', $appointmentIds)->where('kind', 'SELF_PAY')->whereNull('voided_at')
+            ->groupBy('appointment_id')->selectRaw('appointment_id, sum(amount_collected)::bigint AS collected')->pluck('collected', 'appointment_id')
+            ->map(fn (mixed $amount) => (int) $amount)->all();
     }
 
     public function mayRecord(User $user, string $appointmentId): bool
@@ -66,35 +90,42 @@ final class ClinicPaymentRecords implements ClinicPayments
     }
 
     /** @return \stdClass the record, with `shows_commission` for this caller */
-    public function record(User $user, string $appointmentId, int $collected, ?string $shortfall): \stdClass
+    public function record(User $user, string $appointmentId, int $collected, ?string $shortfall, ?string $method = null, ?string $reference = null): \stdClass
     {
         // Judged before any lock, so a stranger can neither wait on nor hold the appointment.
         $this->authorize($user, $appointmentId);
 
         try {
-            $id = $this->locked(function () use ($user, $appointmentId, $collected, $shortfall) {
+            $id = $this->locked(function () use ($user, $appointmentId, $collected, $shortfall, $method, $reference) {
                 $appointment = $this->appointments->lock($appointmentId) ?? abort(404, 'Appointment not found.');
                 $visit = $this->authorize($user, $appointmentId);
                 if (($refusal = $this->refusal($user, $appointment, $visit)) !== null) {
                     throw $refusal;
                 }
-                $this->assertAmount($collected, $appointment->feeAmount, $shortfall);
+                $desk = $visit->deskDue;
+                $desk === null ? $this->assertAmount($collected, $appointment->feeAmount, $shortfall)
+                    // The appointment is locked, so this balance holds until the record is written.
+                    : $this->assertDeskPayment($collected, $desk - ($this->collected([$appointmentId])[$appointmentId] ?? 0), $shortfall, $method);
+                $kind = $desk === null ? 'HMO_FALLBACK' : 'SELF_PAY';
+                $due = $desk ?? $appointment->feeAmount;
                 // Every check above held, so these are set.
                 $completedAt = $visit->completedAt ?? abort(409);
                 $clinicId = (string) $visit->clinicId;
-                $rule = $this->commissions->resolve($appointment, $appointment->currency, $completedAt);
-                $commission = CommissionRules::commissionOn($collected, $rule);
+                // Commission on self-pay money taken at the desk is undecided (Q2): none is charged.
+                $rule = $desk === null ? $this->commissions->resolve($appointment, $appointment->currency, $completedAt) : null;
+                $commission = $desk === null ? CommissionRules::commissionOn($collected, $rule) : 0;
                 $id = (string) Str::uuid7();
                 DB::table('clinic_payments')->insert([
                     'id' => $id, 'appointment_id' => $appointmentId, 'clinic_id' => $clinicId, 'clinic_location_id' => $visit->locationId,
-                    'doctor_profile_id' => $appointment->doctorProfileId, 'amount_due' => $appointment->feeAmount, 'amount_collected' => $collected,
+                    'kind' => $kind, 'method' => $method, 'reference' => $reference,
+                    'doctor_profile_id' => $appointment->doctorProfileId, 'amount_due' => $due, 'amount_collected' => $collected,
                     'currency' => $appointment->currency, 'shortfall_reason' => $shortfall, 'platform_commission_id' => $rule?->id,
                     'scope_type' => $rule?->scope_type, 'rate_basis_points' => $rule?->rate_basis_points, 'fixed_amount' => $rule?->fixed_amount,
                     'commission_amount' => $commission, 'visit_completed_at' => $completedAt, 'recorded_by' => $user->id, 'recorded_at' => now(),
                 ]);
                 $this->ledger->charge($id, $clinicId, $commission, $appointment->currency);
                 $this->audit->record('clinic_payments.recorded', 'clinic_payment', $id, [
-                    'appointment_id' => $appointmentId, 'amount_due' => $appointment->feeAmount, 'amount_collected' => $collected,
+                    'appointment_id' => $appointmentId, ...array_filter(['kind' => $desk === null ? null : $kind, 'method' => $method]), 'amount_due' => $due, 'amount_collected' => $collected,
                     'commission_amount' => $commission, 'shortfall_reason' => $shortfall,
                 ], clinicId: $clinicId);
                 $this->notices->visitUpdated($appointmentId);
@@ -117,7 +148,8 @@ final class ClinicPaymentRecords implements ClinicPayments
             $this->appointments->lock($seen->appointment_id);
             $row = DB::table('clinic_payments')->where('id', $id)->lockForUpdate()->first() ?? abort(404, 'Clinic payment not found.');
             if ($row->recorded_by === $staff->id || in_array($row->clinic_id, $this->clinics->memberClinicIds($staff), true)
-                || $this->appointments->isProvider($staff, $row->appointment_id) || in_array($staff->id, $this->appointments->patientUserIds($row->appointment_id), true)) {
+                || $this->appointments->isProvider($staff, $row->appointment_id) || in_array($staff->id, $this->appointments->patientUserIds($row->appointment_id), true)
+                || $this->appointments->clinicVisit($row->appointment_id)?->bookedByUserId === $staff->id) {
                 throw new ClinicPaymentRefused('conflict_of_interest', 'Someone else must void this record: you are part of the visit, the clinic or the money.', ErrorCode::Forbidden);
             }
             if ($row->voided_at !== null) {
@@ -150,6 +182,7 @@ final class ClinicPaymentRecords implements ClinicPayments
     {
         return match (true) {
             $visit->bookedByUserId === $user->id || in_array($user->id, $this->appointments->patientUserIds($appointment->id), true) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record your own payment.', ErrorCode::Forbidden),
+            $visit->deskDue !== null => $this->deskRefusal($appointment->id, $visit, $visit->deskDue),
             ! $visit->selfPayAtClinic => new ClinicPaymentRefused('not_self_pay_at_clinic', 'This visit is not an HMO visit the patient pays for at the clinic.'),
             ! $visit->selfPayConsented => new ClinicPaymentRefused('consent_missing', 'The patient has not agreed in the app to pay for this visit.'),
             $visit->completedAt === null => new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording the payment.'),
@@ -157,6 +190,30 @@ final class ClinicPaymentRecords implements ClinicPayments
             $this->live($appointment->id) !== null => $this->alreadyRecorded(),
             default => null,
         };
+    }
+
+    private function deskRefusal(string $appointmentId, ClinicVisit $visit, int $due): ?ClinicPaymentRefused
+    {
+        return match (true) {
+            $visit->completedAt === null => new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording the payment.'),
+            $due <= 0 => new ClinicPaymentRefused('nothing_to_pay', 'Nothing is due at the clinic for this visit.'),
+            ($this->collected([$appointmentId])[$appointmentId] ?? 0) >= $due => new ClinicPaymentRefused('already_recorded', 'Everything due at the clinic is already recorded.'),
+            default => null,
+        };
+    }
+
+    private function assertDeskPayment(int $collected, int $balance, ?string $shortfall, ?string $method): void
+    {
+        $error = match (true) {
+            $collected <= 0 => ['amount_collected' => ['Record what was collected.']],
+            $collected > $balance => ['amount_collected' => ['Record no more than is still due.']],
+            $shortfall !== null => ['shortfall_reason' => ['A part-payment needs no reason: the rest stays due.']],
+            $method === null => ['method' => ['Say how it was paid.']],
+            default => null,
+        };
+        if ($error !== null) {
+            throw ValidationException::withMessages($error);
+        }
     }
 
     private function alreadyRecorded(): ClinicPaymentRefused
@@ -180,7 +237,7 @@ final class ClinicPaymentRecords implements ClinicPayments
 
     private function live(string $appointmentId): ?\stdClass
     {
-        return DB::table('clinic_payments')->where('appointment_id', $appointmentId)->whereNull('voided_at')->first();
+        return DB::table('clinic_payments')->where('appointment_id', $appointmentId)->where('kind', 'HMO_FALLBACK')->whereNull('voided_at')->first();
     }
 
     private function view(User $user, string $id): \stdClass

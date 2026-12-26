@@ -15,10 +15,13 @@ final class ClinicPaymentsController
     public function __construct(private readonly ClinicPaymentRecords $records) {}
 
     /**
-     * Record what the patient paid at the clinic for an HMO visit the HMO did not cover.
+     * Record what the patient paid at the clinic.
      *
-     * Clinic managers and clinic staff of the visit's location only. The visit must be COMPLETED and the patient must have agreed to pay.
-     * Needs an `Idempotency-Key`. Platform commission on the collected amount is added to what the clinic owes; nothing is collected now.
+     * Clinic managers and clinic staff of the visit's location only, never for a visit they booked or their own or a dependant's. The
+     * visit must be COMPLETED. Needs an `Idempotency-Key`. An HMO visit the HMO did not cover: the patient must have agreed to pay, one
+     * record a visit, and platform commission on the collected amount is added to what the clinic owes. A self-pay visit with accepted
+     * terms (while clinic booking settings are on): `method` is required, part-payments are allowed up to what is still due
+     * (`due_at_clinic` on the appointment), and no commission is charged. Nothing is collected now.
      */
     public function store(RecordClinicPaymentRequest $request, string $id): JsonResponse
     {
@@ -27,7 +30,11 @@ final class ClinicPaymentsController
         $collected = (int) $request->validated('amount_collected');
         $reason = $request->validated('shortfall_reason');
 
-        return ApiResponse::success(new ClinicPaymentResource($this->records->record($user, $id, $collected, $reason === null ? null : (string) $reason)), status: 201);
+        $method = $request->validated('method');
+        $reference = $request->validated('reference');
+
+        return ApiResponse::success(new ClinicPaymentResource($this->records->record($user, $id, $collected, $reason === null ? null : (string) $reason,
+            $method === null ? null : (string) $method, $reference === null ? null : (string) $reference)), status: 201);
     }
 
     /**

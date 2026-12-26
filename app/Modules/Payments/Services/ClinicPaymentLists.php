@@ -35,9 +35,11 @@ final class ClinicPaymentLists
     public function records(User $user, string $view, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator
     {
         $locations = $this->scope($user);
-        $result = $view === 'missing'
-            ? $this->missing($locations, $clinicId, $start, $end, $page, $perPage)
-            : $this->recorded($view === 'voided', $locations, $clinicId, $start, $end, $page, $perPage);
+        $result = match ($view) {
+            'missing' => $this->missing($locations, $clinicId, $start, $end, $page, $perPage),
+            'balance_due' => $this->balanceDue($locations, $clinicId, $start, $end, $page, $perPage),
+            default => $this->recorded($view === 'voided', $locations, $clinicId, $start, $end, $page, $perPage),
+        };
         $this->viewed(['list' => 'records', 'view' => $view], $locations, $clinicId, count($result->items()));
 
         return $result;
@@ -117,6 +119,21 @@ final class ClinicPaymentLists
     {
         $recorded = DB::table('clinic_payments')->whereNull('voided_at')->select('appointment_id');
         $rows = $this->appointments->unrecordedClinicVisits($recorded, $locations, $clinicId, $start, $end, $page, $perPage);
+
+        return new LengthAwarePaginator($this->describe(array_map(fn (ClinicVisitRow $v) => [$v, null], $rows->items())), $rows->total(), $perPage, $page);
+    }
+
+    /**
+     * Self-pay visits with money still to be collected at the clinic (booking fees increment 13).
+     *
+     * @param  list<string>|null  $locations
+     * @return LengthAwarePaginator<int, array<string, mixed>>
+     */
+    private function balanceDue(?array $locations, ?string $clinicId, ?CarbonImmutable $start, ?CarbonImmutable $end, int $page, int $perPage): LengthAwarePaginator
+    {
+        $collected = DB::table('clinic_payments')->where('kind', 'SELF_PAY')->whereNull('voided_at')->groupBy('appointment_id')
+            ->selectRaw('appointment_id, sum(amount_collected)::bigint AS collected');
+        $rows = $this->appointments->unpaidDeskVisits($collected, $locations, $clinicId, $start, $end, $page, $perPage);
 
         return new LengthAwarePaginator($this->describe(array_map(fn (ClinicVisitRow $v) => [$v, null], $rows->items())), $rows->total(), $perPage, $page);
     }

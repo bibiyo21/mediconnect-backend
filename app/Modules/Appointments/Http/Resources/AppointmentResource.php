@@ -16,7 +16,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One appointment. `refund_eligibility` records what the booking policy allows; it is not a refund and no money has been taken yet.
  * It and `hold_expires_at` are null for a caller without `payments.view` on this appointment (clinic staff).
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null, has_open_reschedule_proposal: bool} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: 'CLINIC_DID_NOT_ANSWER'|'PAYMENT_TOO_LATE_FOR_CLINIC'|null, has_open_reschedule_proposal: bool} $resource
  */
 class AppointmentResource extends JsonResource
 {
@@ -55,11 +55,19 @@ class AppointmentResource extends JsonResource
             /**
              * Sent only for a booking with accepted terms: what is to be collected at the clinic, in minor units; 0 where all of it is paid
              * online. For one paid at the clinic nothing was paid online and no payment is expected: do not show it as paid or as waiting
-             * for a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). The platform records no desk payment of a self-pay visit yet, so a completed visit keeps the amount.
+             * for a payment. 0 once the visit will not take place (CANCELLED, EXPIRED, NO_SHOW). It is what is still to be collected: what the
+             * clinic has recorded after completion is taken off, and a voided record is added back.
              *
              * @var array{amount: int, currency: string}
              */
             'due_at_clinic' => $this->when($dueAtClinic !== null, fn () => ['amount' => (int) $dueAtClinic, 'currency' => $a->currency]),
+            /**
+             * Sent only once the clinic has recorded a payment of a self-pay visit with accepted terms: all it has recorded, in minor
+             * units, as the clinic states it.
+             *
+             * @var array{amount: int, currency: string}
+             */
+            'paid_at_clinic' => $this->when($this->resource['paid_at_clinic'] !== null, fn () => ['amount' => (int) $this->resource['paid_at_clinic'], 'currency' => $a->currency]),
             /**
              * Sent only for a booking with accepted terms that pays online, its reservation fee or everything: the money received for the visit and not returned, in minor
              * units. Money still to be returned after a cancellation is counted until it has gone back. Null for a caller without

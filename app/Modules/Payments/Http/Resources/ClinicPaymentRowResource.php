@@ -31,7 +31,14 @@ final class ClinicPaymentRowResource extends JsonResource
             'currency' => $visit->currency,
             /** @var 'NOT_RECORDED'|'NO_CONSENT'|'NOT_COMPLETED'|null Only on `view=missing`. */
             'missing_group' => $visit->missingGroup,
-            /** The record; null on `view=missing`. Its `commission_amount` is owed by the clinic, not received. */
+            /**
+             * Only on `view=balance_due`, in minor units: what the accepted terms leave for the clinic, what it has recorded, and the rest.
+             *
+             * @var array{amount_due: int, amount_collected: int, balance: int}
+             */
+            'desk' => $this->when($visit->deskDue !== null, fn () => ['amount_due' => (int) $visit->deskDue, 'amount_collected' => (int) $visit->deskCollected,
+                'balance' => (int) $visit->deskDue - (int) $visit->deskCollected]),
+            /** The record; null on `view=missing` and `balance_due`. Its `commission_amount` is owed by the clinic, not received. */
             'payment' => $this->resource['payment'] === null ? null : new ClinicPaymentResource($this->resource['payment']),
         ];
     }

@@ -495,7 +495,7 @@ final class DocumentsErrorEnvelope
             $record = str_starts_with($key, 'POST appointments/');
             $add(400, 'BAD_REQUEST: the Idempotency-Key header (a UUID or ULID) is missing.');
             $add(403, $record
-                ? 'FORBIDDEN: the caller can see the visit but may not record payments at its location (no global role may), or (reason_code conflict_of_interest) is the patient or guardian.'
+                ? 'FORBIDDEN: the caller can see the visit but may not record payments at its location (no global role may), or (reason_code conflict_of_interest) is the patient or guardian, or made the booking.'
                 : 'FORBIDDEN: the caller lacks payments.reconcile, or (reason_code conflict_of_interest) recorded it, belongs to that clinic or is part of the visit. STEP_UP is a 401.');
             $add(404, $record ? 'NOT_FOUND: no such appointment, or the caller has no standing at it.' : 'NOT_FOUND: no such clinic payment.');
             $add(409, ($record
