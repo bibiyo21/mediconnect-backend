@@ -4,6 +4,7 @@ use App\Modules\Administration\Contracts\Settings;
 use App\Modules\Appointments\Enums\CancellationReason;
 use App\Modules\Appointments\Enums\FeeWaiverReason;
 use App\Modules\Appointments\Enums\PaymentChoice;
+use App\Modules\Appointments\Enums\RefundEligibility;
 use App\Modules\Appointments\Exceptions\InvalidAppointmentTransition;
 use App\Modules\Appointments\Services\AppointmentActions;
 use App\Modules\Appointments\Services\AppointmentBooking;
@@ -485,4 +486,25 @@ it('counts no money that went back to an unanswered request, also by direct SQL 
     DB::table('appointments')->where('id', $other)->update(['status' => 'EXPIRED']);
     $run('migrate');
     expect($refused('CONFIRMED'))->toBeTrue();
+});
+
+it('never cancels on the automatic-return promise once an approval has won the race (web18b)', function () {
+    DB::table('scheduling_policies')->whereNotNull('scope_id')->update(['approval_mode' => 'MANUAL']);
+    [$other] = rfr_book($this->slots[1], $user = patient_account(), PaymentChoice::ReservationFee);
+    $payment = app(PaymentCheckout::class)->start($other, PaymentMethod::Gcash, $user, null);
+    fake_gateway()->settle((string) $payment->provider_payment_id, PaymentStatus::Paid);
+    rfr_sync($payment->id)();
+    $manager = rfr_manager();
+    $userId = $user->id;
+
+    $results = wi_race([
+        fn () => app(AppointmentActions::class)->approve($other, User::findOrFail($manager->id))->status,
+        fn () => app(AppointmentActions::class)->cancel($other, User::findOrFail($userId), CancellationReason::Other, RefundEligibility::Full->value, true)->status,
+    ]);
+
+    $status = DB::table('appointments')->where('id', $other)->value('status');
+    $refunds = DB::table('refunds')->where('payment_id', $payment->id)->pluck('reason_code')->all();
+    // Either the withdrawal came first and the money went back by itself, or the approval did and nothing was cancelled.
+    expect([$status, $refunds])->toBeIn([['CANCELLED', ['BOOKING_NOT_APPROVED']], ['CONFIRMED', []]])
+        ->and(isset($results[0]['ok']))->toBe($status === 'CONFIRMED')->and(isset($results[1]['ok']))->toBe($status === 'CANCELLED');
 });

@@ -46,9 +46,9 @@ final class AppointmentActions
     ) {}
 
     /** @param  string|false|null  $expectedEligibility  the outcome the caller was shown (null: nothing to refund); false: no guard */
-    public function cancel(string $appointmentId, User $actor, CancellationReason $reason, string|false|null $expectedEligibility = false): Appointment
+    public function cancel(string $appointmentId, User $actor, CancellationReason $reason, string|false|null $expectedEligibility = false, ?bool $expectedByItself = null): Appointment
     {
-        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason, $expectedEligibility) {
+        return $this->locked($appointmentId, function (Appointment $appointment) use ($actor, $reason, $expectedEligibility, $expectedByItself) {
             $party = $this->access->party($actor, $appointment, 'appointments.cancel') ?? $this->refuse($actor, $appointment);
             // Whoever made the booking and no longer acts for the patient is left with the clinic's or doctor's capacity only, which
             // they may not use on it (review book12 B-2).
@@ -70,7 +70,8 @@ final class AppointmentActions
             $waiting = $appointment->status === AppointmentStatus::PendingConfirmation->value;
             $eligibility = $this->refundEligibility($appointment, $party, $reason);
             // Judged on the locked row, so what the caller agreed to is what gets recorded.
-            if ($cancellable && $expectedEligibility !== false && $expectedEligibility !== $eligibility?->value) {
+            if ($cancellable && (($expectedEligibility !== false && $expectedEligibility !== $eligibility?->value)
+                || ($expectedByItself !== null && $expectedByItself !== ($waiting && $eligibility !== null)))) {
                 throw new InvalidAppointmentTransition('The refund outcome has changed. Nothing was cancelled; please review it and confirm again.', 'refund_changed');
             }
             $this->states->apply($appointment, AppointmentStatus::Cancelled, $actor, $this->actorType($party), $reason->value, [
@@ -100,7 +101,7 @@ final class AppointmentActions
      * `free_cancel_until` is when that answer changes: the free-cancel cutoff (in the past once the answer is NONE), or the start while the
      * appointment is flagged `needs_rescheduling` (D-22a; clearing the flag restores the cutoff). Null when there is nothing to refund.
      *
-     * @return array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}
+     * @return array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: true}
      */
     public function cancellationPreview(Appointment $appointment): array
     {
@@ -110,12 +111,15 @@ final class AppointmentActions
         }
 
         // While it waits for the clinic, the money goes back whenever it is withdrawn, at the latest when the clinic's time ends.
-        $until = self::waitingUntil($appointment) ?? ($this->freeAsFlagged($appointment) ? $appointment->starts_at : $appointment->freeCancelUntil());
+        $waitingUntil = self::waitingUntil($appointment);
+        $until = $waitingUntil ?? ($this->freeAsFlagged($appointment) ? $appointment->starts_at : $appointment->freeCancelUntil());
 
         return [
             'refund_eligibility' => $eligibility->value,
             'refund_request_amount' => $this->refunds->wouldRequest($appointment->id, $eligibility, true, $appointment->policy_snapshot['doctor_cancel_refund_percent'] ?? null),
             'free_cancel_until' => $until->utc()->toIso8601ZuluString(),
+            // Only while it waits for the clinic: the money then goes back without anyone deciding it (web18b).
+            ...($waitingUntil === null ? [] : ['refund_by_itself' => true]),
         ];
     }
 

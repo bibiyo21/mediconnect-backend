@@ -249,7 +249,7 @@ it('previews the full refund of a waiting booking', function () {
     ['appointment' => $appointment] = pa_waiting(3);
 
     expect(pa_get("/api/v1/appointments/{$appointment}")->json('data.cancellation_preview'))->toBe([
-        'refund_eligibility' => 'FULL', 'refund_request_amount' => ['amount' => 20000, 'currency' => 'PHP'], 'free_cancel_until' => '2027-03-08T01:15:00Z',
+        'refund_eligibility' => 'FULL', 'refund_request_amount' => ['amount' => 20000, 'currency' => 'PHP'], 'free_cancel_until' => '2027-03-08T01:15:00Z', 'refund_by_itself' => true,
     ]);
 });
 
@@ -440,3 +440,27 @@ it('says on every appointment read how the accepted terms have it approved (web1
 
     pa_act($this->headers, $appointment, 'cancel', ['reason' => 'OTHER'])->assertOk()->assertJsonPath('data.approval_mode', $mode);
 })->with(['MANUAL', 'AUTO']);
+
+it('cancels nothing when the clinic approved after the patient was told the money returns by itself (web18b)', function () {
+    ['appointment' => $appointment] = pa_waiting();
+    $shown = pa_get("/api/v1/appointments/{$appointment}")->assertOk()->json('data.cancellation_preview');
+    expect($shown['refund_by_itself'])->toBeTrue();
+    $cancel = ['reason' => 'OTHER', 'expected_refund_eligibility' => $shown['refund_eligibility'], 'expected_refund_by_itself' => true];
+    pa_act($this->manager, $appointment, 'approve')->assertOk();
+
+    pa_act($this->headers, $appointment, 'cancel', $cancel)->assertStatus(409)->assertJsonPath('reason_code', 'refund_changed');
+
+    expect(pa_status($appointment))->toBe('CONFIRMED')->and(pa_refunds())->toBe([])
+        ->and(pa_get("/api/v1/appointments/{$appointment}")->json('data.cancellation_preview'))->not->toHaveKey('refund_by_itself');
+    // Shown the approved booking's outcome, the patient cancels, and staff decide the request.
+    pa_act($this->headers, $appointment, 'cancel', [...$cancel, 'expected_refund_by_itself' => false])->assertOk();
+    expect(array_column(pa_refunds(), 'status'))->toBe(['REQUESTED']);
+});
+
+it('cancels a waiting booking that the patient was told returns the money, and takes a client that says nothing (web18b)', function (array $expected) {
+    ['appointment' => $appointment] = pa_waiting();
+
+    pa_act($this->headers, $appointment, 'cancel', ['reason' => 'OTHER', ...$expected])->assertOk();
+
+    expect(pa_refunds())->toBe([['reason_code' => 'BOOKING_NOT_APPROVED', 'status' => 'SUCCEEDED', 'amount' => 20000]]);
+})->with([[['expected_refund_by_itself' => true, 'expected_refund_eligibility' => 'FULL']], [[]]]);

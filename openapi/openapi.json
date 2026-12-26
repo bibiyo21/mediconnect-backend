@@ -12045,7 +12045,7 @@
         "/appointments/{id}/cancel": {
             "post": {
                 "operationId": "appointments.cancel",
-                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an\nappointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`). Send `expected_refund_eligibility` to cancel only if the outcome is still the one shown; otherwise\nreason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.\nA clinic member or doctor whose own visit this is, or that of someone they act for, cancels as the patient: 403 for a clinic or\ndoctor reason.",
+                "description": "Needs an `Idempotency-Key`. Records `refund_eligibility` from the rules in force at booking; a patient cancel before the start of an\nappointment flagged `needs_rescheduling` is `FULL` even after the free-cancel window. `409 INVALID_STATE_TRANSITION` for an\nappointment that can no longer be cancelled; a patient cannot cancel once it has started or they are checked in (reason_code\n`patient_cancel_closed`). Send `expected_refund_eligibility` and `expected_refund_by_itself` to cancel only if the outcome is still the one shown; otherwise\nreason_code `refund_changed` and nothing changes: read the appointment again, show the new outcome, and retry with a new key.\nA clinic member or doctor whose own visit this is, or that of someone they act for, cancels as the patient: 403 for a clinic or\ndoctor reason.",
                 "summary": "Cancel an appointment",
                 "tags": [
                     "Appointments"
@@ -37973,7 +37973,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "Single read (GET) only, absent on write answers. What cancelling now would give the patient or guardian; null for everyone\nelse and when `cancel` is not in `allowed_actions`. `refund_eligibility` is the policy entitlement (this patient preview is only\nFULL or NONE), null when there is nothing to refund (free or unpaid). Word a refund only from `refund_request_amount`: what the\ncancel would ask staff to refund from captured money, null when it would ask for nothing (also possible with FULL); staff still\ndecide it, no money moves by itself. `free_cancel_until` is when the answer changes: free up to and including the free-cancel\ncutoff (past once NONE), or before the start while the appointment is flagged `needs_rescheduling`. Judged at the time of this\nread: send `expected_refund_eligibility` with the cancel.",
+                        "description": "Single read (GET) only, absent on write answers. What cancelling now would give the patient or guardian; null for everyone\nelse and when `cancel` is not in `allowed_actions`. `refund_eligibility` is the policy entitlement (this patient preview is only\nFULL or NONE), null when there is nothing to refund (free or unpaid). Word a refund only from `refund_request_amount`: what the\ncancel would ask staff to refund from captured money, null when it would ask for nothing (also possible with FULL); staff still\ndecide it, no money moves by itself. `free_cancel_until` is when the answer changes: free up to and including the free-cancel\ncutoff (past once NONE), or before the start while the appointment is flagged `needs_rescheduling`. Judged at the time of this\nread: send `expected_refund_eligibility` with the cancel.\n`refund_by_itself` is sent only while the booking waits for the clinic and money was paid online: cancelling now returns\nit all without anyone deciding, and no staff decision is needed. Send `expected_refund_by_itself` with the cancel, true\nwhen it was shown, so an approval in the meantime cancels nothing.",
                         "properties": {
                             "refund_eligibility": {
                                 "type": [
@@ -38010,6 +38010,9 @@
                                     "string",
                                     "null"
                                 ]
+                            },
+                            "refund_by_itself": {
+                                "type": "boolean"
                             }
                         },
                         "required": [
@@ -39324,6 +39327,10 @@
                                 "type": "null"
                             }
                         ]
+                    },
+                    "expected_refund_by_itself": {
+                        "type": "boolean",
+                        "description": "Optional guard: true when `cancellation_preview.refund_by_itself` was shown, false when it was not. When sent and it now differs (the clinic approved meanwhile), nothing is cancelled (409 `refund_changed`). Omit to cancel whatever the outcome."
                     }
                 },
                 "required": [

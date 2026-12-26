@@ -14,7 +14,7 @@ use Illuminate\Http\Request;
 /**
  * One appointment with its status history (no actor identities) and the actions open to the caller.
  *
- * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: string|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null} $resource
+ * @property array{appointment: Appointment, patient: PatientProfile|null, doctor: DoctorProfile|null, location: ClinicLocation|null, service: DoctorService|null, hold: AppointmentSlotReservation|null, sees_payment: bool, due_at_clinic: int|null, paid_online: int|null, due_online: int|null, fee_waived_by_clinic: bool, approval_mode: string|null, expiry_reason: string|null, has_open_reschedule_proposal: bool, history: list<AppointmentStatusHistory>, reschedule_proposal: array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null}|null, allowed_actions: list<string>, coverage: array{id: string, status: string, loa_required: bool|null, checked_at: string|null, self_pay_consented: bool, blocking_reason: array{code: string, message: string}|null}|null, clinic_payment: array{amount_collected: int, currency: string, recorded_at: string}|null, cancellation_preview?: array{refund_eligibility: string|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: true}|null} $resource
  */
 final class AppointmentDetailResource extends AppointmentResource
 {
@@ -53,8 +53,11 @@ final class AppointmentDetailResource extends AppointmentResource
              * decide it, no money moves by itself. `free_cancel_until` is when the answer changes: free up to and including the free-cancel
              * cutoff (past once NONE), or before the start while the appointment is flagged `needs_rescheduling`. Judged at the time of this
              * read: send `expected_refund_eligibility` with the cancel.
+             * `refund_by_itself` is sent only while the booking waits for the clinic and money was paid online: cancelling now returns
+             * it all without anyone deciding, and no staff decision is needed. Send `expected_refund_by_itself` with the cancel, true
+             * when it was shown, so an approval in the meantime cancels nothing.
              *
-             * @var array{refund_eligibility: 'FULL'|'PARTIAL'|'NONE'|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null}|null
+             * @var array{refund_eligibility: 'FULL'|'PARTIAL'|'NONE'|null, refund_request_amount: array{amount: int, currency: string}|null, free_cancel_until: string|null, refund_by_itself?: bool}|null
              */
             'cancellation_preview' => $this->when(array_key_exists('cancellation_preview', $this->resource), fn () => $this->resource['cancellation_preview'] ?? null),
             /**
