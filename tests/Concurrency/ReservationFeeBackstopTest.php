@@ -556,6 +556,17 @@ it('never records more than is due at the clinic when two part-payments race', f
         ->and(DB::table('audit_logs')->where('action', 'clinic_payments.recorded')->count())->toBe($written);
 })->with(['each the whole balance' => [45000, 1], 'each more than half' => [30000, 1], 'both within it' => [20000, 2]]);
 
+it('records one of two part-payments that both name the rest their form showed, though both would fit', function () {
+    $manager = rfr_completed_visit();
+    $other = rfr_manager();
+    $appointment = $this->appointment;
+    $job = fn (string $id) => fn () => app(ClinicPaymentRecords::class)->record(User::findOrFail($id), $appointment, 10000, null, 'CASH', expectedBalance: 45000)->id;
+
+    $results = wi_race([$job($manager->id), $job($other->id)]);
+
+    expect(array_count_values(wi_outcomes($results))['ok'] ?? 0)->toBe(1)->and(DB::table('clinic_payments')->count())->toBe(1);
+});
+
 it('keeps the balance right when a void races a new part-payment', function () {
     $manager = rfr_completed_visit();
     $record = rfr_desk($manager, 45000)();

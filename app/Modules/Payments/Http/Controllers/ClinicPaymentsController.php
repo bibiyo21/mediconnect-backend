@@ -22,6 +22,10 @@ final class ClinicPaymentsController
      * record a visit, and platform commission on the collected amount is added to what the clinic owes. A self-pay visit with accepted
      * terms (while clinic booking settings are on): `method` is required, part-payments are allowed up to what is still due
      * (`due_at_clinic` on the appointment), and no commission is charged. Nothing is collected now.
+     *
+     * A self-pay record should send `expected_balance`, the `due_at_clinic` its form showed: when that rest has changed meanwhile the
+     * answer is 409 `balance_changed` and nothing is written. Without it any amount up to what is still due is recorded, so two people can
+     * record the same money as two part-payments. Ignored for an HMO visit.
      */
     public function store(RecordClinicPaymentRequest $request, string $id): JsonResponse
     {
@@ -32,9 +36,10 @@ final class ClinicPaymentsController
 
         $method = $request->validated('method');
         $reference = $request->validated('reference');
+        $expected = $request->validated('expected_balance');
 
         return ApiResponse::success(new ClinicPaymentResource($this->records->record($user, $id, $collected, $reason === null ? null : (string) $reason,
-            $method === null ? null : (string) $method, $reference === null ? null : (string) $reference)), status: 201);
+            $method === null ? null : (string) $method, $reference === null ? null : (string) $reference, $expected === null ? null : (int) $expected)), status: 201);
     }
 
     /**

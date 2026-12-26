@@ -90,16 +90,16 @@ final class ClinicPaymentRecords implements ClinicPayments
     }
 
     /** @return \stdClass the record, with `shows_commission` for this caller */
-    public function record(User $user, string $appointmentId, int $collected, ?string $shortfall, ?string $method = null, ?string $reference = null): \stdClass
+    public function record(User $user, string $appointmentId, int $collected, ?string $shortfall, ?string $method = null, ?string $reference = null, ?int $expectedBalance = null): \stdClass
     {
         // Judged before any lock, so a stranger can neither wait on nor hold the appointment.
         $this->authorize($user, $appointmentId);
 
         try {
-            $id = $this->locked(function () use ($user, $appointmentId, $collected, $shortfall, $method, $reference) {
+            $id = $this->locked(function () use ($user, $appointmentId, $collected, $shortfall, $method, $reference, $expectedBalance) {
                 $appointment = $this->appointments->lock($appointmentId) ?? abort(404, 'Appointment not found.');
                 $visit = $this->authorize($user, $appointmentId);
-                if (($refusal = $this->refusal($user, $appointment, $visit)) !== null) {
+                if (($refusal = $this->refusal($user, $appointment, $visit, $expectedBalance)) !== null) {
                     throw $refusal;
                 }
                 $desk = $visit->deskDue;
@@ -178,11 +178,11 @@ final class ClinicPaymentRecords implements ClinicPayments
         abort($known ? 403 : 404, $known ? 'You are not allowed to do this.' : 'Appointment not found.');
     }
 
-    private function refusal(User $user, PayableAppointment $appointment, ClinicVisit $visit): ?ClinicPaymentRefused
+    private function refusal(User $user, PayableAppointment $appointment, ClinicVisit $visit, ?int $expectedBalance = null): ?ClinicPaymentRefused
     {
         return match (true) {
             $visit->bookedByUserId === $user->id || in_array($user->id, $this->appointments->patientUserIds($appointment->id), true) => new ClinicPaymentRefused('conflict_of_interest', 'Somebody else must record your own payment.', ErrorCode::Forbidden),
-            $visit->deskDue !== null => $this->deskRefusal($appointment->id, $visit, $visit->deskDue),
+            $visit->deskDue !== null => $this->deskRefusal($appointment->id, $visit, $visit->deskDue, $expectedBalance),
             ! $visit->selfPayAtClinic => new ClinicPaymentRefused('not_self_pay_at_clinic', 'This visit is not an HMO visit the patient pays for at the clinic.'),
             ! $visit->selfPayConsented => new ClinicPaymentRefused('consent_missing', 'The patient has not agreed in the app to pay for this visit.'),
             $visit->completedAt === null => new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording the payment.'),
@@ -192,12 +192,19 @@ final class ClinicPaymentRecords implements ClinicPayments
         };
     }
 
-    private function deskRefusal(string $appointmentId, ClinicVisit $visit, int $due): ?ClinicPaymentRefused
+    private function deskRefusal(string $appointmentId, ClinicVisit $visit, int $due, ?int $expectedBalance): ?ClinicPaymentRefused
     {
+        if ($visit->completedAt === null) {
+            return new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording the payment.');
+        }
+        if ($due <= 0) {
+            return new ClinicPaymentRefused('nothing_to_pay', 'Nothing is due at the clinic for this visit.');
+        }
+        $balance = $due - ($this->collected([$appointmentId])[$appointmentId] ?? 0);
+
         return match (true) {
-            $visit->completedAt === null => new ClinicPaymentRefused('visit_not_completed', 'Complete the visit before recording the payment.'),
-            $due <= 0 => new ClinicPaymentRefused('nothing_to_pay', 'Nothing is due at the clinic for this visit.'),
-            ($this->collected([$appointmentId])[$appointmentId] ?? 0) >= $due => new ClinicPaymentRefused('already_recorded', 'Everything due at the clinic is already recorded.'),
+            $expectedBalance !== null && $expectedBalance !== max(0, $balance) => new ClinicPaymentRefused('balance_changed', 'What is still due at the clinic has changed. Nothing was recorded; check the visit and try again.'),
+            $balance <= 0 => new ClinicPaymentRefused('already_recorded', 'Everything due at the clinic is already recorded.'),
             default => null,
         };
     }

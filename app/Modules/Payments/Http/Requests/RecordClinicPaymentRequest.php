@@ -23,6 +23,8 @@ final class RecordClinicPaymentRequest extends FormRequest
             'amount_collected' => ['required', 'integer', 'min:0', 'max:1000000000000'],
             // Required when less than the fee was collected; NOT_COLLECTED for zero. LEGAL_DISCOUNT never says which discount.
             'shortfall_reason' => ['nullable', 'string', 'in:LEGAL_DISCOUNT,CLINIC_DISCOUNT,PARTIAL_PAYMENT,NOT_COLLECTED'],
+            // The rest the form showed (`due_at_clinic` of the visit), for a self-pay visit: with another rest by now nothing is written.
+            'expected_balance' => ['nullable', 'integer', 'min:0', 'max:1000000000000'],
             // Required for a self-pay visit.
             'method' => ['nullable', 'string', 'in:'.implode(',', ClinicPaymentRecords::METHODS)],
             // The clinic's own slip or transaction number, with a digit and no two words side by side. No names or health details.

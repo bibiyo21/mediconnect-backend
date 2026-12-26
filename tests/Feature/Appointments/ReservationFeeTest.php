@@ -1418,3 +1418,45 @@ it('returns the same on a flagged visit after the start, whichever word the staf
     'a cancel on the patient\'s request' => ['cancel', ['reason' => 'PATIENT_REQUEST'], 'PATIENT_CANCELLATION'],
     'a cancel by the clinic' => ['cancel', ['reason' => 'CLINIC_CLOSED'], 'DOCTOR_CANCELLATION'],
 ]);
+
+/* Booking fees increment 14 (1): a desk payment names the rest its form showed, so two people cannot record the same money twice. */
+
+it('records nothing when the rest has changed since the form showed it', function () {
+    [$id, $staff] = sd_completed();
+    $record = fn (int $amount, int $expected) => sd_record($staff, $id, ['amount_collected' => $amount, 'method' => 'CASH', 'expected_balance' => $expected]);
+    $record(10000, 45000)->assertCreated();
+
+    // A second person who opened the form before that one records the same money.
+    $record(10000, 45000)->assertStatus(409)->assertJsonPath('reason_code', 'balance_changed');
+    expect(DB::table('clinic_payments')->count())->toBe(1);
+
+    $record(35000, 35000)->assertCreated();
+    // Also where nothing is left: the rest changed, which says more than that all of it is recorded.
+    $record(100, 35000)->assertStatus(409)->assertJsonPath('reason_code', 'balance_changed');
+    $record(100, 0)->assertStatus(409)->assertJsonPath('reason_code', 'already_recorded');
+    expect(DB::table('clinic_payments')->count())->toBe(2)->and(DB::table('audit_logs')->where('action', 'clinic_payments.recorded')->count())->toBe(2);
+});
+
+it('takes a desk payment of an older client, which names no rest, as before', function () {
+    [$id, $staff] = sd_completed();
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'])->assertCreated();
+
+    sd_record($staff, $id, ['amount_collected' => 10000, 'method' => 'CASH'])->assertCreated();
+
+    expect(DB::table('clinic_payments')->sum('amount_collected'))->toEqual(20000);
+});
+
+it('answers the replay of a recorded desk payment, though the rest has changed by then', function () {
+    [$id, $staff] = sd_completed();
+    $key = (string) Str::uuid7();
+    $body = ['amount_collected' => 10000, 'method' => 'CASH', 'expected_balance' => 45000];
+    $first = sd_record($staff, $id, $body, $key)->assertCreated()->json('data.id');
+
+    sd_record($staff, $id, $body, $key)->assertCreated()->assertHeader('Idempotency-Replayed', 'true')->assertJsonPath('data.id', $first);
+});
+
+it('refuses a rest that is no amount', function (mixed $expected) {
+    [$id, $staff] = sd_completed();
+
+    sd_record($staff, $id, ['amount_collected' => 100, 'method' => 'CASH', 'expected_balance' => $expected])->assertStatus(422)->assertJsonValidationErrorFor('expected_balance');
+})->with([-1, 'all', 1.5]);
