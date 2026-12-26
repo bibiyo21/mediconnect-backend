@@ -853,6 +853,9 @@ it('refuses a desk payment that is more than is still due, or says too little ab
     'an unknown method' => [['amount_collected' => 5000, 'method' => 'GCASH'], 'method'],
     'a shortfall reason' => [['amount_collected' => 4000, 'method' => 'CASH', 'shortfall_reason' => 'LEGAL_DISCOUNT'], 'shortfall_reason'],
     'a note as the reference' => [['amount_collected' => 5000, 'method' => 'CASH', 'reference' => 'Juan: check-up, hypertension'], 'reference'],
+    'a name and a diagnosis as the reference' => [['amount_collected' => 5000, 'method' => 'CASH', 'reference' => 'Juan Dela Cruz HIV positive'], 'reference'],
+    'a name with a number as the reference' => [['amount_collected' => 5000, 'method' => 'CASH', 'reference' => 'J. Cruz 12'], 'reference'],
+    'a reference with no number' => [['amount_collected' => 5000, 'method' => 'CASH', 'reference' => 'Juan-Cruz'], 'reference'],
 ]);
 
 it('records a desk payment once for one key', function () {

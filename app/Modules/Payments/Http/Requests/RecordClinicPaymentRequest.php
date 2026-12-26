@@ -25,8 +25,16 @@ final class RecordClinicPaymentRequest extends FormRequest
             'shortfall_reason' => ['nullable', 'string', 'in:LEGAL_DISCOUNT,CLINIC_DISCOUNT,PARTIAL_PAYMENT,NOT_COLLECTED'],
             // Required for a self-pay visit.
             'method' => ['nullable', 'string', 'in:'.implode(',', ClinicPaymentRecords::METHODS)],
-            // The clinic's own slip or transaction number. No names or health details.
-            'reference' => ['nullable', 'string', 'max:64', 'regex:/^[A-Za-z0-9 ._\/#-]+$/'],
+            // The clinic's own slip or transaction number, with a digit and no two words side by side. No names or health details.
+            'reference' => ['nullable', 'string', 'max:64', 'regex:/^[A-Za-z0-9 ._\/#-]+$/', 'regex:/[0-9]/', 'not_regex:/[A-Za-z]\.? +[A-Za-z]/'],
         ];
+    }
+
+    /** @return array<string, string> */
+    public function messages(): array
+    {
+        $numberOnly = 'Write only the slip or transaction number, such as "SLIP-12" or "BPI 991", without names or notes.';
+
+        return ['reference.regex' => $numberOnly, 'reference.not_regex' => $numberOnly];
     }
 }
