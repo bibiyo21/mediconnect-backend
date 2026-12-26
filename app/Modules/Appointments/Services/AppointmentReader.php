@@ -218,12 +218,14 @@ final class AppointmentReader
             && $this->access->party($user, $appointment, 'appointments.cancel') === CancellationParty::Patient
                 ? $this->cancellations->cancellationPreview($appointment) : null] : [];
 
+        $row = $this->present($user, [$appointment])[0];
+
         return [
             ...$preview,
-            ...$this->present($user, [$appointment])[0],
+            ...$row,
             // One read decides both, so the flag cannot disagree with the proposal if it expires in between.
             'has_open_reschedule_proposal' => $proposal !== null,
-            'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal),
+            'reschedule_proposal' => $proposal === null ? null : $this->presentProposal($appointment, $proposal, (bool) $row['sees_payment']),
             'history' => array_values(AppointmentStatusHistory::query()->where('appointment_id', $appointment->id)->orderBy('id')->get()->all()),
             'allowed_actions' => $actions,
             'pay_blocked_reason' => $appointment->status === AppointmentStatus::PendingPayment->value ? $blocked : null,
@@ -254,8 +256,8 @@ final class AppointmentReader
             'currency' => $records['currency'], 'method' => $e['method'], ...($clinic ? ['reference' => $e['reference']] : []), 'recorded_at' => $e['recorded_at']], $entries)];
     }
 
-    /** @return array<string, string|null> */
-    private function presentProposal(Appointment $appointment, RescheduleProposal $proposal): array
+    /** @return array{id: string, proposed_by: string, starts_at: string, ends_at: string, expires_at: string, free_cancel_until_if_accepted: string|null, kept_if_accepted?: array{amount: int, currency: string}} */
+    private function presentProposal(Appointment $appointment, RescheduleProposal $proposal, bool $seesPayment): array
     {
         $hold = AppointmentSlotReservation::query()->findOrFail($proposal->reservation_id);
         /** @var CarbonImmutable $starts */
@@ -280,6 +282,10 @@ final class AppointmentReader
                 ($terms['rule'] ?? null) === 'NON_REFUNDABLE' => null,
                 default => $after->freeCancelUntil($starts)->utc()->toIso8601ZuluString(),
             },
+            // What a late cancel would keep after accepting, of the money paid online (review book10 R-2).
+            // Sent only where there is an amount to say.
+            ...($terms === null || ! $seesPayment || $appointment->payer_type === 'HMO' || $appointment->paysAtClinic()
+                ? [] : ['kept_if_accepted' => ['amount' => min((int) $kept, $terms['online_due']), 'currency' => $appointment->currency]]),
         ];
     }
 

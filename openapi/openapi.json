@@ -37960,7 +37960,7 @@
                             "object",
                             "null"
                         ],
-                        "description": "A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.\n`free_cancel_until_if_accepted` is null for a free appointment, one paid at the clinic and one whose reservation fee is never returned; a past value means no free cancel at the new time (also when the\ncurrent free-cancel cutoff has already passed: accepting does not reopen it). Judged at the time of this read.",
+                        "description": "A new time the clinic or doctor proposed that still waits for the patient, else null. The appointment has not moved.\n`free_cancel_until_if_accepted` is null for a free appointment, one paid at the clinic and one whose reservation fee is never returned; a past value means no free cancel at the new time (also when the\ncurrent free-cancel cutoff has already passed: accepting does not reopen it). Where nothing is ever kept it is the new start. Judged at the time of this read. `kept_if_accepted` is what a late cancel would keep, after accepting, of the money paid online, in minor units; 0 where nothing is\nkept. Not sent where the accepted terms say nothing about it, for HMO, free and pay-at-clinic visits, or to a caller without\n`payments.view` on this appointment.",
                         "properties": {
                             "id": {
                                 "type": "string"
@@ -37985,6 +37985,21 @@
                                 "type": [
                                     "string",
                                     "null"
+                                ]
+                            },
+                            "kept_if_accepted": {
+                                "type": "object",
+                                "properties": {
+                                    "amount": {
+                                        "type": "integer"
+                                    },
+                                    "currency": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "amount",
+                                    "currency"
                                 ]
                             }
                         },

@@ -1318,3 +1318,45 @@ it('says a new time can be cancelled for free where nothing is ever kept (review
     bf_accept($id, $proposal);
     expect(rf_show($id)->json('data.cancellation_preview.free_cancel_until'))->toBe($proposal['starts_at']);
 })->with(['no reservation fee' => [BF_NO_FEE], 'free cancellation' => [['cancellation_rule' => 'FREE']]]);
+
+it('says what a proposed time would keep once accepted, the same as the preview then says (review book10 R-2)', function (array $rule, bool $flagged, int $kept) {
+    rf_policy($rule);
+    $id = bf_paid('FULL_ONLINE');
+    DB::table('appointments')->where('id', $id)->update(['needs_rescheduling' => $flagged]);
+    $proposal = bf_propose($id);
+
+    expect(rf_show($id)->json('data.reschedule_proposal.kept_if_accepted'))->toBe(rf_money_of($kept));
+    bf_accept($id, $proposal);
+    // Asked after the new deadline, so that what is kept shows.
+    bf_late('2027-03-08 11:00');
+    expect(rf_show($id)->json('data.cancellation_preview.refund_request_amount'))->toBe(rf_money_of(65000 - $kept));
+})->with([
+    'never returned, flagged' => [['cancellation_rule' => 'NON_REFUNDABLE'], true, 20000],
+    'a deadline' => [[], false, 20000],
+    'free cancellation' => [['cancellation_rule' => 'FREE'], false, 0],
+    'no reservation fee' => [BF_NO_FEE, false, 0],
+]);
+
+it('names no kept amount where no terms about it were accepted', function () {
+    $id = bf_old_booking();
+    bf_propose($id);
+    $proposal = rf_show($id)->json('data.reschedule_proposal');
+
+    expect($proposal)->toHaveKey('free_cancel_until_if_accepted')->not->toHaveKey('kept_if_accepted');
+});
+
+it('gives the kept amount only to who may see the payment of the visit', function () {
+    rf_policy();
+    $id = bf_paid('FULL_ONLINE');
+    bf_late('2027-03-07 12:00');
+    $doctor = session_for(DoctorProfile::query()->findOrFail($this->doctor->id)->user);
+    $proposal = rf_act($doctor, $id, 'reschedule-proposals', ['slot_id' => $this->slots[5]])->assertCreated()->json('data.reschedule_proposal');
+    $seen = fn (array $headers) => [rf_show($id, $headers)->json('data.paid_online') === null, rf_show($id, $headers)->json('data.reschedule_proposal.kept_if_accepted')];
+
+    // The answer to the doctor's own proposal and every later read hide it exactly where the other payment fields are hidden.
+    expect($proposal['kept_if_accepted'])->toBe(rf_money_of(20000))
+        ->and($seen($this->headers))->toBe([false, rf_money_of(20000)])
+        ->and($seen($doctor))->toBe([false, rf_money_of(20000)]);
+    [$hidden, $kept] = $seen(bf_staff());
+    expect($kept === null)->toBe($hidden);
+});
