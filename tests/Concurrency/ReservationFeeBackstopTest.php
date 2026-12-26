@@ -763,3 +763,91 @@ it('goes down and up for the refund terms, and will not go down over accepted on
     $run('migrate');
     expect(Schema::hasColumn('appointment_terms', 'noshow_refund_percent'))->toBeTrue();
 });
+
+const RF_REFUND_CAP_MIGRATION = 'database/migrations/2027_01_29_060000_cap_refunds_at_the_captured_money.php';
+
+/** A row of a kind nothing else writes, so that no one-per-payment index answers for the cap. */
+function rfr_admin(string $paymentId, array $values = []): Closure
+{
+    return fn () => rfr_refund($paymentId, ['reason_code' => 'ADMIN', ...$values]);
+}
+
+/** True when the database refuses the write as more than the payment captured. */
+function rfr_above(Closure $write): bool
+{
+    try {
+        DB::transaction($write);
+    } catch (PDOException $e) {
+        expect($e->getCode())->toBe('23514')->and($e->getMessage())->toContain('captured');
+
+        return true;
+    }
+
+    return false;
+}
+
+it('inserts no refund above the captured money (review book10 nit 3)', function () {
+    $id = $this->payment->id;
+    // Nothing captured yet.
+    expect(rfr_above(rfr_admin($id, ['amount' => 1])))->toBeTrue();
+    rfr_sync($id)();
+
+    expect(rfr_above(rfr_admin($id, ['amount' => 20001])))->toBeTrue()
+        ->and(rfr_above(rfr_admin($id, ['amount' => 20001, 'status' => 'REJECTED', 'rejected_by' => $this->user->id, 'rejected_at' => now()])))->toBeTrue()
+        ->and(rfr_above(rfr_admin($id, ['amount' => 100, 'currency' => 'USD'])))->toBeTrue()
+        // Nor two that together ask for more than it: one of 150.00 leaves 50.00.
+        ->and(rfr_above(rfr_admin($id, ['amount' => 15000])))->toBeFalse()
+        ->and(rfr_above(rfr_admin($id, ['amount' => 5001])))->toBeTrue()
+        ->and(rfr_above(rfr_admin($id, ['amount' => 5000])))->toBeFalse()
+        ->and((int) DB::table('refunds')->sum('amount'))->toBe(20000);
+});
+
+it('raises no entry without an amount above the captured money (review book10 nit 3)', function () {
+    rfr_sync($this->payment->id)();
+    rfr_refund($this->payment->id, ['amount' => 0, 'reason_code' => 'SERVICE_ISSUE', 'reason_note' => 'AMOUNT_MISMATCH']);
+
+    expect(rfr_above(fn () => DB::table('refunds')->update(['amount' => 20001])))->toBeTrue()
+        ->and(rfr_above(fn () => DB::table('refunds')->update(['amount' => 20000])))->toBeFalse();
+});
+
+it('takes one of two refunds of the whole payment inserted at once (review book10 nit 3)', function () {
+    rfr_sync($this->payment->id)();
+    $id = $this->payment->id;
+
+    $results = wi_race([
+        fn () => DB::transaction(rfr_admin($id)),
+        fn () => DB::transaction(rfr_admin($id, ['reason_code' => 'PATIENT_CANCELLATION'])),
+    ]);
+
+    expect(array_count_values(wi_outcomes($results))['ok'] ?? 0)->toBe(1)->and(DB::table('refunds')->count())->toBe(1);
+});
+
+it('neither empties nor changes who asked for a refund once that is set (review book10 nit 3)', function () {
+    rfr_sync($this->payment->id)();
+    $other = patient_account()->id;
+    rfr_refund($this->payment->id, ['requested_by' => null]);
+    // Naming who asked, where nobody was named, is still written.
+    expect(rfr_kept(fn () => DB::table('refunds')->update(['requested_by' => $this->user->id])))->toBeFalse()
+        ->and(rfr_kept(fn () => DB::table('refunds')->update(['requested_by' => null])))->toBeTrue()
+        ->and(rfr_kept(fn () => DB::table('refunds')->update(['requested_by' => $other])))->toBeTrue()
+        ->and(DB::table('refunds')->value('requested_by'))->toBe($this->user->id);
+});
+
+it('goes down and up for the refund cap, and keeps the rows', function () {
+    $run = fn (string $command) => Artisan::call($command, ['--database' => 'pgsql_owner', '--path' => RF_REFUND_CAP_MIGRATION, '--force' => true]);
+    rfr_sync($this->payment->id)();
+    app(AppointmentActions::class)->cancel($this->appointment, $this->user, CancellationReason::Other);
+    $rows = fn () => DB::table('refunds')->get()->all();
+    $before = $rows();
+    $asker = fn (?string $id) => fn () => DB::table('refunds')->update(['requested_by' => $id]);
+
+    $run('migrate:rollback');
+    // Down, only what this file added is gone: who asked can be rewritten again, and the rows stay permanent.
+    expect(rfr_kept($asker(null)))->toBeFalse()
+        ->and(rfr_kept($asker($this->user->id)))->toBeFalse()
+        ->and(rfr_kept(fn () => DB::table('refunds')->delete()))->toBeTrue();
+    $run('migrate');
+
+    expect($rows())->toEqual($before)->and(rfr_kept($asker(null)))->toBeTrue()
+        ->and(rfr_above(rfr_admin($this->payment->id, ['amount' => 1])))->toBeTrue();
+});
